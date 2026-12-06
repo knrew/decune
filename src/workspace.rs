@@ -24,7 +24,24 @@ pub(crate) struct Workspace {
 
 impl Workspace {
     pub(crate) fn resolve(path: impl AsRef<Path>) -> Result<Self> {
-        let path = absolute_path(path.as_ref())?;
+        Self::resolve_from_roots(path.as_ref(), &PathRoots::from_env())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resolve_with_roots(path: impl AsRef<Path>, xdg_root: &Path) -> Result<Self> {
+        let roots = PathRoots {
+            home: Some(xdg_root.join("home")),
+            xdg_config_home: Some(xdg_root.join("config")),
+            xdg_state_home: Some(xdg_root.join("state")),
+            xdg_cache_home: Some(xdg_root.join("cache")),
+            xdg_runtime_dir: Some(xdg_root.join("r")),
+            uid: current_uid(),
+        };
+        Self::resolve_from_roots(path.as_ref(), &roots)
+    }
+
+    fn resolve_from_roots(path: &Path, roots: &PathRoots) -> Result<Self> {
+        let path = absolute_path(path)?;
         ensure_existing_directory(&path)?;
 
         let root = git_repository_root(&path).unwrap_or(path);
@@ -34,7 +51,7 @@ impl Workspace {
         let basename = workspace_basename(&root);
         let safe_slug = safe_workspace_slug(&basename);
         let id = workspace_id(&root);
-        let paths = WorkspacePaths::resolve(&root, &id)?;
+        let paths = WorkspacePaths::from_roots(&root, &id, roots)?;
 
         Ok(Self {
             root,
@@ -77,10 +94,6 @@ pub(crate) struct WorkspacePaths {
 }
 
 impl WorkspacePaths {
-    pub(crate) fn resolve(workspace_root: &Path, workspace_id: &str) -> Result<Self> {
-        Self::from_roots(workspace_root, workspace_id, &PathRoots::from_env())
-    }
-
     fn from_roots(workspace_root: &Path, workspace_id: &str, roots: &PathRoots) -> Result<Self> {
         Ok(Self {
             state_dir: roots.state_root()?.join("decune").join(workspace_id),
@@ -375,6 +388,36 @@ mod tests {
         let root = temp.path().join(name);
         fs::create_dir_all(&root).unwrap();
         (temp, root)
+    }
+
+    #[test]
+    fn resolve_with_roots_isolates_config_state_cache_and_runtime_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        fs::create_dir_all(&root).unwrap();
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
+        let paths = workspace.paths();
+
+        assert_eq!(
+            paths.global_config_path(),
+            temp.path().join("config/decune/config.toml")
+        );
+        assert_eq!(
+            paths.state_dir(),
+            temp.path().join("state/decune").join(workspace.id())
+        );
+        assert_eq!(
+            paths.cache_dir(),
+            temp.path().join("cache/decune").join(workspace.id())
+        );
+        assert_eq!(
+            paths.runtime_dir(),
+            temp.path().join("r/decune").join(workspace.id())
+        );
+        assert_eq!(
+            paths.feature_archive_cache_dir(),
+            temp.path().join("cache/decune/features")
+        );
     }
 
     #[test]

@@ -76,7 +76,7 @@ mod tests {
             r#"{"dockerComposeFile":"compose.yaml","service":"app"}"#,
         )
         .unwrap();
-        let workspace = Workspace::resolve(&root).unwrap();
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
 
         let plan = build_up_plan(&workspace, None, ConfigLayer::default()).unwrap();
         let compose = plan
@@ -108,7 +108,7 @@ mod tests {
             r#"{"dockerComposeFile":"compose.yaml","service":"app"}"#,
         )
         .unwrap();
-        let workspace = Workspace::resolve(&root).unwrap();
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
 
         let first = build_up_plan(&workspace, None, ConfigLayer::default()).unwrap();
         fs::write(&compose_file, "services:\n  app:\n    image: alpine:3.20\n").unwrap();

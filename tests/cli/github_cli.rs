@@ -3,11 +3,9 @@ use crate::harness::*;
 #[test]
 fn up_detach_reports_when_github_cli_is_missing_and_auto_install_is_disabled_without_leaking_token()
 {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
-    let path_roots = tempfile::tempdir().unwrap();
-    let runtime_home = path_roots.path().join("runtime");
-    let state_home = path_roots.path().join("state");
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -45,19 +43,13 @@ fn up_detach_reports_when_github_cli_is_missing_and_auto_install_is_disabled_wit
         .unwrap();
     let fake_path = fake_gh_token_path(&host_tools);
     let workspace_root = workspace.path().canonicalize().unwrap();
-    let workspace_id = workspace_id(&workspace_root);
-    let runtime_dir = runtime_home.join("decune").join(&workspace_id);
-    let state_file = state_home
-        .join("decune")
-        .join(&workspace_id)
-        .join("state.toml");
+    let runtime_dir = env.runtime_dir(&workspace_root);
+    let state_file = env.state_dir(&workspace_root).join("state.toml");
     let github_token_file = runtime_dir.join("secrets").join("github-token");
     let host_daemon_socket = runtime_dir.join("host-daemon.sock");
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
-            .env("XDG_RUNTIME_DIR", &runtime_home)
-            .env("XDG_STATE_HOME", &state_home)
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -154,6 +146,7 @@ fn fake_gh_token_file_path(host_tools: &support::TempWorkspace) -> std::ffi::OsS
 
 #[test]
 fn up_detach_does_not_run_remote_profile_as_root_during_github_cli_setup() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     workspace
@@ -221,7 +214,7 @@ fn up_detach_does_not_run_remote_profile_as_root_during_github_cli_setup() {
     let fake_path = fake_gh_token_path(&host_tools);
     let workspace_root = workspace.path().canonicalize().unwrap();
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .args(["up", "--detach"])
             .arg(&workspace_root)
@@ -241,6 +234,7 @@ fn up_detach_does_not_run_remote_profile_as_root_during_github_cli_setup() {
 
 #[test]
 fn up_detach_uses_remote_user_login_path_for_github_cli_setup() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     workspace
@@ -319,7 +313,7 @@ fn up_detach_uses_remote_user_login_path_for_github_cli_setup() {
     let fake_path = fake_gh_token_path(&host_tools);
     let workspace_root = workspace.path().canonicalize().unwrap();
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .env_remove("SSH_AUTH_SOCK")
             .args(["up", "--detach"])
@@ -334,6 +328,7 @@ fn up_detach_uses_remote_user_login_path_for_github_cli_setup() {
 
 #[test]
 fn up_detach_reuses_dockerfile_container_without_github_cli_probe_build_when_auto_add_unneeded() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     workspace
@@ -388,7 +383,7 @@ fn up_detach_reuses_dockerfile_container_without_github_cli_probe_build_when_aut
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .env_remove("SSH_AUTH_SOCK")
             .args(["up", "--detach"])
@@ -406,7 +401,7 @@ fn up_detach_reuses_dockerfile_container_without_github_cli_probe_build_when_aut
                 .unwrap()
         });
 
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .env_remove("SSH_AUTH_SOCK")
             .args(["up", "--detach"])
@@ -437,6 +432,7 @@ fn up_detach_reuses_dockerfile_container_without_github_cli_probe_build_when_aut
 
 #[test]
 fn up_detach_sets_github_cli_config_for_nonroot_remote_user() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     workspace
@@ -506,7 +502,7 @@ fn up_detach_sets_github_cli_config_for_nonroot_remote_user() {
     let fake_path = fake_gh_token_path(&host_tools);
     let workspace_root = workspace.path().canonicalize().unwrap();
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .args(["up", "--detach"])
             .arg(&workspace_root)
@@ -535,6 +531,7 @@ fn assert_github_cli_config_env(workspace_root: &Path) {
 
 #[test]
 fn up_detach_sets_github_cli_config_when_remote_user_uid_differs_from_host_uid() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     let remote_user_id = if current_uid() == 20001 { 20002 } else { 20001 };
@@ -606,7 +603,7 @@ fn up_detach_sets_github_cli_config_when_remote_user_uid_differs_from_host_uid()
     let workspace_root = workspace.path().canonicalize().unwrap();
 
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .args(["up", "--detach"])
             .arg(&workspace_root)
@@ -642,6 +639,7 @@ fn assert_github_cli_config_env_and_labels(workspace_root: &Path) {
 
 #[test]
 fn up_detach_recreates_container_when_github_cli_token_becomes_unavailable() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     let empty_tools = support::TempWorkspace::new().unwrap();
@@ -685,7 +683,7 @@ fn up_detach_recreates_container_when_github_cli_token_becomes_unavailable() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .env_remove("SSH_AUTH_SOCK")
             .args(["up", "--detach"])
@@ -707,7 +705,7 @@ fn up_detach_recreates_container_when_github_cli_token_becomes_unavailable() {
             inspect.id.unwrap()
         });
 
-        decune()
+        env.decune()
             .env("PATH", &empty_path)
             .env_remove("SSH_AUTH_SOCK")
             .args(["up", "--detach"])
@@ -740,6 +738,7 @@ fn up_detach_recreates_container_when_github_cli_token_becomes_unavailable() {
 
 #[test]
 fn up_detach_reuses_auto_added_github_cli_feature_container() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     let cache_home = tempfile::tempdir().unwrap();
@@ -794,7 +793,7 @@ fn up_detach_reuses_auto_added_github_cli_feature_container() {
     );
     let fake_path = fake_gh_token_path(&host_tools);
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .env("XDG_CACHE_HOME", cache_home.path())
             .env_remove("SSH_AUTH_SOCK")
@@ -808,7 +807,7 @@ fn up_detach_reuses_auto_added_github_cli_feature_container() {
 
         let first_id = workspace_container_id(&workspace_root);
 
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .env("XDG_CACHE_HOME", cache_home.path())
             .env_remove("SSH_AUTH_SOCK")
@@ -826,6 +825,7 @@ fn up_detach_reuses_auto_added_github_cli_feature_container() {
 
 #[test]
 fn up_detach_reuses_auto_added_github_cli_feature_container_when_source_tag_is_removed() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     let cache_home = tempfile::tempdir().unwrap();
@@ -890,7 +890,7 @@ fn up_detach_reuses_auto_added_github_cli_feature_container_when_source_tag_is_r
         &source_image,
         create_image_without_devcontainer_metadata,
         || {
-            decune()
+            env.decune()
                 .env("PATH", &fake_path)
                 .env("XDG_CACHE_HOME", cache_home.path())
                 .env_remove("SSH_AUTH_SOCK")
@@ -906,7 +906,7 @@ fn up_detach_reuses_auto_added_github_cli_feature_container_when_source_tag_is_r
 
             remove_image_if_exists(&source_image).must();
 
-            decune()
+            env.decune()
                 .env("PATH", &fake_path)
                 .env("XDG_CACHE_HOME", cache_home.path())
                 .env_remove("SSH_AUTH_SOCK")
@@ -989,6 +989,7 @@ fn assert_reused_github_cli_container(workspace_root: &Path, first_id: &str) {
 
 #[test]
 fn up_detach_reuses_github_cli_source_container_when_source_tag_is_removed() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     let cache_home = tempfile::tempdir().unwrap();
@@ -1040,7 +1041,7 @@ fn up_detach_reuses_github_cli_source_container_when_source_tag_is_removed() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .env("XDG_CACHE_HOME", cache_home.path())
             .env_remove("SSH_AUTH_SOCK")
@@ -1062,7 +1063,7 @@ fn up_detach_reuses_github_cli_source_container_when_source_tag_is_removed() {
             remove_image_if_exists(&source_image).unwrap();
         });
 
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .env("XDG_CACHE_HOME", cache_home.path())
             .env_remove("SSH_AUTH_SOCK")
@@ -1098,6 +1099,7 @@ fn up_detach_reuses_github_cli_source_container_when_source_tag_is_removed() {
 
 #[test]
 fn up_detach_detects_github_cli_from_container_env_path_before_auto_adding_feature() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     let cache_home = tempfile::tempdir().unwrap();
@@ -1174,7 +1176,7 @@ fn up_detach_detects_github_cli_from_container_env_path_before_auto_adding_featu
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .env("XDG_CACHE_HOME", cache_home.path())
             .env_remove("SSH_AUTH_SOCK")
@@ -1200,6 +1202,7 @@ fn up_detach_detects_github_cli_from_container_env_path_before_auto_adding_featu
 
 #[test]
 fn up_detach_expands_container_env_remote_user_home_path_before_github_cli_probe() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     let cache_home = tempfile::tempdir().unwrap();
@@ -1279,7 +1282,7 @@ fn up_detach_expands_container_env_remote_user_home_path_before_github_cli_probe
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .env("XDG_CACHE_HOME", cache_home.path())
             .env_remove("SSH_AUTH_SOCK")
@@ -1305,6 +1308,7 @@ fn up_detach_expands_container_env_remote_user_home_path_before_github_cli_probe
 
 #[test]
 fn up_detach_refreshes_github_cli_token_when_reusing_stopped_container() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     workspace
@@ -1367,7 +1371,7 @@ fn up_detach_refreshes_github_cli_token_when_reusing_stopped_container() {
     let fake_path = fake_gh_token_file_path(&host_tools);
     let workspace_root = workspace.path().canonicalize().unwrap();
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .env("DECUNE_TEST_GH_TOKEN_FILE", &host_token_path)
             .env_remove("SSH_AUTH_SOCK")
@@ -1381,7 +1385,7 @@ fn up_detach_refreshes_github_cli_token_when_reusing_stopped_container() {
 
         let first_id = workspace_container_id(&workspace_root);
 
-        decune()
+        env.decune()
             .arg("down")
             .arg(&workspace_root)
             .assert()
@@ -1394,7 +1398,7 @@ fn up_detach_refreshes_github_cli_token_when_reusing_stopped_container() {
             .write_file("expected-token", "second-secret\n")
             .unwrap();
 
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .env("DECUNE_TEST_GH_TOKEN_FILE", &host_token_path)
             .env_remove("SSH_AUTH_SOCK")
@@ -1412,6 +1416,7 @@ fn up_detach_refreshes_github_cli_token_when_reusing_stopped_container() {
 
 #[test]
 fn up_detach_refreshes_github_cli_token_when_reusing_running_container() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     workspace
@@ -1474,7 +1479,7 @@ fn up_detach_refreshes_github_cli_token_when_reusing_running_container() {
     let fake_path = fake_gh_token_file_path(&host_tools);
     let workspace_root = workspace.path().canonicalize().unwrap();
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .env("DECUNE_TEST_GH_TOKEN_FILE", &host_token_path)
             .env_remove("SSH_AUTH_SOCK")
@@ -1496,7 +1501,7 @@ fn up_detach_refreshes_github_cli_token_when_reusing_running_container() {
             .write_file("expected-token", "second-secret\n")
             .unwrap();
 
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .env("DECUNE_TEST_GH_TOKEN_FILE", &host_token_path)
             .env_remove("SSH_AUTH_SOCK")

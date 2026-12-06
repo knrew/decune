@@ -7,16 +7,15 @@ const WORKSPACE_ID: &str = "123456abcdef";
 #[test]
 fn clean_dry_run_json_reports_stale_workspace_without_removing_it() {
     let temp = support::TempWorkspace::new().unwrap();
-    let paths = CleanTestPaths::new(&temp, WORKSPACE_ID);
+    let paths = CleanTestPaths::new(WORKSPACE_ID);
     paths.create_workspace_data();
     paths.create_feature_cache();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-clean.sh");
 
-    let output = decune()
+    let output = paths
+        .env
+        .decune()
         .env("PATH", &fake_path)
-        .env("XDG_CACHE_HOME", &paths.cache_home)
-        .env("XDG_STATE_HOME", &paths.state_home)
-        .env("XDG_RUNTIME_DIR", &paths.runtime_home)
         .args(["clean", "--dry-run", "--json"])
         .assert()
         .success()
@@ -43,16 +42,15 @@ fn clean_dry_run_json_reports_stale_workspace_without_removing_it() {
 #[test]
 fn clean_no_confirm_removes_stale_workspace_and_keeps_feature_cache_by_default() {
     let temp = support::TempWorkspace::new().unwrap();
-    let paths = CleanTestPaths::new(&temp, WORKSPACE_ID);
+    let paths = CleanTestPaths::new(WORKSPACE_ID);
     paths.create_workspace_data();
     paths.create_feature_cache();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-clean.sh");
 
-    decune()
+    paths
+        .env
+        .decune()
         .env("PATH", &fake_path)
-        .env("XDG_CACHE_HOME", &paths.cache_home)
-        .env("XDG_STATE_HOME", &paths.state_home)
-        .env("XDG_RUNTIME_DIR", &paths.runtime_home)
         .args(["clean", "--no-confirm"])
         .assert()
         .success()
@@ -70,16 +68,15 @@ fn clean_no_confirm_removes_stale_workspace_and_keeps_feature_cache_by_default()
 #[test]
 fn clean_include_feature_cache_adds_shared_feature_cache_target() {
     let temp = support::TempWorkspace::new().unwrap();
-    let paths = CleanTestPaths::new(&temp, WORKSPACE_ID);
+    let paths = CleanTestPaths::new(WORKSPACE_ID);
     paths.create_workspace_data();
     paths.create_feature_cache();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-clean.sh");
 
-    decune()
+    paths
+        .env
+        .decune()
         .env("PATH", &fake_path)
-        .env("XDG_CACHE_HOME", &paths.cache_home)
-        .env("XDG_STATE_HOME", &paths.state_home)
-        .env("XDG_RUNTIME_DIR", &paths.runtime_home)
         .args(["clean", "--include-feature-cache", "--no-confirm"])
         .assert()
         .success()
@@ -97,15 +94,14 @@ fn clean_include_feature_cache_adds_shared_feature_cache_target() {
 #[test]
 fn clean_without_no_confirm_fails_non_interactive_before_removal() {
     let temp = support::TempWorkspace::new().unwrap();
-    let paths = CleanTestPaths::new(&temp, WORKSPACE_ID);
+    let paths = CleanTestPaths::new(WORKSPACE_ID);
     paths.create_workspace_data();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-clean.sh");
 
-    decune()
+    paths
+        .env
+        .decune()
         .env("PATH", &fake_path)
-        .env("XDG_CACHE_HOME", &paths.cache_home)
-        .env("XDG_STATE_HOME", &paths.state_home)
-        .env("XDG_RUNTIME_DIR", &paths.runtime_home)
         .arg("clean")
         .assert()
         .failure()
@@ -122,16 +118,15 @@ fn clean_without_no_confirm_fails_non_interactive_before_removal() {
 #[test]
 fn clean_skips_workspace_with_reusable_managed_resource() {
     let temp = support::TempWorkspace::new().unwrap();
-    let paths = CleanTestPaths::new(&temp, WORKSPACE_ID);
+    let paths = CleanTestPaths::new(WORKSPACE_ID);
     paths.create_workspace_data();
     let fake_path = fake_docker_path(&temp, "cli/clean/managed-container.sh");
 
-    decune()
+    paths
+        .env
+        .decune()
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_WORKSPACE_ID", WORKSPACE_ID)
-        .env("XDG_CACHE_HOME", &paths.cache_home)
-        .env("XDG_STATE_HOME", &paths.state_home)
-        .env("XDG_RUNTIME_DIR", &paths.runtime_home)
         .args(["clean", "--no-confirm", "--json"])
         .assert()
         .success()
@@ -146,18 +141,17 @@ fn clean_skips_workspace_with_reusable_managed_resource() {
 #[test]
 fn clean_revalidates_managed_resource_before_removal() {
     let temp = support::TempWorkspace::new().unwrap();
-    let paths = CleanTestPaths::new(&temp, WORKSPACE_ID);
+    let paths = CleanTestPaths::new(WORKSPACE_ID);
     paths.create_workspace_data();
     let count_file = temp.path().join("ps-count");
     let fake_path = fake_docker_path(&temp, "cli/clean/becomes-managed-on-second-discovery.sh");
 
-    let output = decune()
+    let output = paths
+        .env
+        .decune()
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_WORKSPACE_ID", WORKSPACE_ID)
         .env("DECUNE_FAKE_COUNT_FILE", &count_file)
-        .env("XDG_CACHE_HOME", &paths.cache_home)
-        .env("XDG_STATE_HOME", &paths.state_home)
-        .env("XDG_RUNTIME_DIR", &paths.runtime_home)
         .args(["clean", "--no-confirm", "--json"])
         .assert()
         .success()
@@ -180,15 +174,14 @@ fn clean_revalidates_managed_resource_before_removal() {
 #[test]
 fn clean_dry_run_human_output_keeps_workspace_data() {
     let temp = support::TempWorkspace::new().unwrap();
-    let paths = CleanTestPaths::new(&temp, WORKSPACE_ID);
+    let paths = CleanTestPaths::new(WORKSPACE_ID);
     paths.create_workspace_data();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-clean.sh");
 
-    decune()
+    paths
+        .env
+        .decune()
         .env("PATH", &fake_path)
-        .env("XDG_CACHE_HOME", &paths.cache_home)
-        .env("XDG_STATE_HOME", &paths.state_home)
-        .env("XDG_RUNTIME_DIR", &paths.runtime_home)
         .args(["clean", "--dry-run"])
         .assert()
         .success()
@@ -201,9 +194,7 @@ fn clean_dry_run_human_output_keeps_workspace_data() {
 }
 
 struct CleanTestPaths {
-    cache_home: PathBuf,
-    state_home: PathBuf,
-    runtime_home: PathBuf,
+    env: CliTestEnv,
     cache_dir: PathBuf,
     state_dir: PathBuf,
     runtime_dir: PathBuf,
@@ -211,18 +202,17 @@ struct CleanTestPaths {
 }
 
 impl CleanTestPaths {
-    fn new(temp: &support::TempWorkspace, workspace_id: &str) -> Self {
-        let cache_home = temp.path().join("cache-home");
-        let state_home = temp.path().join("state-home");
-        let runtime_home = temp.path().join("runtime-home");
+    fn new(workspace_id: &str) -> Self {
+        let env = CliTestEnv::new();
+        let cache_home = env.cache();
+        let state_home = env.state();
+        let runtime_home = env.runtime();
         let cache_dir = cache_home.join("decune").join(workspace_id);
         let state_dir = state_home.join("decune").join(workspace_id);
         let runtime_dir = runtime_home.join("decune").join(workspace_id);
         let feature_cache_dir = cache_home.join("decune/features");
         Self {
-            cache_home,
-            state_home,
-            runtime_home,
+            env,
             cache_dir,
             state_dir,
             runtime_dir,

@@ -2,6 +2,7 @@ use crate::harness::*;
 
 #[test]
 fn up_detach_creates_and_reuses_image_container() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -25,7 +26,7 @@ fn up_detach_creates_and_reuses_image_container() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -33,7 +34,7 @@ fn up_detach_creates_and_reuses_image_container() {
             .stdout(predicate::str::is_empty())
             .stderr(predicate::str::contains("Started dev container"));
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -67,6 +68,7 @@ fn up_detach_creates_and_reuses_image_container() {
 /// and neither may leave a plaintext value in container labels or state.
 #[test]
 fn up_detach_rejects_reuse_when_local_env_container_env_changes() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let container_tools_dir = fake_container_tools_bundle(&workspace);
     workspace
@@ -81,7 +83,7 @@ fn up_detach_rejects_reuse_when_local_env_container_env_changes() {
         .build()
         .unwrap();
     let run_with_tokens = |command: &str, decune_config_token: &str, devcontainer_token: &str| {
-        decune()
+        env.decune()
             .args([command, "--detach"])
             .arg(&workspace_root)
             .env("DECUNE_TEST_NPM_TOKEN", decune_config_token)
@@ -198,6 +200,7 @@ fn assert_secrets_are_not_persisted(
 
 #[test]
 fn up_detach_rejects_missing_state_for_existing_container_lifecycle() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -228,7 +231,7 @@ fn up_detach_rejects_missing_state_for_existing_container_lifecycle() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("XDG_STATE_HOME", &state_home)
@@ -242,7 +245,7 @@ fn up_detach_rejects_missing_state_for_existing_container_lifecycle() {
         assert!(first_state.contains("on_create_completed = true"));
         fs::remove_file(&state_file).unwrap();
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("XDG_STATE_HOME", &state_home)
@@ -275,6 +278,7 @@ fn up_detach_rejects_missing_state_for_existing_container_lifecycle() {
 
 #[test]
 fn up_detach_rejects_missing_state_for_stopped_container_without_starting_it() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -305,7 +309,7 @@ fn up_detach_rejects_missing_state_for_stopped_container_without_starting_it() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("XDG_STATE_HOME", &state_home)
@@ -314,7 +318,7 @@ fn up_detach_rejects_missing_state_for_stopped_container_without_starting_it() {
             .stdout(predicate::str::is_empty())
             .stderr(predicate::str::contains("Started dev container"));
 
-        decune()
+        env.decune()
             .arg("down")
             .arg(&workspace_root)
             .env("XDG_STATE_HOME", &state_home)
@@ -325,7 +329,7 @@ fn up_detach_rejects_missing_state_for_stopped_container_without_starting_it() {
 
         fs::remove_file(&state_file).unwrap();
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("XDG_STATE_HOME", &state_home)
@@ -353,6 +357,7 @@ fn up_detach_rejects_missing_state_for_stopped_container_without_starting_it() {
 
 #[test]
 fn up_detach_rejects_corrupt_state_for_stopped_container_without_starting_it() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -382,7 +387,7 @@ fn up_detach_rejects_corrupt_state_for_stopped_container_without_starting_it() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("XDG_STATE_HOME", &state_home)
@@ -391,7 +396,7 @@ fn up_detach_rejects_corrupt_state_for_stopped_container_without_starting_it() {
             .stdout(predicate::str::is_empty())
             .stderr(predicate::str::contains("Started dev container"));
 
-        decune()
+        env.decune()
             .arg("down")
             .arg(&workspace_root)
             .env("XDG_STATE_HOME", &state_home)
@@ -402,7 +407,7 @@ fn up_detach_rejects_corrupt_state_for_stopped_container_without_starting_it() {
 
         fs::write(&state_file, "version = [").unwrap();
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("XDG_STATE_HOME", &state_home)
@@ -429,6 +434,7 @@ fn up_detach_rejects_corrupt_state_for_stopped_container_without_starting_it() {
 
 #[test]
 fn up_detach_persists_initial_lifecycle_state_before_on_create() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -461,7 +467,7 @@ fn up_detach_persists_initial_lifecycle_state_before_on_create() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("XDG_STATE_HOME", &state_home)
@@ -489,6 +495,7 @@ fn up_detach_persists_initial_lifecycle_state_before_on_create() {
 
 #[test]
 fn up_detach_resumes_pending_creation_lifecycle_when_reusing_running_container() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -523,7 +530,7 @@ fn up_detach_resumes_pending_creation_lifecycle_when_reusing_running_container()
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("XDG_STATE_HOME", &state_home)
@@ -541,7 +548,7 @@ fn up_detach_resumes_pending_creation_lifecycle_when_reusing_running_container()
 
         fs::remove_file(workspace_root.join("fail-update-content")).unwrap();
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("XDG_STATE_HOME", &state_home)
@@ -580,6 +587,7 @@ fn up_detach_resumes_pending_creation_lifecycle_when_reusing_running_container()
 
 #[test]
 fn up_detach_retries_failed_after_hook_without_rerunning_completed_creation_command() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -626,7 +634,7 @@ fn up_detach_retries_failed_after_hook_without_rerunning_completed_creation_comm
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("XDG_STATE_HOME", &state_home)
@@ -645,7 +653,7 @@ fn up_detach_retries_failed_after_hook_without_rerunning_completed_creation_comm
 
         fs::remove_file(workspace_root.join("fail-after-on-create")).unwrap();
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("XDG_STATE_HOME", &state_home)
@@ -685,6 +693,7 @@ fn up_detach_retries_failed_after_hook_without_rerunning_completed_creation_comm
 
 #[test]
 fn up_detach_runs_initialize_when_reusing_running_container() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -710,7 +719,7 @@ fn up_detach_runs_initialize_when_reusing_running_container() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -718,7 +727,7 @@ fn up_detach_runs_initialize_when_reusing_running_container() {
             .stdout(predicate::str::is_empty())
             .stderr(predicate::str::contains("Started dev container"));
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -740,6 +749,7 @@ fn up_detach_runs_initialize_when_reusing_running_container() {
 
 #[test]
 fn up_detach_runs_initialize_when_starting_stopped_container() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -765,7 +775,7 @@ fn up_detach_runs_initialize_when_starting_stopped_container() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -773,7 +783,7 @@ fn up_detach_runs_initialize_when_starting_stopped_container() {
             .stdout(predicate::str::is_empty())
             .stderr(predicate::str::contains("Started dev container"));
 
-        decune()
+        env.decune()
             .arg("down")
             .arg(&workspace_root)
             .assert()
@@ -781,7 +791,7 @@ fn up_detach_runs_initialize_when_starting_stopped_container() {
             .stdout(predicate::str::is_empty())
             .stderr(predicate::str::contains("Stopped dev container"));
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -803,6 +813,7 @@ fn up_detach_runs_initialize_when_starting_stopped_container() {
 
 #[test]
 fn up_detach_does_not_report_started_when_lifecycle_fails() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -827,7 +838,7 @@ fn up_detach_does_not_report_started_when_lifecycle_fails() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -850,6 +861,7 @@ fn up_detach_does_not_report_started_when_lifecycle_fails() {
 
 #[test]
 fn up_attaches_configured_shell_and_returns_shell_exit_code() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .write_file(
@@ -894,7 +906,7 @@ fn up_attaches_configured_shell_and_returns_shell_exit_code() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .arg("up")
             .arg(&workspace_root)
             .assert()
@@ -917,6 +929,7 @@ fn up_attaches_configured_shell_and_returns_shell_exit_code() {
 
 #[test]
 fn up_attached_shell_receives_user_env_probe() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .write_file(
@@ -978,7 +991,7 @@ fn up_attached_shell_receives_user_env_probe() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .arg("up")
             .arg(&workspace_root)
             .assert()
@@ -1000,6 +1013,7 @@ fn up_attached_shell_receives_user_env_probe() {
 
 #[test]
 fn up_detach_applies_decune_config_environment_to_container_lifecycle_and_hook() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .copy_fixture_dir("cli/workspaces/lifecycle/decune-config-environment")
@@ -1011,7 +1025,7 @@ fn up_detach_applies_decune_config_environment_to_container_lifecycle_and_hook()
         .unwrap();
 
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -1050,6 +1064,7 @@ fn up_detach_applies_decune_config_environment_to_container_lifecycle_and_hook()
 
 #[test]
 fn up_detach_expands_decune_config_remote_env_from_actual_container_env() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .copy_fixture_dir("cli/workspaces/lifecycle/decune-config-remote-env-from-image-env")
@@ -1066,7 +1081,7 @@ fn up_detach_expands_decune_config_remote_env_from_actual_container_env() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -1101,6 +1116,7 @@ fn up_detach_expands_decune_config_remote_env_from_actual_container_env() {
 
 #[test]
 fn up_detach_reexpands_and_redacts_decune_config_remote_env() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .copy_fixture_dir("cli/workspaces/lifecycle/decune-config-remote-env")
@@ -1117,7 +1133,7 @@ fn up_detach_reexpands_and_redacts_decune_config_remote_env() {
         .unwrap();
 
     with_clean_workspace_containers(&workspace_root, || {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("DECUNE_TEST_REMOTE_SECRET", "first-secret")
@@ -1143,7 +1159,7 @@ fn up_detach_reexpands_and_redacts_decune_config_remote_env() {
                 .contains("first-secret")
         );
 
-        decune()
+        env.decune()
             .arg("down")
             .arg(&workspace_root)
             .env("XDG_STATE_HOME", &state_home)
@@ -1152,7 +1168,7 @@ fn up_detach_reexpands_and_redacts_decune_config_remote_env() {
             .stdout(predicate::str::is_empty())
             .stderr(predicate::str::contains("Stopped dev container"));
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("DECUNE_TEST_REMOTE_SECRET", "second-secret")
@@ -1183,7 +1199,7 @@ fn up_detach_reexpands_and_redacts_decune_config_remote_env() {
         assert!(!state.contains("first-secret"));
         assert!(!state.contains("second-secret"));
 
-        decune()
+        env.decune()
             .arg("down")
             .arg(&workspace_root)
             .env("XDG_STATE_HOME", &state_home)
@@ -1192,7 +1208,7 @@ fn up_detach_reexpands_and_redacts_decune_config_remote_env() {
             .stdout(predicate::str::is_empty())
             .stderr(predicate::str::contains("Stopped dev container"));
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("DECUNE_TEST_REMOTE_SECRET", "redaction-secret")
@@ -1207,6 +1223,7 @@ fn up_detach_reexpands_and_redacts_decune_config_remote_env() {
 
 #[test]
 fn up_detach_redacts_remote_env_derived_from_sensitive_container_env() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .copy_fixture_dir(
@@ -1216,7 +1233,7 @@ fn up_detach_redacts_remote_env_derived_from_sensitive_container_env() {
     let workspace_root = workspace.path().canonicalize().unwrap();
 
     with_clean_workspace_containers(&workspace_root, || {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("DECUNE_TEST_CONTAINER_SECRET", "redaction-secret")
@@ -1230,6 +1247,7 @@ fn up_detach_redacts_remote_env_derived_from_sensitive_container_env() {
 
 #[test]
 fn up_detach_redacts_sensitive_container_env_in_lifecycle_failure() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .copy_fixture_dir("cli/workspaces/lifecycle/sensitive-container-env-lifecycle-output")
@@ -1237,7 +1255,7 @@ fn up_detach_redacts_sensitive_container_env_in_lifecycle_failure() {
     let workspace_root = workspace.path().canonicalize().unwrap();
 
     with_clean_workspace_containers(&workspace_root, || {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("DECUNE_TEST_CONFIG_SECRET", "config-redaction-secret")
@@ -1260,6 +1278,7 @@ fn up_detach_redacts_sensitive_container_env_in_lifecycle_failure() {
 
 #[test]
 fn up_attached_expands_decune_config_remote_env_from_actual_container_env() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .copy_fixture_dir("cli/workspaces/lifecycle/decune-config-attached-remote-env")
@@ -1276,7 +1295,7 @@ fn up_attached_expands_decune_config_remote_env_from_actual_container_env() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .arg("up")
             .arg(&workspace_root)
             .assert()
@@ -1311,6 +1330,7 @@ fn up_attached_expands_decune_config_remote_env_from_actual_container_env() {
 
 #[test]
 fn up_attached_defaults_to_stopping_image_container_after_shell_exit() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .write_file(
@@ -1361,7 +1381,7 @@ fn up_attached_defaults_to_stopping_image_container_after_shell_exit() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .arg("up")
             .arg(&workspace_root)
             .assert()
@@ -1389,6 +1409,7 @@ fn up_attached_defaults_to_stopping_image_container_after_shell_exit() {
 
 #[test]
 fn up_detach_rejects_devcontainer_container_env_self_reference() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -1407,7 +1428,7 @@ fn up_detach_rejects_devcontainer_container_env_self_reference() {
     let workspace_root = workspace.path().canonicalize().unwrap();
 
     with_clean_workspace_containers(&workspace_root, || {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -1422,6 +1443,7 @@ fn up_detach_rejects_devcontainer_container_env_self_reference() {
 
 #[test]
 fn up_detach_rejects_decune_config_container_env_self_reference() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .copy_fixture_dir("cli/workspaces/lifecycle/decune-config-container-env-self-reference")
@@ -1437,7 +1459,7 @@ fn up_detach_rejects_decune_config_container_env_self_reference() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -1460,6 +1482,7 @@ fn up_detach_rejects_decune_config_container_env_self_reference() {
 
 #[test]
 fn up_detach_warns_and_continues_when_user_env_probe_fails() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .write_file(
@@ -1500,7 +1523,7 @@ fn up_detach_warns_and_continues_when_user_env_probe_fails() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -1574,6 +1597,7 @@ fn assert_user_env_probe_warning_omits_stdout_and_secrets(stderr: &str) {
 // secret-sensitive values in the stderr tail.
 #[test]
 fn up_detach_user_env_probe_failure_warning_omits_stdout_and_redacts_secrets() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .copy_fixture_dir(USER_ENV_PROBE_FAILURE_FIXTURE)
@@ -1581,7 +1605,8 @@ fn up_detach_user_env_probe_failure_warning_omits_stdout_and_redacts_secrets() {
     let workspace_root = workspace.path().canonicalize().unwrap();
 
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        let assert = decune()
+        let assert = env
+            .decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("DECUNE_TEST_PROBE_SECRET", PROBE_LOCAL_SECRET)
@@ -1605,6 +1630,7 @@ fn up_detach_user_env_probe_failure_warning_omits_stdout_and_redacts_secrets() {
 // passing through decune.
 #[test]
 fn up_attached_user_env_probe_failure_warning_omits_stdout_and_redacts_secrets() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .copy_fixture_dir(USER_ENV_PROBE_FAILURE_FIXTURE)
@@ -1612,7 +1638,8 @@ fn up_attached_user_env_probe_failure_warning_omits_stdout_and_redacts_secrets()
     let workspace_root = workspace.path().canonicalize().unwrap();
 
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        let assert = decune()
+        let assert = env
+            .decune()
             .arg("up")
             .arg(&workspace_root)
             .env("DECUNE_TEST_PROBE_SECRET", PROBE_LOCAL_SECRET)
@@ -1631,6 +1658,7 @@ fn up_attached_user_env_probe_failure_warning_omits_stdout_and_redacts_secrets()
 
 #[test]
 fn up_detach_applies_probe_env_to_remote_process_not_container_env() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .write_file(
@@ -1674,7 +1702,7 @@ fn up_detach_applies_probe_env_to_remote_process_not_container_env() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -1714,6 +1742,7 @@ fn up_detach_applies_probe_env_to_remote_process_not_container_env() {
 
 #[test]
 fn up_config_shell_failure_does_not_fallback() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -1746,7 +1775,7 @@ fn up_config_shell_failure_does_not_fallback() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .arg("up")
             .arg(&workspace_root)
             .assert()
@@ -1768,6 +1797,7 @@ fn up_config_shell_failure_does_not_fallback() {
 
 #[test]
 fn up_detach_rejects_changed_create_config_without_replacing_container() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -1791,7 +1821,7 @@ fn up_detach_rejects_changed_create_config_without_replacing_container() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -1819,7 +1849,7 @@ fn up_detach_rejects_changed_create_config_without_replacing_container() {
             )
             .unwrap();
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -1851,6 +1881,7 @@ fn up_detach_rejects_changed_create_config_without_replacing_container() {
 
 #[test]
 fn up_detach_uses_explicit_config_and_applies_create_settings() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer/explicit").unwrap();
     workspace
@@ -1893,7 +1924,7 @@ fn up_detach_uses_explicit_config_and_applies_create_settings() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args([
                 "up",
                 "--detach",

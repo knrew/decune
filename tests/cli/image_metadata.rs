@@ -2,6 +2,7 @@ use crate::harness::*;
 
 #[test]
 fn up_uses_image_metadata_remote_user_and_remote_env() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let image_tag = format!(
@@ -42,7 +43,7 @@ fn up_uses_image_metadata_remote_user_and_remote_env() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .arg("up")
             .arg(&workspace_root)
             .assert()
@@ -64,6 +65,7 @@ fn up_uses_image_metadata_remote_user_and_remote_env() {
 
 #[test]
 fn up_detach_accepts_workspace_folder_from_image_metadata_for_workspace_mount() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.write_file("marker.txt", "workspace\n").unwrap();
@@ -103,7 +105,7 @@ fn up_detach_accepts_workspace_folder_from_image_metadata_for_workspace_mount() 
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -140,6 +142,7 @@ fn up_detach_accepts_workspace_folder_from_image_metadata_for_workspace_mount() 
 
 #[test]
 fn up_detects_image_metadata_label_change_before_reuse() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let image_tag = format!(
@@ -171,7 +174,7 @@ fn up_detects_image_metadata_label_change_before_reuse() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -183,7 +186,7 @@ fn up_detects_image_metadata_label_change_before_reuse() {
             create_image_with_devcontainer_metadata(&workspace_root, &image_tag).unwrap();
         });
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -205,6 +208,7 @@ fn up_detects_image_metadata_label_change_before_reuse() {
 
 #[test]
 fn up_reuses_image_metadata_when_source_tag_is_missing() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let image_tag = format!(
@@ -241,7 +245,7 @@ fn up_reuses_image_metadata_when_source_tag_is_missing() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -254,7 +258,7 @@ fn up_reuses_image_metadata_when_source_tag_is_missing() {
             remove_image_if_exists(&image_tag).unwrap();
         });
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -280,6 +284,7 @@ fn up_reuses_image_metadata_when_source_tag_is_missing() {
 
 #[test]
 fn up_detach_ignores_unsupported_image_metadata_forward_ports() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let image_tag = format!(
@@ -315,7 +320,7 @@ fn up_detach_ignores_unsupported_image_metadata_forward_ports() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -340,6 +345,7 @@ fn up_detach_ignores_unsupported_image_metadata_forward_ports() {
 
 #[test]
 fn up_detach_default_override_command_keeps_short_lived_image_running() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let image_tag = format!(
@@ -372,7 +378,7 @@ fn up_detach_default_override_command_keeps_short_lived_image_running() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -405,6 +411,7 @@ fn up_detach_default_override_command_keeps_short_lived_image_running() {
 
 #[test]
 fn up_detach_override_command_false_respects_short_lived_image_command() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let image_tag = format!(
@@ -437,7 +444,7 @@ fn up_detach_override_command_false_respects_short_lived_image_command() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -460,6 +467,7 @@ fn up_detach_override_command_false_respects_short_lived_image_command() {
 
 #[test]
 fn up_detach_override_command_false_detects_delayed_image_command_exit() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let image_tag = format!(
@@ -492,7 +500,7 @@ fn up_detach_override_command_false_detects_delayed_image_command_exit() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -516,6 +524,7 @@ fn up_detach_override_command_false_detects_delayed_image_command_exit() {
 
 #[test]
 fn up_detach_detects_override_false_image_command_change_before_reuse() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let image_tag = format!(
@@ -557,7 +566,7 @@ fn up_detach_detects_override_false_image_command_change_before_reuse() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -577,7 +586,7 @@ fn up_detach_detects_override_false_image_command_change_before_reuse() {
             .unwrap();
         });
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -599,6 +608,7 @@ fn up_detach_detects_override_false_image_command_change_before_reuse() {
 
 #[test]
 fn up_detach_image_metadata_entrypoint_defaults_to_keepalive() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let image_tag = format!(
@@ -636,7 +646,7 @@ fn up_detach_image_metadata_entrypoint_defaults_to_keepalive() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -658,6 +668,7 @@ fn up_detach_image_metadata_entrypoint_defaults_to_keepalive() {
 
 #[test]
 fn up_detach_runs_image_metadata_only_entrypoint_without_feature_layer() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let image_tag = format!(
@@ -699,7 +710,7 @@ fn up_detach_runs_image_metadata_only_entrypoint_without_feature_layer() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -721,6 +732,7 @@ fn up_detach_runs_image_metadata_only_entrypoint_without_feature_layer() {
 
 #[test]
 fn up_runs_initialize_before_image_pull() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let image_tag = format!(
@@ -754,7 +766,7 @@ fn up_runs_initialize_before_image_pull() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -776,6 +788,7 @@ fn up_runs_initialize_before_image_pull() {
 
 #[test]
 fn up_detach_runs_image_metadata_entrypoint_as_nonroot_image_user() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let image_tag = format!(
@@ -813,7 +826,7 @@ fn up_detach_runs_image_metadata_entrypoint_as_nonroot_image_user() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -835,6 +848,7 @@ fn up_detach_runs_image_metadata_entrypoint_as_nonroot_image_user() {
 
 #[test]
 fn up_devcontainer_remote_user_overrides_image_metadata() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let image_tag = format!(
@@ -879,7 +893,7 @@ fn up_devcontainer_remote_user_overrides_image_metadata() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .arg("up")
             .arg(&workspace_root)
             .assert()

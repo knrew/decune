@@ -2,6 +2,7 @@ use crate::harness::*;
 
 #[test]
 fn up_detach_publishes_app_port() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -26,7 +27,7 @@ fn up_detach_publishes_app_port() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -68,6 +69,7 @@ fn up_detach_publishes_app_port() {
 
 #[test]
 fn up_detach_applies_project_read_only_bind_mount() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
@@ -108,7 +110,7 @@ read_only = true
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -143,6 +145,7 @@ read_only = true
 
 #[test]
 fn up_detach_rejects_workspace_mount_without_workspace_folder() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -167,7 +170,7 @@ fn up_detach_rejects_workspace_mount_without_workspace_folder() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -189,6 +192,7 @@ fn up_detach_rejects_workspace_mount_without_workspace_folder() {
 
 #[test]
 fn up_detach_uses_explicit_workspace_folder_with_workspace_mount() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir("app").unwrap();
@@ -219,7 +223,7 @@ fn up_detach_uses_explicit_workspace_folder_with_workspace_mount() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -253,6 +257,7 @@ fn up_detach_uses_explicit_workspace_folder_with_workspace_mount() {
 
 #[test]
 fn up_detach_rejects_workspace_folder_outside_workspace_mount_target() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -278,7 +283,7 @@ fn up_detach_rejects_workspace_folder_outside_workspace_mount_target() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -300,6 +305,7 @@ fn up_detach_rejects_workspace_folder_outside_workspace_mount_target() {
 
 #[test]
 fn up_detach_resolves_remote_user_home_workspace_mount_target_before_validation() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.write_file("marker.txt", "workspace\n").unwrap();
@@ -336,7 +342,7 @@ fn up_detach_resolves_remote_user_home_workspace_mount_target_before_validation(
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -379,6 +385,7 @@ fn up_detach_resolves_remote_user_home_workspace_mount_target_before_validation(
 
 #[test]
 fn up_detach_resolves_remote_user_home_workspace_folder_at_runtime() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.write_file("marker.txt", "workspace\n").unwrap();
@@ -415,7 +422,7 @@ fn up_detach_resolves_remote_user_home_workspace_folder_at_runtime() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -458,6 +465,7 @@ fn up_detach_resolves_remote_user_home_workspace_folder_at_runtime() {
 
 #[test]
 fn up_detach_resolves_remote_user_home_mount_target() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir("host-cache").unwrap();
@@ -494,7 +502,7 @@ fn up_detach_resolves_remote_user_home_mount_target() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -537,6 +545,7 @@ fn up_detach_resolves_remote_user_home_mount_target() {
 
 #[test]
 fn up_detach_resolves_remote_user_home_mount_target_for_dockerfile() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir("host-cache").unwrap();
@@ -576,7 +585,7 @@ fn up_detach_resolves_remote_user_home_mount_target_for_dockerfile() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -617,6 +626,7 @@ fn up_detach_resolves_remote_user_home_mount_target_for_dockerfile() {
 
 #[test]
 fn up_detach_resolves_bind_mount_after_initialize_command() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
@@ -656,7 +666,7 @@ type = "bind"
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()

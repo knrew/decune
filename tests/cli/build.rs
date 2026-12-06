@@ -2,6 +2,7 @@ use crate::harness::*;
 
 #[test]
 fn up_detach_builds_with_safe_docker_resource_names_for_problem_workspace_basename() {
+    let env = CliTestEnv::new();
     let parent = tempfile::tempdir().unwrap();
     let workspace_root = parent.path().join("APP__Name...v2");
     fs::create_dir_all(workspace_root.join(".devcontainer")).unwrap();
@@ -45,7 +46,7 @@ fn up_detach_builds_with_safe_docker_resource_names_for_problem_workspace_basena
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -88,6 +89,7 @@ fn up_detach_builds_with_safe_docker_resource_names_for_problem_workspace_basena
 
 #[test]
 fn up_detach_builds_dockerfile_container_and_honors_dockerignore() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -143,7 +145,7 @@ fn up_detach_builds_dockerfile_container_and_honors_dockerignore() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -265,6 +267,7 @@ fn dockerfile_up_pull_does_not_pass_pull_to_generated_feature_layer() {
 
 #[test]
 fn up_detach_rejects_changed_dockerfile_build_context_before_reuse() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -318,7 +321,7 @@ fn up_detach_rejects_changed_dockerfile_build_context_before_reuse() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -330,7 +333,7 @@ fn up_detach_rejects_changed_dockerfile_build_context_before_reuse() {
             .write_file(".devcontainer/build-state", "changed\n")
             .unwrap();
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -354,6 +357,7 @@ fn up_detach_rejects_changed_dockerfile_build_context_before_reuse() {
 
 #[test]
 fn up_detach_builds_with_dockerfile_specific_ignore_over_default_ignore() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -405,7 +409,7 @@ fn up_detach_builds_with_dockerfile_specific_ignore_over_default_ignore() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -428,6 +432,7 @@ fn up_detach_builds_with_dockerfile_specific_ignore_over_default_ignore() {
 
 #[test]
 fn up_dockerfile_metadata_label_is_merged() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -476,7 +481,7 @@ fn up_dockerfile_metadata_label_is_merged() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()

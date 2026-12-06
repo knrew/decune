@@ -106,6 +106,7 @@ fn compose_invalid_published_port_config_reports_diagnostic_code() {
 fn compose_up_default_published_port_collision_reports_diagnostic_code() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -137,7 +138,7 @@ fn compose_up_default_published_port_collision_reports_diagnostic_code() {
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .args(["up", "--detach"])
         .arg(&workspace_root)
@@ -332,7 +333,7 @@ fn compose_fixed_volume_name_conflict_reports_diagnostic_code_before_compose_up(
 fn compose_clone_isolation_opt_in_rewrites_fixed_names_in_generated_override() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
-    let state_home = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
     workspace
@@ -390,9 +391,8 @@ fn compose_clone_isolation_opt_in_rewrites_fixed_names_in_generated_override() {
     let rewritten_container = format!("fixed-app-{workspace_id}");
     let rewritten_volume = format!("fixed-cache-{workspace_id}");
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
-        .env("XDG_STATE_HOME", state_home.path())
         .env("DECUNE_FAKE_EXPECTED_CONTAINER_NAME", &rewritten_container)
         .env("DECUNE_FAKE_EXPECTED_VOLUME_NAME", &rewritten_volume)
         .args(["up", "--detach"])
@@ -402,11 +402,7 @@ fn compose_clone_isolation_opt_in_rewrites_fixed_names_in_generated_override() {
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains("Started dev container"));
 
-    let override_file = state_home
-        .path()
-        .join("decune")
-        .join(&workspace_id)
-        .join("compose.override.yaml");
+    let override_file = env.state_dir(&workspace_root).join("compose.override.yaml");
     let generated = fs::read_to_string(override_file).unwrap();
     assert!(generated.contains(&format!("container_name: '{rewritten_container}'")));
     assert!(generated.contains("'default':\n        aliases:\n          - 'fixed-app'"));
@@ -428,7 +424,7 @@ fn compose_clone_isolation_opt_in_rewrites_fixed_names_in_generated_override() {
 fn compose_clone_isolation_without_opt_in_does_not_rewrite_fixed_names() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
-    let state_home = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
     workspace
@@ -482,11 +478,9 @@ fn compose_clone_isolation_without_opt_in_does_not_rewrite_fixed_names() {
         "cli/compose/compose-up-fixed-name-rewrite-generated-override.sh",
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
-    let workspace_id = workspace_id(&workspace_root);
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
-        .env("XDG_STATE_HOME", state_home.path())
         .env("DECUNE_FAKE_EXPECTED_CONTAINER_NAME", "fixed-app")
         .env("DECUNE_FAKE_EXPECTED_VOLUME_NAME", "fixed-cache")
         .args(["up", "--detach"])
@@ -496,11 +490,7 @@ fn compose_clone_isolation_without_opt_in_does_not_rewrite_fixed_names() {
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains("Started dev container"));
 
-    let override_file = state_home
-        .path()
-        .join("decune")
-        .join(workspace_id)
-        .join("compose.override.yaml");
+    let override_file = env.state_dir(&workspace_root).join("compose.override.yaml");
     let generated = fs::read_to_string(override_file).unwrap();
     assert!(!generated.contains("container_name:"));
     assert!(!generated.contains("volumes:\n  'cache':\n    name:"));
@@ -576,7 +566,7 @@ fn compose_clone_isolation_list_reference_rewrite_requires_compose_v2_24_4() {
 fn compose_clone_isolation_relocates_fixed_subnet_after_occupied_initial_slot() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
-    let state_home = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
     workspace
@@ -621,9 +611,8 @@ fn compose_clone_isolation_relocates_fixed_subnet_after_occupied_initial_slot() 
         "cli/compose/compose-up-fixed-name-rewrite-generated-override.sh",
     );
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
-        .env("XDG_STATE_HOME", state_home.path())
         .env("XDG_RUNTIME_DIR", host_tools.path())
         .env("DECUNE_FAKE_SUBNET_RELOCATION", "1")
         .env("DECUNE_FAKE_OCCUPIED_SUBNET", &occupied)
@@ -634,7 +623,7 @@ fn compose_clone_isolation_relocates_fixed_subnet_after_occupied_initial_slot() 
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains("Started dev container"));
 
-    let state_dir = state_home.path().join("decune").join(&workspace_id);
+    let state_dir = env.state_dir(&workspace_root);
     let generated = fs::read_to_string(state_dir.join("compose.override.yaml")).unwrap();
     assert!(generated.contains("config: !override"));
     assert!(generated.contains(&format!("subnet: '{expected}'")));
@@ -898,7 +887,7 @@ fn compose_clone_isolation_rejects_stale_address_left_by_multi_network_endpoint(
 fn compose_clone_isolation_renders_declared_endpoint_in_generated_override() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
-    let state_home = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
     workspace
@@ -949,9 +938,8 @@ fn compose_clone_isolation_renders_declared_endpoint_in_generated_override() {
         "cli/compose/compose-up-fixed-name-rewrite-generated-override.sh",
     );
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
-        .env("XDG_STATE_HOME", state_home.path())
         .env("XDG_RUNTIME_DIR", host_tools.path())
         .env("DECUNE_FAKE_ENDPOINT_RELOCATION", "1")
         .env("DECUNE_FAKE_OCCUPIED_SUBNET", &occupied)
@@ -962,7 +950,7 @@ fn compose_clone_isolation_renders_declared_endpoint_in_generated_override() {
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains("Started dev container"));
 
-    let state_dir = state_home.path().join("decune").join(workspace_id);
+    let state_dir = env.state_dir(&workspace_root);
     let generated = fs::read_to_string(state_dir.join("compose.override.yaml")).unwrap();
     assert!(generated.contains(&format!(
         "'HOST_AGENT_ENDPOINT': 'grpc://{expected_gateway}:50051'"
@@ -1036,7 +1024,7 @@ fn compose_clone_isolation_endpoint_reports_disabled_network_relocation() {
 fn disabled_compose_clone_isolation_warns_for_endpoint_and_does_not_override_fixed_subnet() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
-    let state_home = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
     workspace
@@ -1079,15 +1067,13 @@ fn disabled_compose_clone_isolation_warns_for_endpoint_and_does_not_override_fix
         )
         .unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
-    let workspace_id = workspace_id(&workspace_root);
     let fake_path = fake_docker_path(
         &host_tools,
         "cli/compose/compose-up-fixed-name-rewrite-generated-override.sh",
     );
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
-        .env("XDG_STATE_HOME", state_home.path())
         .env("XDG_RUNTIME_DIR", host_tools.path())
         .env("DECUNE_FAKE_SUBNET_RELOCATION", "1")
         .args(["up", "--detach"])
@@ -1098,14 +1084,8 @@ fn disabled_compose_clone_isolation_warns_for_endpoint_and_does_not_override_fix
             "compose.clone_isolation.endpoints is ignored because compose.clone_isolation.enabled is false",
         ));
 
-    let generated = fs::read_to_string(
-        state_home
-            .path()
-            .join("decune")
-            .join(workspace_id)
-            .join("compose.override.yaml"),
-    )
-    .unwrap();
+    let generated =
+        fs::read_to_string(env.state_dir(&workspace_root).join("compose.override.yaml")).unwrap();
     assert!(!generated.contains("config: !override"));
 }
 
@@ -1202,6 +1182,7 @@ fn compose_reports_all_fixed_resource_name_conflicts_before_compose_up() {
 fn compose_without_clone_sensitive_config_does_not_list_networks() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -1232,7 +1213,7 @@ fn compose_without_clone_sensitive_config_does_not_list_networks() {
     let command_log = host_tools.path().join("commands.log");
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .args(["up", "--detach"])
@@ -1258,6 +1239,7 @@ fn compose_without_clone_sensitive_config_does_not_list_networks() {
 fn compose_isolation_preflight_ignores_unselected_services_and_resources() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -1301,7 +1283,7 @@ fn compose_isolation_preflight_ignores_unselected_services_and_resources() {
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("XDG_RUNTIME_DIR", host_tools.path())
         .env("XDG_STATE_HOME", host_tools.path())
@@ -1319,6 +1301,7 @@ fn compose_isolation_preflight_ignores_unselected_services_and_resources() {
 fn compose_up_unsupported_published_port_startup_failure_reports_diagnostic_code() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -1350,7 +1333,7 @@ fn compose_up_unsupported_published_port_startup_failure_reports_diagnostic_code
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .args(["up", "--detach"])
         .arg(&workspace_root)
@@ -1376,7 +1359,7 @@ fn compose_up_records_published_port_runtime_state() {
     let planned_port = requested_port + 1;
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
-    let state_home = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     let up_marker = host_tools.path().join("compose-up");
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -1414,9 +1397,8 @@ fn compose_up_records_published_port_runtime_state() {
     let workspace_root = workspace.path().canonicalize().unwrap();
     let workspace_id = workspace_id(&workspace_root);
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
-        .env("XDG_STATE_HOME", state_home.path())
         .env("DECUNE_FAKE_REQUESTED_PORT", requested_port.to_string())
         .env("DECUNE_FAKE_PLANNED_PORT", planned_port.to_string())
         .env("DECUNE_FAKE_UP_MARKER", &up_marker)
@@ -1432,11 +1414,7 @@ fn compose_up_records_published_port_runtime_state() {
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains("Started dev container"));
 
-    let state_file = state_home
-        .path()
-        .join("decune")
-        .join(&workspace_id)
-        .join("state.toml");
+    let state_file = env.state_dir(&workspace_root).join("state.toml");
     let state = fs::read_to_string(state_file).unwrap();
     assert!(state.contains("[[published_ports]]"));
     assert!(state.contains("source = \"compose\""));
@@ -1456,9 +1434,12 @@ fn compose_up_records_published_port_runtime_state() {
     );
 }
 
-fn decune_with_fake_container_tools(workspace: &support::TempWorkspace) -> TestCommand {
+fn decune_with_fake_container_tools(
+    env: &CliTestEnv,
+    workspace: &support::TempWorkspace,
+) -> assert_cmd::Command {
     let container_tools_dir = fake_container_tools_bundle(workspace);
-    let mut command = decune();
+    let mut command = env.decune();
     command.env("DECUNE_CONTAINER_TOOLS_DIR", container_tools_dir);
     command
 }
@@ -1467,6 +1448,7 @@ fn decune_with_fake_container_tools(workspace: &support::TempWorkspace) -> TestC
 fn compose_validation_runs_after_initialize_command_generated_files_exist() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -1498,7 +1480,7 @@ fn compose_validation_runs_after_initialize_command_generated_files_exist() {
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_TEST_WORKSPACE", &workspace_root)
         .args(["up", "--detach"])
@@ -1517,6 +1499,7 @@ fn compose_validation_runs_after_initialize_command_generated_files_exist() {
 fn compose_up_preserves_primary_service_image_when_no_final_layer_is_needed() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -1547,7 +1530,7 @@ fn compose_up_preserves_primary_service_image_when_no_final_layer_is_needed() {
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_OVERRIDE_LOG", &override_log)
         .args(["up", "--detach"])
@@ -1571,6 +1554,7 @@ fn compose_up_preserves_primary_service_image_when_no_final_layer_is_needed() {
 fn compose_up_passes_local_env_derived_container_env_placeholder_env() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace
         .copy_fixture_dir("cli/workspaces/compose/local-env-container-env")
         .unwrap();
@@ -1581,7 +1565,7 @@ fn compose_up_passes_local_env_derived_container_env_placeholder_env() {
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_OVERRIDE_LOG", &override_log)
         .env("NPM_TOKEN", "decune-config-secret")
@@ -1609,6 +1593,7 @@ fn compose_up_passes_local_env_derived_container_env_placeholder_env() {
 fn compose_up_applies_feature_final_image_only_to_primary_and_propagates_build_options() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace
         .create_dir(".devcontainer/features/primary-tool")
         .unwrap();
@@ -1669,7 +1654,7 @@ fn compose_up_applies_feature_final_image_only_to_primary_and_propagates_build_o
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .env("DECUNE_FAKE_OVERRIDE_LOG", &override_log)
@@ -1708,7 +1693,7 @@ fn compose_up_applies_feature_final_image_only_to_primary_and_propagates_build_o
 fn compose_pull_adds_force_recreate_to_compose_up() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
-    let state_home = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -1740,10 +1725,9 @@ fn compose_pull_adds_force_recreate_to_compose_up() {
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
-        .env("XDG_STATE_HOME", state_home.path())
         .args(["up", "--detach", "--pull"])
         .arg(&workspace_root)
         .assert()
@@ -1765,6 +1749,7 @@ fn compose_pull_adds_force_recreate_to_compose_up() {
 fn compose_up_builds_selected_services_with_dependencies() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -1805,7 +1790,7 @@ fn compose_up_builds_selected_services_with_dependencies() {
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .args(["up", "--detach"])
@@ -1829,6 +1814,7 @@ fn compose_up_builds_selected_services_with_dependencies() {
 fn compose_service_user_is_used_for_lifecycle_when_devcontainer_users_are_unset() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -1861,17 +1847,12 @@ fn compose_service_user_is_used_for_lifecycle_when_devcontainer_users_are_unset(
         "cli/compose/compose-service-user-is-used-for-lifecycle-when-devcontainer-users-are-unset.sh",
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
-    let runtime_root = host_tools.path().join("runtime");
-    let host_daemon_socket = runtime_root
-        .join("decune")
-        .join(workspace_id(&workspace_root))
-        .join("host-daemon.sock");
+    let host_daemon_socket = env.runtime_dir(&workspace_root).join("host-daemon.sock");
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .env("DECUNE_EXPECT_HOST_DAEMON_SOCKET", &host_daemon_socket)
-        .env("XDG_RUNTIME_DIR", &runtime_root)
         .args(["up", "--detach"])
         .arg(&workspace_root)
         .assert()
@@ -1890,6 +1871,7 @@ fn compose_service_user_is_used_for_lifecycle_when_devcontainer_users_are_unset(
 fn compose_exec_lifecycle_shell_attach_returns_shell_exit_and_defaults_to_stop_compose_shutdown() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -1932,17 +1914,12 @@ fn compose_exec_lifecycle_shell_attach_returns_shell_exit_and_defaults_to_stop_c
         "cli/compose/compose-exec-lifecycle-shell-attach-returns-shell-exit-and-defaults-to-stop-compose-shutdown.sh",
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
-    let runtime_root = host_tools.path().join("runtime");
-    let host_daemon_socket = runtime_root
-        .join("decune")
-        .join(workspace_id(&workspace_root))
-        .join("host-daemon.sock");
+    let host_daemon_socket = env.runtime_dir(&workspace_root).join("host-daemon.sock");
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .env("DECUNE_EXPECT_HOST_DAEMON_SOCKET", &host_daemon_socket)
-        .env("XDG_RUNTIME_DIR", &runtime_root)
         .arg("up")
         .arg(&workspace_root)
         .assert()
@@ -1993,6 +1970,7 @@ fn assert_container_cli_setup_precedes_lifecycle(commands: &str, lifecycle_comma
 fn compose_dotfiles_attached_up_prepares_lifecycle_once_before_post_attach() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir("dotfiles").unwrap();
     workspace
@@ -2045,7 +2023,7 @@ fn compose_dotfiles_attached_up_prepares_lifecycle_once_before_post_attach() {
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .arg("up")
@@ -2082,6 +2060,7 @@ fn compose_dotfile_skeleton_override_uses_unique_backing_directory_mounts() {
 
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
     write_multiple_dotfile_skeleton_sources(&workspace);
@@ -2138,7 +2117,7 @@ fn compose_dotfile_skeleton_override_uses_unique_backing_directory_mounts() {
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_OVERRIDE_LOG", &override_log)
         .args(["up", "--detach"])
@@ -2180,6 +2159,7 @@ fn compose_dotfile_skeleton_override_uses_unique_backing_directory_mounts() {
 fn compose_credentials_runs_git_https_helper_setup_in_primary_container() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -2231,7 +2211,7 @@ fn compose_credentials_runs_git_https_helper_setup_in_primary_container() {
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .args(["up", "--detach"])
@@ -2256,6 +2236,7 @@ fn compose_credentials_runs_git_https_helper_setup_in_primary_container() {
 fn compose_stop_container_shutdown_succeeds_when_primary_is_already_stopped() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -2299,7 +2280,7 @@ fn compose_stop_container_shutdown_succeeds_when_primary_is_already_stopped() {
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .env("DECUNE_FAKE_STOPPED_MARKER", &stopped_marker)
@@ -2324,6 +2305,7 @@ fn compose_stop_container_shutdown_succeeds_when_primary_is_already_stopped() {
 fn compose_lifecycle_detach_skips_post_attach_shell_attach_and_shutdown() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -2368,7 +2350,7 @@ fn compose_lifecycle_detach_skips_post_attach_shell_attach_and_shutdown() {
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .args(["up", "--detach"])
@@ -2393,6 +2375,7 @@ fn compose_lifecycle_detach_skips_post_attach_shell_attach_and_shutdown() {
 fn compose_up_detects_primary_service_command_exit_before_lifecycle() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -2423,7 +2406,7 @@ fn compose_up_detects_primary_service_command_exit_before_lifecycle() {
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .args(["up", "--detach"])
         .arg(&workspace_root)
@@ -2439,6 +2422,7 @@ fn compose_up_detects_primary_service_command_exit_before_lifecycle() {
 fn compose_up_removes_orphans_when_primary_service_was_renamed() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -2469,7 +2453,7 @@ fn compose_up_removes_orphans_when_primary_service_was_renamed() {
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .args(["up", "--detach"])
@@ -2489,6 +2473,7 @@ fn compose_up_removes_orphans_when_primary_service_was_renamed() {
 fn compose_down_also_stops_leftover_image_mode_container() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -2519,7 +2504,7 @@ fn compose_down_also_stops_leftover_image_mode_container() {
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .env("DECUNE_FAKE_PS_COUNT", &ps_count)
@@ -2540,6 +2525,7 @@ fn compose_down_also_stops_leftover_image_mode_container() {
 fn compose_remove_also_removes_leftover_image_mode_container() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -2570,7 +2556,7 @@ fn compose_remove_also_removes_leftover_image_mode_container() {
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .env("DECUNE_FAKE_PS_COUNT", &ps_count)
@@ -2593,6 +2579,7 @@ fn compose_remove_also_removes_leftover_image_mode_container() {
 fn compose_down_stops_existing_project_when_config_files_are_missing() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     let command_log = host_tools.path().join("commands.log");
     let fake_path = fake_docker_path(
         &host_tools,
@@ -2601,7 +2588,7 @@ fn compose_down_stops_existing_project_when_config_files_are_missing() {
     let workspace_root = workspace.path().canonicalize().unwrap();
     let workspace_id = workspace_id(&workspace_root);
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .env("DECUNE_FAKE_WORKSPACE_ID", &workspace_id)
@@ -2628,6 +2615,7 @@ fn compose_down_stops_existing_project_when_config_files_are_missing() {
 fn compose_remove_removes_existing_project_when_config_files_are_missing() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     let command_log = host_tools.path().join("commands.log");
     let removed_marker = host_tools.path().join("removed");
     let fake_path = fake_docker_path(
@@ -2637,7 +2625,7 @@ fn compose_remove_removes_existing_project_when_config_files_are_missing() {
     let workspace_root = workspace.path().canonicalize().unwrap();
     let workspace_id = workspace_id(&workspace_root);
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .env("DECUNE_FAKE_REMOVED_MARKER", &removed_marker)
@@ -2674,6 +2662,7 @@ fn compose_remove_removes_existing_project_when_config_files_are_missing() {
 fn compose_remove_falls_back_to_labels_when_generated_override_is_stale() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -2720,7 +2709,7 @@ fn compose_remove_falls_back_to_labels_when_generated_override_is_stale() {
     )
     .unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .env("DECUNE_FAKE_PROJECT_NAME", &project_name)
@@ -2763,6 +2752,7 @@ fn compose_remove_falls_back_to_labels_when_generated_override_is_stale() {
 fn compose_remove_images_removes_only_decune_generated_workspace_images() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
+    let env = CliTestEnv::new();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
@@ -2818,7 +2808,7 @@ fn compose_remove_images_removes_only_decune_generated_workspace_images() {
     )
     .unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    decune_with_fake_container_tools(&env, &host_tools)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .env("DECUNE_FAKE_IMAGE_REPOSITORY", &image_repository)

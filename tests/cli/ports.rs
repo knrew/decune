@@ -2,7 +2,7 @@ use std::{
     fs::File,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    process::{Child, Command as ProcessCommand, Stdio},
+    process::{Child, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -39,15 +39,12 @@ fn ports_json_reports_no_active_host_ports() {
 fn ports_all_reports_no_active_host_ports() {
     let temp = support::TempWorkspace::new().unwrap();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-ports.sh");
-    let roots = ports_roots(&temp);
+    let roots = CliTestEnv::new();
 
-    decune()
+    roots
+        .decune()
         .args(["ports", "--all"])
         .env("PATH", &fake_path)
-        .env("XDG_STATE_HOME", &roots.state)
-        .env("XDG_CACHE_HOME", &roots.cache)
-        .env("XDG_CONFIG_HOME", &roots.config)
-        .env("XDG_RUNTIME_DIR", &roots.runtime)
         .assert()
         .success()
         .stdout("No active ports\n")
@@ -58,15 +55,12 @@ fn ports_all_reports_no_active_host_ports() {
 fn ports_all_json_reports_no_active_host_ports() {
     let temp = support::TempWorkspace::new().unwrap();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-ports.sh");
-    let roots = ports_roots(&temp);
+    let roots = CliTestEnv::new();
 
-    decune()
+    roots
+        .decune()
         .args(["ports", "--all", "--json"])
         .env("PATH", &fake_path)
-        .env("XDG_STATE_HOME", &roots.state)
-        .env("XDG_CACHE_HOME", &roots.cache)
-        .env("XDG_CONFIG_HOME", &roots.config)
-        .env("XDG_RUNTIME_DIR", &roots.runtime)
         .assert()
         .success()
         .stdout("[]\n")
@@ -79,20 +73,17 @@ fn ports_reports_relocated_compose_published_port() {
     let workspace = temp.create_dir("workspace").unwrap();
     let workspace_root = workspace.canonicalize().unwrap();
     let workspace_id = workspace_id(&workspace_root);
-    let roots = ports_roots(&temp);
+    let roots = CliTestEnv::new();
     write_relocated_compose_state(&roots, &workspace_id, &workspace_root, 3000, 3001);
     let fake_path = fake_docker_path(&temp, "cli/ports/compose-published-port.sh");
 
-    decune()
+    roots
+        .decune()
         .args(["ports"])
         .arg(&workspace_root)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_WORKSPACE_ID", &workspace_id)
         .env("DECUNE_FAKE_PLANNED_PORT", "3001")
-        .env("XDG_STATE_HOME", &roots.state)
-        .env("XDG_CACHE_HOME", &roots.cache)
-        .env("XDG_CONFIG_HOME", &roots.config)
-        .env("XDG_RUNTIME_DIR", &roots.runtime)
         .assert()
         .success()
         .stdout(
@@ -114,20 +105,17 @@ fn ports_json_reports_relocated_compose_published_port_metadata() {
     let workspace = temp.create_dir("workspace").unwrap();
     let workspace_root = workspace.canonicalize().unwrap();
     let workspace_id = workspace_id(&workspace_root);
-    let roots = ports_roots(&temp);
+    let roots = CliTestEnv::new();
     write_relocated_compose_state(&roots, &workspace_id, &workspace_root, 3000, 3001);
     let fake_path = fake_docker_path(&temp, "cli/ports/compose-published-port.sh");
 
-    decune()
+    roots
+        .decune()
         .args(["ports", "--json"])
         .arg(&workspace_root)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_WORKSPACE_ID", &workspace_id)
         .env("DECUNE_FAKE_PLANNED_PORT", "3001")
-        .env("XDG_STATE_HOME", &roots.state)
-        .env("XDG_CACHE_HOME", &roots.cache)
-        .env("XDG_CONFIG_HOME", &roots.config)
-        .env("XDG_RUNTIME_DIR", &roots.runtime)
         .assert()
         .success()
         .stdout(
@@ -160,31 +148,14 @@ fn up_detach_rejects_cli_port_before_workspace_resolution() {
         ));
 }
 
-#[derive(Debug)]
-struct PortsRoots {
-    state: PathBuf,
-    cache: PathBuf,
-    config: PathBuf,
-    runtime: PathBuf,
-}
-
-fn ports_roots(temp: &support::TempWorkspace) -> PortsRoots {
-    PortsRoots {
-        state: temp.create_dir("state").must(),
-        cache: temp.create_dir("cache").must(),
-        config: temp.create_dir("config").must(),
-        runtime: temp.create_dir("runtime").must(),
-    }
-}
-
 fn write_relocated_compose_state(
-    roots: &PortsRoots,
+    roots: &CliTestEnv,
     workspace_id: &str,
     workspace_root: &Path,
     requested_port: u16,
     planned_port: u16,
 ) {
-    let state_dir = roots.state.join("decune").join(workspace_id);
+    let state_dir = roots.state().join("decune").join(workspace_id);
     fs::create_dir_all(&state_dir).must();
     fs::write(
         state_dir.join("state.toml"),
@@ -250,8 +221,8 @@ fn rebuild_detach_rejects_cli_port_before_workspace_resolution() {
 
 #[test]
 fn up_attached_forwards_manual_port_to_container_localhost() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
-    workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
             ".devcontainer/Dockerfile",
@@ -286,7 +257,6 @@ fn up_attached_forwards_manual_port_to_container_localhost() {
             "#,
         )
         .unwrap();
-    workspace.create_dir(".decune").unwrap();
     workspace
         .write_file(
             ".decune/config.toml",
@@ -308,6 +278,7 @@ fn up_attached_forwards_manual_port_to_container_localhost() {
     let mut child = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         child = Some(spawn_attached_manual_port_forward(
+            &env,
             &workspace_root,
             &stderr_path,
             host_port,
@@ -320,7 +291,7 @@ fn up_attached_forwards_manual_port_to_container_localhost() {
                 "forwarded HTTP response did not arrive: {error}; child_status={status:?}; stderr={stderr}"
             );
         }
-        decune()
+        env.decune()
             .args(["ports", "--json"])
             .arg(&workspace_root)
             .assert()
@@ -334,7 +305,7 @@ fn up_attached_forwards_manual_port_to_container_localhost() {
         let child = child.as_mut().unwrap();
         child.kill().unwrap();
         _ = child.wait().unwrap();
-        decune()
+        env.decune()
             .args(["ports", "--json"])
             .arg(&workspace_root)
             .assert()
@@ -359,6 +330,7 @@ fn up_attached_forwards_manual_port_to_container_localhost() {
 
 #[test]
 fn up_attached_forwards_manual_port_when_image_default_user_is_non_root() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -418,7 +390,7 @@ fn up_attached_forwards_manual_port_when_image_default_user_is_non_root() {
 
     let mut child = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut command = ProcessCommand::new(assert_cmd::cargo::cargo_bin("decune"));
+        let mut command = env.std_command();
         command
             .args([
                 "up",
@@ -461,6 +433,7 @@ fn up_attached_forwards_manual_port_when_image_default_user_is_non_root() {
 
 #[test]
 fn up_attached_auto_forwards_new_container_listen_port() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let container_port = available_host_port_in_range(20_000, 32_000);
     workspace.create_dir(".devcontainer").unwrap();
@@ -527,7 +500,7 @@ fn up_attached_auto_forwards_new_container_listen_port() {
 
     let mut child = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut command = ProcessCommand::new(assert_cmd::cargo::cargo_bin("decune"));
+        let mut command = env.std_command();
         command
             .arg("up")
             .arg(&workspace_root)
@@ -567,6 +540,7 @@ fn up_attached_auto_forwards_new_container_listen_port() {
 
 #[test]
 fn up_detach_publishes_app_port_to_requested_host_port() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_port = available_localhost_port();
     workspace.create_dir(".devcontainer").unwrap();
@@ -614,7 +588,7 @@ fn up_detach_publishes_app_port_to_requested_host_port() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach", "--no-auto-forward"])
             .arg(&workspace_root)
             .assert()
@@ -629,7 +603,7 @@ fn up_detach_publishes_app_port_to_requested_host_port() {
         if let Err(error) = wait_for_forwarded_http_response(host_port) {
             panic!("published HTTP response did not arrive: {error}");
         }
-        decune()
+        env.decune()
             .args(["ports", "--json"])
             .arg(&workspace_root)
             .assert()
@@ -643,7 +617,7 @@ fn up_detach_publishes_app_port_to_requested_host_port() {
                     )))
                     .and(predicate::str::contains(r#""container_port": 4321"#)),
             );
-        decune()
+        env.decune()
             .args(["ports", "--all", "--json"])
             .assert()
             .success()
@@ -670,6 +644,7 @@ fn up_detach_publishes_app_port_to_requested_host_port() {
 
 #[test]
 fn up_detach_warns_when_app_port_has_no_host_ip() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_port = available_localhost_port();
     workspace.create_dir(".devcontainer").unwrap();
@@ -697,7 +672,7 @@ fn up_detach_warns_when_app_port_has_no_host_ip() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach", "--no-auto-forward"])
             .arg(&workspace_root)
             .assert()
@@ -722,11 +697,12 @@ fn up_detach_warns_when_app_port_has_no_host_ip() {
 }
 
 fn spawn_attached_manual_port_forward(
+    env: &CliTestEnv,
     workspace_root: &Path,
     stderr_path: &Path,
     host_port: u16,
 ) -> Child {
-    let mut command = ProcessCommand::new(assert_cmd::cargo::cargo_bin("decune"));
+    let mut command = env.std_command();
     command
         .args([
             "up",

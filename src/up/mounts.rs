@@ -359,7 +359,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("Project Name!");
         std::fs::create_dir_all(&root).unwrap();
-        let workspace = Workspace::resolve(&root).unwrap();
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
 
         assert_eq!(
             default_workspace_folder(&workspace),

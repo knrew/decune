@@ -453,18 +453,18 @@ fn github_cli_feature_is_configured(config: &ResolvedConfig) -> bool {
         .any(|feature| feature.canonical_id == GITHUB_CLI_FEATURE_CANONICAL_ID)
 }
 
+#[cfg(not(test))]
 fn host_github_auth_token() -> Option<String> {
     host_github_auth_token_from(Path::new("gh"))
 }
 
-#[cfg(not(test))]
-pub(crate) fn host_github_auth_token_available() -> bool {
-    host_github_auth_token().is_some()
+#[cfg(test)]
+const fn host_github_auth_token() -> Option<String> {
+    None
 }
 
-#[cfg(test)]
-pub(crate) const fn host_github_auth_token_available() -> bool {
-    false
+pub fn host_github_auth_token_available() -> bool {
+    host_github_auth_token().is_some()
 }
 
 fn host_github_auth_token_from(command: &Path) -> Option<String> {

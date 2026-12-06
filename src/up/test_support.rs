@@ -37,13 +37,14 @@ impl Deref for TestWorkspace {
 }
 
 pub(crate) fn test_workspace(name: &str) -> TestWorkspace {
+    // Keep Unix socket paths under the isolated runtime dir within the sun_path limit.
     let directory = tempfile::Builder::new()
-        .prefix(&format!("decune-up-test-{name}-"))
-        .tempdir()
+        .prefix("d")
+        .tempdir_in("/tmp")
         .unwrap();
     let root = directory.path().join(name);
     fs::create_dir_all(&root).unwrap();
-    let workspace = Workspace::resolve(&root).unwrap();
+    let workspace = Workspace::resolve_with_roots(&root, directory.path()).unwrap();
     TestWorkspace {
         _directory: directory,
         workspace,

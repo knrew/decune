@@ -2,6 +2,7 @@ use crate::harness::*;
 
 #[test]
 fn up_detach_routes_git_credential_helper_actions_through_host_daemon() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_home = support::TempWorkspace::new().unwrap();
     workspace
@@ -82,7 +83,7 @@ fn up_detach_routes_git_credential_helper_actions_through_host_daemon() {
         .unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .env("HOME", host_home.path())
             .args(["up", "--detach"])
             .arg(&workspace_root)
@@ -101,6 +102,7 @@ fn up_detach_routes_git_credential_helper_actions_through_host_daemon() {
 
 #[test]
 fn up_detach_uses_selected_git_credential_helper_independent_of_container_uname() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .write_file(
@@ -160,7 +162,7 @@ fn up_detach_uses_selected_git_credential_helper_independent_of_container_uname(
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -182,6 +184,7 @@ fn up_detach_uses_selected_git_credential_helper_independent_of_container_uname(
 
 #[test]
 fn up_detach_runs_git_credential_helper_as_nonroot_alpine_remote_user() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_home = support::TempWorkspace::new().unwrap();
     workspace
@@ -254,7 +257,7 @@ fn up_detach_runs_git_credential_helper_as_nonroot_alpine_remote_user() {
         .unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .env("HOME", host_home.path())
             .args(["up", "--detach"])
             .arg(&workspace_root)
@@ -268,6 +271,7 @@ fn up_detach_runs_git_credential_helper_as_nonroot_alpine_remote_user() {
 
 #[test]
 fn up_detach_sets_git_credential_home_for_nonroot_remote_user() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_home = support::TempWorkspace::new().unwrap();
     workspace
@@ -343,7 +347,7 @@ fn up_detach_sets_git_credential_home_for_nonroot_remote_user() {
         .unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .env("HOME", host_home.path())
             .args(["up", "--detach"])
             .arg(&workspace_root)
@@ -357,6 +361,7 @@ fn up_detach_sets_git_credential_home_for_nonroot_remote_user() {
 
 #[test]
 fn up_detach_denies_host_daemon_socket_to_non_remote_user_when_remote_uid_matches_host() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_home = support::TempWorkspace::new().unwrap();
     let uid = current_uid();
@@ -433,7 +438,7 @@ fn up_detach_denies_host_daemon_socket_to_non_remote_user_when_remote_uid_matche
         .unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .env("HOME", host_home.path())
             .args(["up", "--detach"])
             .arg(&workspace_root)
@@ -449,6 +454,7 @@ fn up_detach_denies_host_daemon_socket_to_non_remote_user_when_remote_uid_matche
 
 #[test]
 fn up_detach_runs_git_credential_helper_when_remote_user_uid_differs_from_host_uid() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_home = support::TempWorkspace::new().unwrap();
     let remote_user_id = if current_uid() == 20001 { 20002 } else { 20001 };
@@ -528,7 +534,7 @@ fn up_detach_runs_git_credential_helper_when_remote_user_uid_differs_from_host_u
     let workspace_root = workspace.path().canonicalize().unwrap();
 
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .env("HOME", host_home.path())
             .args(["up", "--detach"])
             .arg(&workspace_root)

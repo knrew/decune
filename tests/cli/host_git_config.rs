@@ -2,6 +2,7 @@ use crate::harness::*;
 
 #[test]
 fn up_detach_copies_host_git_user_config_when_https_is_off() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     workspace
@@ -75,7 +76,7 @@ fn up_detach_copies_host_git_user_config_when_https_is_off() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .args(["up", "--detach"])
             .arg(&workspace_root)
@@ -98,6 +99,7 @@ fn up_detach_copies_host_git_user_config_when_https_is_off() {
 
 #[test]
 fn up_detach_copies_host_git_user_config_when_helper_setup_fails() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     workspace
@@ -177,7 +179,7 @@ fn up_detach_copies_host_git_user_config_when_helper_setup_fails() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .env("PATH", &fake_path)
             .args(["up", "--detach"])
             .arg(&workspace_root)
@@ -203,6 +205,7 @@ fn up_detach_copies_host_git_user_config_when_helper_setup_fails() {
 
 #[test]
 fn up_detach_copies_host_global_gitconfig_when_https_is_off_without_leaking_secret() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_home = support::TempWorkspace::new().unwrap();
     workspace
@@ -257,7 +260,7 @@ fn up_detach_copies_host_global_gitconfig_when_https_is_off_without_leaking_secr
         .unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .env("HOME", host_home.path())
             .args(["up", "--detach"])
             .arg(&workspace_root)
@@ -286,6 +289,7 @@ fn assert_global_secret_not_exposed(workspace_root: &Path) {
 
 #[test]
 fn up_detach_keeps_copied_host_gitconfig_after_dotfile_gitconfig_setup() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_home = support::TempWorkspace::new().unwrap();
     workspace.create_dir("dotfiles").unwrap();
@@ -367,7 +371,7 @@ fn up_detach_keeps_copied_host_gitconfig_after_dotfile_gitconfig_setup() {
     let workspace_root = workspace.path().canonicalize().unwrap();
 
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .env("HOME", host_home.path())
             .args(["up", "--detach"])
             .arg(&workspace_root)
@@ -381,6 +385,7 @@ fn up_detach_keeps_copied_host_gitconfig_after_dotfile_gitconfig_setup() {
 
 #[test]
 fn up_detach_does_not_expose_host_gitconfig_when_remote_user_uid_differs_from_host_uid() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let host_home = support::TempWorkspace::new().unwrap();
     let remote_user_id = if current_uid() == 20001 { 20002 } else { 20001 };
@@ -451,7 +456,7 @@ fn up_detach_does_not_expose_host_gitconfig_when_remote_user_uid_differs_from_ho
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .env("HOME", host_home.path())
             .args(["up", "--detach"])
             .arg(&workspace_root)

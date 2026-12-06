@@ -9,7 +9,8 @@ pub(super) fn fixture_workspace(name: &str) -> (tempfile::TempDir, Workspace) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join(name);
     fs::create_dir_all(&root).unwrap();
-    (temp, Workspace::resolve(&root).unwrap())
+    let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
+    (temp, workspace)
 }
 
 pub(super) fn write_compose_file(path: impl AsRef<std::path::Path>, contents: &str) {

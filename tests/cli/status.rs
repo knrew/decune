@@ -11,15 +11,12 @@ const WORKSPACE_B_ID: &str = "bbbbbbbbbbbb";
 fn status_reports_no_managed_workspace_environments() {
     let temp = support::TempWorkspace::new().unwrap();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-status.sh");
-    let roots = status_roots(&temp);
+    let roots = CliTestEnv::new();
 
-    decune()
+    roots
+        .decune()
         .args(["status"])
         .env("PATH", &fake_path)
-        .env("XDG_STATE_HOME", &roots.state)
-        .env("XDG_CACHE_HOME", &roots.cache)
-        .env("XDG_CONFIG_HOME", &roots.config)
-        .env("XDG_RUNTIME_DIR", &roots.runtime)
         .assert()
         .success()
         .stdout("No decune-managed workspace environments found\n")
@@ -37,16 +34,13 @@ fn status_workspace_reports_not_created() {
         .unwrap();
     let temp = support::TempWorkspace::new().unwrap();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-status.sh");
-    let roots = status_roots(&temp);
+    let roots = CliTestEnv::new();
 
-    decune()
+    roots
+        .decune()
         .args(["status"])
         .arg(workspace.path())
         .env("PATH", &fake_path)
-        .env("XDG_STATE_HOME", &roots.state)
-        .env("XDG_CACHE_HOME", &roots.cache)
-        .env("XDG_CONFIG_HOME", &roots.config)
-        .env("XDG_RUNTIME_DIR", &roots.runtime)
         .assert()
         .success()
         .stdout(predicate::str::contains("Runtime: not-created"))
@@ -86,16 +80,13 @@ create = "directory"
     let source = workspace.path().join("generated/cache");
     let temp = support::TempWorkspace::new().unwrap();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-status.sh");
-    let roots = status_roots(&temp);
+    let roots = CliTestEnv::new();
 
-    let output = decune()
+    let output = roots
+        .decune()
         .args(["status"])
         .arg(workspace.path())
         .env("PATH", &fake_path)
-        .env("XDG_STATE_HOME", &roots.state)
-        .env("XDG_CACHE_HOME", &roots.cache)
-        .env("XDG_CONFIG_HOME", &roots.config)
-        .env("XDG_RUNTIME_DIR", &roots.runtime)
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
@@ -131,16 +122,13 @@ fn status_workspace_detail_reports_issue_codes_severities_and_all_actions() {
         .unwrap();
     let temp = support::TempWorkspace::new().unwrap();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-status.sh");
-    let roots = status_roots(&temp);
+    let roots = CliTestEnv::new();
 
-    let output = decune()
+    let output = roots
+        .decune()
         .args(["status"])
         .arg(workspace.path())
         .env("PATH", &fake_path)
-        .env("XDG_STATE_HOME", &roots.state)
-        .env("XDG_CACHE_HOME", &roots.cache)
-        .env("XDG_CONFIG_HOME", &roots.config)
-        .env("XDG_RUNTIME_DIR", &roots.runtime)
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
@@ -163,19 +151,16 @@ fn status_workspace_detail_reports_issue_codes_severities_and_all_actions() {
 fn status_summary_reports_state_workspaces_sorted_by_path() {
     let temp = support::TempWorkspace::new().unwrap();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-status.sh");
-    let roots = status_roots(&temp);
+    let roots = CliTestEnv::new();
     let workspace_b = temp.create_dir("workspace-b").unwrap();
     let workspace_a = temp.create_dir("workspace-a").unwrap();
     write_state(&roots, WORKSPACE_B_ID, &workspace_b, None);
     write_state(&roots, WORKSPACE_A_ID, &workspace_a, Some("unix:1"));
 
-    let output = decune()
+    let output = roots
+        .decune()
         .args(["status"])
         .env("PATH", &fake_path)
-        .env("XDG_STATE_HOME", &roots.state)
-        .env("XDG_CACHE_HOME", &roots.cache)
-        .env("XDG_CONFIG_HOME", &roots.config)
-        .env("XDG_RUNTIME_DIR", &roots.runtime)
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
@@ -200,17 +185,14 @@ fn status_summary_reports_state_workspaces_sorted_by_path() {
 fn status_summary_does_not_fallback_last_used_to_created_or_started() {
     let temp = support::TempWorkspace::new().unwrap();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-status.sh");
-    let roots = status_roots(&temp);
+    let roots = CliTestEnv::new();
     let workspace = temp.create_dir("workspace").unwrap();
     write_state(&roots, WORKSPACE_A_ID, &workspace, None);
 
-    let output = decune()
+    let output = roots
+        .decune()
         .args(["status"])
         .env("PATH", &fake_path)
-        .env("XDG_STATE_HOME", &roots.state)
-        .env("XDG_CACHE_HOME", &roots.cache)
-        .env("XDG_CONFIG_HOME", &roots.config)
-        .env("XDG_RUNTIME_DIR", &roots.runtime)
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
@@ -229,19 +211,16 @@ fn status_summary_does_not_fallback_last_used_to_created_or_started() {
 fn status_summary_reports_corrupt_state_without_removing_it() {
     let temp = support::TempWorkspace::new().unwrap();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-status.sh");
-    let roots = status_roots(&temp);
-    let state_dir = roots.state.join("decune").join(WORKSPACE_A_ID);
+    let roots = CliTestEnv::new();
+    let state_dir = roots.state().join("decune").join(WORKSPACE_A_ID);
     fs::create_dir_all(&state_dir).unwrap();
     let state_path = state_dir.join("state.toml");
     fs::write(&state_path, "version = \"invalid\"\n").unwrap();
 
-    let output = decune()
+    let output = roots
+        .decune()
         .args(["status"])
         .env("PATH", &fake_path)
-        .env("XDG_STATE_HOME", &roots.state)
-        .env("XDG_CACHE_HOME", &roots.cache)
-        .env("XDG_CONFIG_HOME", &roots.config)
-        .env("XDG_RUNTIME_DIR", &roots.runtime)
         .assert()
         .success()
         .stderr(predicate::str::contains(
@@ -264,18 +243,15 @@ fn status_summary_reports_corrupt_state_without_removing_it() {
 fn status_summary_reports_active_forwarded_port_count() {
     let temp = support::TempWorkspace::new().unwrap();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-status.sh");
-    let roots = status_roots(&temp);
+    let roots = CliTestEnv::new();
     let workspace = temp.create_dir("workspace").unwrap();
     write_state(&roots, WORKSPACE_A_ID, &workspace, None);
     let _server = fake_forward_status_server(&roots, WORKSPACE_A_ID);
 
-    let output = decune()
+    let output = roots
+        .decune()
         .args(["status"])
         .env("PATH", &fake_path)
-        .env("XDG_STATE_HOME", &roots.state)
-        .env("XDG_CACHE_HOME", &roots.cache)
-        .env("XDG_CONFIG_HOME", &roots.config)
-        .env("XDG_RUNTIME_DIR", &roots.runtime)
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
@@ -294,16 +270,13 @@ fn status_workspace_without_devcontainer_metadata_is_an_error() {
     let workspace = support::TempWorkspace::new().unwrap();
     let temp = support::TempWorkspace::new().unwrap();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-status.sh");
-    let roots = status_roots(&temp);
+    let roots = CliTestEnv::new();
 
-    decune()
+    roots
+        .decune()
         .args(["status"])
         .arg(workspace.path())
         .env("PATH", &fake_path)
-        .env("XDG_STATE_HOME", &roots.state)
-        .env("XDG_CACHE_HOME", &roots.cache)
-        .env("XDG_CONFIG_HOME", &roots.config)
-        .env("XDG_RUNTIME_DIR", &roots.runtime)
         .assert()
         .failure()
         .stderr(predicate::str::contains(
@@ -311,30 +284,13 @@ fn status_workspace_without_devcontainer_metadata_is_an_error() {
         ));
 }
 
-#[derive(Debug)]
-struct StatusRoots {
-    state: PathBuf,
-    cache: PathBuf,
-    config: PathBuf,
-    runtime: PathBuf,
-}
-
-fn status_roots(temp: &support::TempWorkspace) -> StatusRoots {
-    StatusRoots {
-        state: temp.create_dir("state").must(),
-        cache: temp.create_dir("cache").must(),
-        config: temp.create_dir("config").must(),
-        runtime: temp.create_dir("runtime").must(),
-    }
-}
-
 fn write_state(
-    roots: &StatusRoots,
+    roots: &CliTestEnv,
     workspace_id: &str,
     workspace: &Path,
     last_used_at: Option<&str>,
 ) {
-    let state_dir = roots.state.join("decune").join(workspace_id);
+    let state_dir = roots.state().join("decune").join(workspace_id);
     fs::create_dir_all(&state_dir).must();
     let last_used = last_used_at.map_or_default(|value| format!("last_used_at = \"{value}\"\n"));
     fs::write(
@@ -364,9 +320,9 @@ fn status_row<'a>(output: &'a str, workspace_id: &str) -> &'a str {
         ))
 }
 
-fn fake_forward_status_server(roots: &StatusRoots, workspace_id: &str) -> thread::JoinHandle<()> {
+fn fake_forward_status_server(roots: &CliTestEnv, workspace_id: &str) -> thread::JoinHandle<()> {
     let status_dir = roots
-        .runtime
+        .runtime()
         .join("decune")
         .join(format!("{workspace_id}-ports"));
     fs::create_dir_all(&status_dir).must();

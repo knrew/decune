@@ -20,6 +20,7 @@ pub(crate) use crate::support;
 
 mod compose;
 mod docker;
+mod env;
 mod features;
 mod images;
 mod locks;
@@ -27,6 +28,7 @@ mod names;
 
 pub(crate) use compose::*;
 pub(crate) use docker::*;
+pub use env::CliTestEnv;
 pub(crate) use features::*;
 pub(crate) use images::*;
 pub(crate) use names::*;
@@ -61,7 +63,7 @@ struct FakeContainerToolsManifestEntry {
 
 pub(crate) struct TestCommand {
     command: Command,
-    gh_config: support::TempWorkspace,
+    env: CliTestEnv,
 }
 
 impl Deref for TestCommand {
@@ -140,23 +142,9 @@ pub fn available_localhost_port() -> u16 {
 }
 
 pub(crate) fn decune() -> TestCommand {
-    let gh_config = support::TempWorkspace::new().must();
-    let mut command = Command::cargo_bin("decune").must();
-    command
-        .env("GH_CONFIG_DIR", gh_config.path())
-        .env(
-            DECUNE_FAKE_COMPOSE_CAPABILITIES_ENV,
-            fake_compose_capabilities_script_path(),
-        )
-        .env(
-            DECUNE_DOCKER_RESOURCE_LOCK_ENV,
-            locks::docker_resource_lock_path(),
-        )
-        .env_remove("GH_TOKEN")
-        .env_remove("GITHUB_TOKEN")
-        .env_remove("GH_ENTERPRISE_TOKEN")
-        .env_remove("GITHUB_ENTERPRISE_TOKEN");
-    TestCommand { command, gh_config }
+    let env = CliTestEnv::new();
+    let command = env.decune();
+    TestCommand { command, env }
 }
 
 #[test]
@@ -196,14 +184,25 @@ pub fn write_multiple_dotfile_skeleton_sources(workspace: &support::TempWorkspac
 }
 
 #[test]
-fn decune_command_removes_gh_config_directory_on_drop() {
+fn decune_command_removes_environment_on_drop() {
     let command = decune();
-    let gh_config_path = command.gh_config.path().to_path_buf();
-    assert!(gh_config_path.is_dir());
+    let root = command.env.root().to_path_buf();
+    for directory in [
+        command.env.home(),
+        command.env.config(),
+        command.env.state(),
+        command.env.cache(),
+        command.env.data(),
+        command.env.runtime(),
+        command.env.gh_config(),
+        command.env.blocker_bin(),
+    ] {
+        assert!(directory.is_dir());
+    }
 
     drop(command);
 
-    assert!(!gh_config_path.exists());
+    assert!(!root.exists());
 }
 
 pub(crate) fn symlink_host_executable_into_path(name: &str, path_dir: &Path) -> PathBuf {
@@ -252,7 +251,7 @@ pub(crate) fn fake_path_with_commands(
             .must();
     }
 
-    support::path_with_prepended(bin_dir).must()
+    env::path_with_prefix([bin_dir, env::write_gh_blocker(workspace)])
 }
 
 pub(crate) fn fake_container_tools_bundle(workspace: &support::TempWorkspace) -> PathBuf {
@@ -309,6 +308,111 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
+
+    #[test]
+    fn decune_command_isolates_host_environment() {
+        let command = decune();
+        let envs = command.get_envs().collect::<BTreeMap<_, _>>();
+        for key in [
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_RUNTIME_DIR",
+        ] {
+            let path = envs.get(std::ffi::OsStr::new(key)).must().must();
+            assert!(Path::new(path).is_dir(), "{key}");
+            assert_ne!(Some(path), std::env::var_os(key).as_deref(), "{key}");
+        }
+        for key in [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "GH_HOST",
+            "SSH_AUTH_SOCK",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_COUNT",
+        ] {
+            assert_eq!(envs.get(std::ffi::OsStr::new(key)), Some(&None), "{key}");
+        }
+    }
+
+    #[test]
+    fn fake_command_paths_isolate_host_gh() {
+        const CHILD: &str = "DECUNE_TEST_FAKE_COMMAND_PATHS_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // Give the child a synthetic host gh without changing the test runner's PATH.
+            let host = support::TempWorkspace::new().must();
+            host.write_executable("bin/gh", "#!/bin/sh\nexit 0\n")
+                .must();
+            let output = std::process::Command::new(std::env::current_exe().must())
+                .args([
+                    "--exact",
+                    "harness::tests::fake_command_paths_isolate_host_gh",
+                ])
+                .env(CHILD, "1")
+                .env(
+                    "PATH",
+                    support::path_with_prepended(host.path().join("bin")).must(),
+                )
+                .output()
+                .must();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success(),
+                "stdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+            assert!(
+                stdout.contains("1 passed;"),
+                "child test filter did not execute the test:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+            return;
+        }
+
+        let env = CliTestEnv::new();
+        assert!(
+            !std::process::Command::new("gh")
+                .env("PATH", env.default_path())
+                .status()
+                .must()
+                .success()
+        );
+        let docker = support::TempWorkspace::new().must();
+        let docker_path = fake_docker_path(&docker, "cli/harness/hello.sh");
+        let gh = support::TempWorkspace::new().must();
+        let gh_path = fake_gh_path(&gh, "cli/fake-bin/gh-auth-token.sh");
+
+        let output = std::process::Command::new("gh")
+            .args(["auth", "token"])
+            .env("PATH", gh_path)
+            .output()
+            .must();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"github-test-secret\n");
+        let status = std::process::Command::new("gh")
+            .env("PATH", docker_path)
+            .status()
+            .must();
+        assert!(!status.success(), "fake Docker PATH exposed host gh");
+    }
+
+    #[test]
+    fn cli_test_env_shares_roots_across_commands_but_not_tests() {
+        let first = CliTestEnv::new();
+        let second = CliTestEnv::new();
+        let one = first.std_command();
+        let two = first.std_command();
+        assert_eq!(
+            one.get_envs().collect::<BTreeMap<_, _>>(),
+            two.get_envs().collect()
+        );
+        assert_ne!(first.root(), second.root());
+        assert_ne!(first.state(), second.state());
+        assert_ne!(first.runtime(), second.runtime());
+    }
 
     #[test]
     fn fake_container_tools_bundle_matches_complete_external_contract() {
