@@ -154,7 +154,7 @@ fn compose_integration_declares_named_mount_volume() {
     let project = compose_project_name(workspace.path());
     let volume_name = format!("{project}_mount-cache");
 
-    run_decune_up_detach(workspace.path(), &[]);
+    run_decune_up_detach(&workspace, &[]);
 
     let containers = compose_project_containers(workspace.path()).must();
     let primary = containers
