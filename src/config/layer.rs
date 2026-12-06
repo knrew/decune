@@ -139,13 +139,11 @@ impl LayerCompose {
             published_ports: raw
                 .published_ports
                 .as_ref()
-                .map(LayerComposePublishedPorts::from_raw)
-                .unwrap_or_default(),
+                .map_or_default(LayerComposePublishedPorts::from_raw),
             clone_isolation: Box::new(
                 raw.clone_isolation
                     .as_ref()
-                    .map(LayerComposeCloneIsolation::from_raw)
-                    .unwrap_or_default(),
+                    .map_or_default(LayerComposeCloneIsolation::from_raw),
             ),
         }
     }
@@ -166,13 +164,11 @@ impl LayerComposeCloneIsolation {
             networks: raw
                 .networks
                 .as_ref()
-                .map(LayerComposeCloneIsolationNetworks::from_raw)
-                .unwrap_or_default(),
+                .map_or_default(LayerComposeCloneIsolationNetworks::from_raw),
             names: raw
                 .names
                 .as_ref()
-                .map(LayerComposeCloneIsolationNames::from_raw)
-                .unwrap_or_default(),
+                .map_or_default(LayerComposeCloneIsolationNames::from_raw),
             endpoints: raw
                 .endpoints
                 .iter()
@@ -325,7 +321,7 @@ impl LayerDotfile {
             target: raw.target,
             read_only: raw.read_only.unwrap_or(true),
             resolve_symlink: raw.resolve_symlink.unwrap_or(true),
-            on_conflict: raw.on_conflict.map(Into::into).unwrap_or_default(),
+            on_conflict: raw.on_conflict.map_or_default(Into::into),
             origin,
         }
     }
@@ -520,14 +516,8 @@ pub(crate) struct LayerCredentials {
 impl LayerCredentials {
     fn from_raw(raw: RawCredentialsConfig) -> Self {
         Self {
-            git: raw
-                .git
-                .map(LayerGitCredentials::from_raw)
-                .unwrap_or_default(),
-            github: raw
-                .github
-                .map(LayerGithubCredentials::from_raw)
-                .unwrap_or_default(),
+            git: raw.git.map_or_default(LayerGitCredentials::from_raw),
+            github: raw.github.map_or_default(LayerGithubCredentials::from_raw),
         }
     }
 }

@@ -756,9 +756,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let state = state_container_id.map(|id| state(id, "hash"));
-        let states = state
-            .map(|state| vec![state_evidence(WORKSPACE_ID, state)])
-            .unwrap_or_default();
+        let states = state.map_or_default(|state| vec![state_evidence(WORKSPACE_ID, state)]);
         build_status_inventory(
             states,
             Ok(DockerEvidence {

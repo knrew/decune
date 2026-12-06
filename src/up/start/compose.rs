@@ -790,8 +790,8 @@ async fn run_compose_isolation_preflight(
     let name_effective_scan = apply_compose_isolation_name_rewrites(&scan, &name_rewrite_plan);
 
     let daemon = compose_isolation_daemon_snapshot(client, &name_effective_scan).await?;
-    let persisted_subnets = state::load_state_file(workspace.paths().state_dir())?
-        .map(|state| {
+    let persisted_subnets =
+        state::load_state_file(workspace.paths().state_dir())?.map_or_default(|state| {
             state
                 .clone_isolation
                 .networks
@@ -802,8 +802,7 @@ async fn run_compose_isolation_preflight(
                     planned_subnet: network.planned_subnet,
                 })
                 .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        });
     let subnet_plan_input = ComposeIsolationSubnetPlanInput {
         model,
         project_name,
@@ -938,21 +937,17 @@ fn add_compose_isolation_network(
             .map(str::to_owned)
     });
     let has_attached_containers = !network.containers.is_empty();
-    let ipam_configs = network
-        .ipam
-        .as_ref()
-        .map(|ipam| {
-            ipam.config
-                .iter()
-                .map(|config| ComposeIsolationDockerIpamConfig {
-                    subnet: config.subnet.clone(),
-                    gateway: config.gateway.clone(),
-                    ip_range: config.ip_range.clone(),
-                    auxiliary_addresses: config.auxiliary_addresses.clone(),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let ipam_configs = network.ipam.as_ref().map_or_default(|ipam| {
+        ipam.config
+            .iter()
+            .map(|config| ComposeIsolationDockerIpamConfig {
+                subnet: config.subnet.clone(),
+                gateway: config.gateway.clone(),
+                ip_range: config.ip_range.clone(),
+                auxiliary_addresses: config.auxiliary_addresses.clone(),
+            })
+            .collect()
+    });
     snapshot.networks.push(ComposeIsolationDockerNetwork {
         name: name.clone(),
         compose_project: compose_project.clone(),

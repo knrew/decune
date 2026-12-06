@@ -580,8 +580,7 @@ async fn create_remote_user_lookup_container(client: &DockerClient, image: &str)
 fn remote_user_lookup_container_name() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
+        .map_or_default(|duration| duration.as_nanos());
     let sequence = REMOTE_USER_LOOKUP_CONTAINER_SEQUENCE.fetch_add(1, Ordering::Relaxed);
 
     format!(
