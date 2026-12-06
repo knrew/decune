@@ -254,7 +254,7 @@ decune ports --json
 
 ### `decune remove` / `decune rm`
 
-指定したワークスペースに対応する、decune が管理する Dev Container 環境(コンテナまたは Compose プロジェクト、decune-managed ボリューム、状態・ランタイムファイル)を削除します。利用者が管理するイメージ / ボリュームは削除しません。
+指定したワークスペースに対応する、decune が管理する Dev Container 環境(コンテナまたは Compose プロジェクト、decune-managed ボリューム、状態・ランタイムファイル)を削除します。利用者が管理するイメージ / ボリュームは削除しませんが、Compose プロジェクトのボリュームは external なものを除いて削除対象になります。
 
 ```sh
 decune remove

@@ -178,7 +178,7 @@ fn compose_integration_declares_named_mount_volume() {
         &format!("label=com.docker.compose.project={project}"),
     ])
     .must();
-    assert!(volumes.trim().is_empty());
+    assert_eq!(volumes.trim(), "");
 }
 
 #[test]

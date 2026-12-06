@@ -215,11 +215,41 @@ impl ComposeOverridePatch {
             service.append_yaml(&mut content);
         }
         append_yaml_networks(&mut content, &self.networks);
-        append_yaml_named_resources(&mut content, "volumes", &self.volumes);
+        self.append_yaml_volumes(&mut content);
         append_yaml_named_resources(&mut content, "configs", &self.configs);
         append_yaml_named_resources(&mut content, "secrets", &self.secrets);
         self.ensure_no_forbidden_secret_values(&content)?;
         Ok(content)
+    }
+
+    fn append_yaml_volumes(&self, content: &mut String) {
+        let mounted_volumes = self
+            .services
+            .values()
+            .flat_map(|service| &service.mounts)
+            .filter(|mount| mount.mount_type == MountType::Volume)
+            .filter_map(|mount| mount.source.as_deref())
+            .filter(|source| !source.is_empty());
+        let volumes: BTreeSet<_> = self
+            .volumes
+            .keys()
+            .map(String::as_str)
+            .chain(mounted_volumes)
+            .collect();
+        if volumes.is_empty() {
+            return;
+        }
+        content.push_str("volumes:\n");
+        for volume in volumes {
+            append_indent(content, 2);
+            content.push_str(&yaml_quote(volume));
+            if let Some(name) = self.volumes.get(volume) {
+                content.push_str(":\n");
+                append_yaml_scalar(content, 4, "name", name);
+            } else {
+                content.push_str(": {}\n");
+            }
+        }
     }
 
     fn ensure_no_forbidden_secret_values(&self, content: &str) -> Result<()> {

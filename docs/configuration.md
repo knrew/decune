@@ -105,11 +105,13 @@ type = "bind"
 ```
 
 - `type` は `bind` と `volume` に対応します(`tmpfs` はエラー)。ホストのファイルを共有するなら `bind`、ホスト側パスに依存しないデータ領域が欲しいなら名前付きの `volume` を使います。
-- `source` は `bind` ではホスト側パス、`volume` ではボリューム名です。
+- `source` は `bind` ではホスト側パス、`volume` ではボリューム名です(Docker Compose-based configuration では Compose の `volumes` のキーになります)。
 - `create = "directory"` にすると、存在しない bind の source ディレクトリを作成してからマウントします。ファイルの自動作成はありません。
 - `resolve_symlink`(既定 true)は bind の source の symlink を正規化します。
 - `target` に `/opt/decune` と `/run/decune` の配下、およびワークスペースのマウント先と同一のパスは使えません。decune の内部パスとして予約されています。
 - Docker Compose-based configuration では primary service(`service` で指定した Compose サービス)に decune-generated Compose override として追加されます。
+
+Docker Compose-based configuration で名前付きボリュームをマウントすると、既定では Compose プロジェクトごとに作られ(`<Compose project name>_<source>`)、ほかのワークスペースとは共有されず、`decune remove` で削除されます。ワークスペース間でボリュームを共有するには、同じキーのボリュームを Compose ファイルで `external: true` と宣言してください([specification.md 8.7 節](specification.md#87-decune-generated-compose-override))。
 
 スキーマは [specification.md 5.8 節](specification.md#58-mounts)を参照してください。
 
