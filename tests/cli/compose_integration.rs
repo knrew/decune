@@ -25,8 +25,8 @@ struct ComposeContainer {
 }
 
 struct ComposeFixtureWorkspace {
-    env: CliTestEnv,
     workspace: support::TempWorkspace,
+    env: CliTestEnv,
 }
 
 impl ComposeFixtureWorkspace {

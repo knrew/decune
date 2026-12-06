@@ -223,7 +223,6 @@ fn rebuild_detach_rejects_cli_port_before_workspace_resolution() {
 fn up_attached_forwards_manual_port_to_container_localhost() {
     let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
-    workspace.create_dir(".devcontainer").unwrap();
     workspace
         .write_file(
             ".devcontainer/Dockerfile",
@@ -258,7 +257,6 @@ fn up_attached_forwards_manual_port_to_container_localhost() {
             "#,
         )
         .unwrap();
-    workspace.create_dir(".decune").unwrap();
     workspace
         .write_file(
             ".decune/config.toml",

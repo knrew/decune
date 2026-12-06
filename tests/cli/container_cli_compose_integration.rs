@@ -60,7 +60,7 @@ struct IsolatedRoots {
 impl IsolatedRoots {
     fn new() -> Self {
         let env = CliTestEnv::new();
-        fs::create_dir(env.root().join("logs")).must();
+        fs::create_dir_all(env.root().join("logs")).must();
         Self { env }
     }
 

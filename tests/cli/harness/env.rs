@@ -5,7 +5,7 @@ use super::{locks::docker_resource_lock_path, *};
 const GH_UNAVAILABLE_FIXTURE: &str = "cli/fake-bin/gh-unavailable.sh";
 
 #[derive(Debug)]
-pub(crate) struct CliTestEnv {
+pub struct CliTestEnv {
     root: tempfile::TempDir,
 }
 
@@ -17,7 +17,7 @@ impl CliTestEnv {
             .tempdir_in("/tmp")
             .must();
         for directory in ["home", "config", "state", "cache", "data", "r", "gh", "bin"] {
-            fs::create_dir(root.path().join(directory)).must();
+            fs::create_dir_all(root.path().join(directory)).must();
         }
         let env = Self { root };
         fs::set_permissions(env.runtime(), fs::Permissions::from_mode(0o700)).must();

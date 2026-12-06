@@ -28,7 +28,7 @@ mod names;
 
 pub(crate) use compose::*;
 pub(crate) use docker::*;
-pub(crate) use env::CliTestEnv;
+pub use env::CliTestEnv;
 pub(crate) use features::*;
 pub(crate) use images::*;
 pub(crate) use names::*;

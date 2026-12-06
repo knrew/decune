@@ -438,10 +438,6 @@ fn up_detach_isolates_feature_option_env_between_features() {
     let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
-        .create_dir(".devcontainer/features/alpha")
-        .unwrap();
-    workspace.create_dir(".devcontainer/features/beta").unwrap();
-    workspace
         .write_file(
             ".devcontainer/devcontainer.json",
             r#"
