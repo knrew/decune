@@ -359,10 +359,15 @@ mod tests {
                 )
                 .output()
                 .must();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(
                 output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stdout)
+                "stdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+            assert!(
+                stdout.contains("1 passed;"),
+                "child test filter did not execute the test:\nstdout:\n{stdout}\nstderr:\n{stderr}"
             );
             return;
         }
