@@ -500,7 +500,7 @@ JSON5 全体はサポートしない。単引用符の文字列、引用符な�
 | `features` | yes | yes | yes | Compose モードは primary service の最終イメージに適用 |
 | `overrideFeatureInstallOrder` | yes | yes | yes | Feature のインストール順序に反映 |
 | `overrideCommand` | yes | yes | yes | image/Dockerfile 既定 true、Compose 既定 false |
-| `mounts` | partial | partial | partial | bind/volume 対応。Compose モードは primary service に override として追加し、名前付きボリュームは既定で Compose プロジェクトのボリュームとなる(8.7 節)。tmpfs はエラー |
+| `mounts` | partial | partial | partial | bind/volume 対応。Compose モードは primary service に override として追加し、名前付きボリュームは既定で Compose プロジェクトに属するボリュームとする(8.7 節)。tmpfs はエラー |
 | `workspaceMount` | yes | yes | no | Compose モードは未対応のエラー。Compose ファイルの primary service の `volumes` を使う |
 | `workspaceFolder` | yes | yes | yes | Compose モードの既定は `/` |
 | `containerEnv` | yes | yes | yes | Compose モードは primary service の `environment` を上書き。秘密情報の保存先ではない |
@@ -738,14 +738,14 @@ Compose モードでは primary service に dotfiles の bind mount とセット
 任意の追加マウント。
 
 - `type`: `bind`, `volume`, `tmpfs`。`bind` と `volume` に対応し、`tmpfs` はエラー。
-- `source`: `bind` では必須。`volume` ではボリューム名(Compose モードではトップレベルの `volumes` のキー)。
+- `source`: `bind` では必須。`volume` ではボリューム名(Compose モードでは Compose ファイルのトップレベル `volumes` のキー)。
 - `target`: コンテナ内の絶対パス。`/opt/decune` と `/run/decune` の配下、およびワークスペースのマウント先と同一の `target` は禁止。特に `/opt/decune/dotfiles` と `/opt/decune/dotfile-backings` は dotfiles 用の内部パスとして予約する。
 - `enabled`: 既定 true。false の場合は同一 `target` を無効化。
 - `read_only`: 既定 false。
 - `resolve_symlink`: bind の `source` にのみ適用。既定 true。
 - `create`: `false`, `"directory"`。既定 false。ファイルの自動作成は行わない。
 
-Compose モードでは primary service に decune-generated Compose override として追加する。名前付きボリュームは既定で Compose プロジェクトのボリュームとなる(8.7 節)。
+Compose モードでは primary service に decune-generated Compose override として追加する。名前付きボリュームは既定で Compose プロジェクトに属するボリュームとする(8.7 節)。
 
 ### 5.9 `[[ports]]`
 
@@ -1192,7 +1192,7 @@ Compose モードで decune 固有機能を適用するため、状態 / ラン�
 - clone isolation の name rewrite が有効な場合、対象サービスの `container_name` とトップレベルリソースの `name` をワークスペース固有名へ書き換え、元のコンテナ名をネットワークエイリアスとして追加し、対象コンテナ名へのサービス内参照を追随させる。
 - 秘密情報の値を override のファイルに書かない。GitHub のトークンはホストのランタイムファイルを bind mount し、トークンの値自体はファイル内容にのみ存在する。
 
-`mounts`(イメージメタデータと Feature メタデータのレイヤーのものを含む)と decune config の `[[mounts]]` による名前付きボリュームは、`source` をキーとしてトップレベルの `volumes` に宣言する。宣言は `name` を持たない空の mapping とし、既定の実際のボリューム名は `<project-name>_<source>` となる(`<project-name>` は Compose プロジェクト名。8.3 節)。利用者の Compose ファイルに同じキーの宣言がある場合は、その `name`、`external`、`driver` / `driver_opts` などの設定が維持される(clone isolation の name rewrite は 8.9.5 節)。Compose プロジェクトに属するボリュームは `decune remove` でプロジェクトとともに削除し、external なボリュームは削除しない(3.7 節)。
+Dev Container の `mounts`(イメージメタデータと Feature メタデータ由来の定義を含む)と decune config の `[[mounts]]` による名前付きボリュームは、`source` をキーとして decune-generated Compose override のトップレベル `volumes` に宣言する。clone isolation の name rewrite 対象(8.9.5 節)を除き、この宣言には `name` や `driver` などの属性を付けない(空のマップとする)。そのため、利用者の Compose ファイルに同じキーの宣言がある場合は、その `name`、`external`、`driver` / `driver_opts` などの設定が維持される。利用者の Compose ファイルに同じキーの宣言がない場合(または `name` / `external` が未指定の場合)、ボリューム名は既定で `<project-name>_<source>` となる(`<project-name>` は Compose プロジェクト名。8.3 節)。`external: true` でないボリュームは Compose プロジェクトに属し、`decune remove` 時の削除と external なボリュームの保持は 3.7 節に従う。
 
 decune-generated Compose override のファイルは、利用者の `dockerComposeFile` より後に `-f` で渡す。計画作成時の検証、primary service / コンテナの解決、reuse hash に含める canonical Compose model は、利用者の `dockerComposeFile` だけを `docker compose config --format json` で正規化したモデルとする。decune-generated Compose override 自体は Compose YAML として decune が生成し、ハッシュには最終の canonical model ではなく decune-generated Compose override semantic hash input として別に含める。
 
