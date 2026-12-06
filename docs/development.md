@@ -37,7 +37,9 @@ Git 情報を取得できないソースビルドでは `+source` の接尾辞�
 
 ## 標準検証
 
-通常の変更では整形と lint を確認します。lint には `markdownlint-cli2`、`shellcheck`、`shfmt`、`yamllint` を使います。バージョンは CI(`.github/workflows/ci.yaml`)に合わせます。
+通常の変更では整形と lint を確認します。lint には `markdownlint-cli2`、`shellcheck`、`shfmt`、`yamllint` を使います。バージョンは CI(`.github/workflows/` の各ワークフロー)に合わせます。
+
+CI では Markdown、TOML、YAML、シェルの lint を変更対象に応じて pull request で実行します。Rust の整形・lint・ビルド確認・テストと配布物のビルドは、それぞれの入力に変更がある pull request および `master` / `main` への push で実行します。各ワークフローは毎月 1 日と手動実行でも起動できます。
 
 ```sh
 cargo fmt --all --check

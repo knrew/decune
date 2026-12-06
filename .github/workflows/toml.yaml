@@ -1,0 +1,29 @@
+name: toml
+
+on:
+  pull_request:
+    paths:
+      - "**/*.toml"
+      - .github/workflows/toml.yaml
+  schedule:
+    - cron: 0 0 1 * *  # monthly
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  taplo:
+    name: taplo
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check TOML formatting
+        uses: docker://docker.io/tamasfe/taplo@sha256:e0e247250609d2c0f3a77bc8003dc21eaa16ffd1b07ef4bad16c35f6845eec2b  # 0.10.0
+        with:
+          args: fmt --check --diff
