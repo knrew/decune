@@ -36,10 +36,8 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs['checkout-ref'] || github.ref }}
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
-        with:
-          toolchain: stable
-          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+      - name: Add Rust targets
+        run: rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
       - name: Build container tools bundle
         run: cargo run --locked -p xtask -- build-container-tools --locked
       - name: Check container tools bundle
@@ -77,10 +75,10 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs['checkout-ref'] || github.ref }}
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
-        with:
-          toolchain: stable
-          targets: ${{ matrix.target }}
+      - name: Update Rust and add build target
+        run: |
+          rustup update stable --no-self-update
+          rustup target add "${{ matrix.target }}"
       - name: Install Linux musl linker
         if: startsWith(matrix.target, 'x86_64-unknown-linux-musl') || startsWith(matrix.target, 'aarch64-unknown-linux-musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
@@ -144,9 +142,6 @@ jobs:
           merge-multiple: true
           path: target/dist-parts
           pattern: dist-*
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
-        with:
-          toolchain: stable
       - name: Prepare dist assets
         run: |
           mkdir -p target/dist
