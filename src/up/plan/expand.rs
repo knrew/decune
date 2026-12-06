@@ -303,7 +303,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("Build Arg Variables");
         fs::create_dir_all(&root).unwrap();
-        let workspace = Workspace::resolve(&root).unwrap();
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
         let devcontainer_dir = root.join(".devcontainer");
         fs::create_dir_all(&devcontainer_dir).unwrap();
         fs::write(
@@ -392,7 +392,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("Workspace Variables");
         fs::create_dir_all(&root).unwrap();
-        let workspace = Workspace::resolve(&root).unwrap();
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
 
         write_devcontainer(
             &workspace,
@@ -427,7 +427,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("User Run Args");
         fs::create_dir_all(&root).unwrap();
-        let workspace = Workspace::resolve(&root).unwrap();
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
         write_devcontainer(
             &workspace,
             r#"
@@ -481,7 +481,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("Runtime User Fields");
         fs::create_dir_all(&root).unwrap();
-        let workspace = Workspace::resolve(&root).unwrap();
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
         write_devcontainer(
             &workspace,
             r#"
@@ -531,7 +531,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("Build Remote User Home");
         fs::create_dir_all(&root).unwrap();
-        let workspace = Workspace::resolve(&root).unwrap();
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
         write_devcontainer(
             &workspace,
             r#"
@@ -560,7 +560,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("Build Remote User");
         fs::create_dir_all(&root).unwrap();
-        let workspace = Workspace::resolve(&root).unwrap();
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
         write_devcontainer(
             &workspace,
             r#"
@@ -589,7 +589,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("Build Container User");
         fs::create_dir_all(&root).unwrap();
-        let workspace = Workspace::resolve(&root).unwrap();
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
         write_devcontainer(
             &workspace,
             r#"

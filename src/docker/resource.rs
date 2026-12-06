@@ -195,8 +195,8 @@ mod tests {
 
     #[test]
     fn resources_include_names_and_labels_from_workspace_and_config_hash() {
-        let (_temp, root) = fixture_root("project");
-        let workspace = Workspace::resolve(&root).unwrap();
+        let (temp, root) = fixture_root("project");
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
         let config_file = root.join(".devcontainer/devcontainer.json");
 
         let resources = DockerResources::from_workspace(
@@ -272,8 +272,8 @@ mod tests {
 
     #[test]
     fn resource_names_sanitize_workspace_basename_for_docker() {
-        let (_temp, root) = fixture_root("Project Name!");
-        let workspace = Workspace::resolve(&root).unwrap();
+        let (temp, root) = fixture_root("Project Name!");
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
 
         let resources = DockerResources::from_workspace(
             &workspace,
@@ -293,8 +293,8 @@ mod tests {
 
     #[test]
     fn resource_names_do_not_keep_invalid_image_repository_separator_runs() {
-        let (_temp, root) = fixture_root("APP__Name...v2");
-        let workspace = Workspace::resolve(&root).unwrap();
+        let (temp, root) = fixture_root("APP__Name...v2");
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
 
         let resources = DockerResources::from_workspace(
             &workspace,
@@ -316,8 +316,8 @@ mod tests {
     #[test]
     fn resource_names_truncate_safe_workspace_slug_to_48_chars() {
         let basename = "a".repeat(249);
-        let (_temp, root) = fixture_root(&basename);
-        let workspace = Workspace::resolve(&root).unwrap();
+        let (temp, root) = fixture_root(&basename);
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
         let safe_slug = "a".repeat(48);
 
         let resources = DockerResources::from_workspace(
@@ -338,10 +338,10 @@ mod tests {
 
     #[test]
     fn resource_names_keep_workspace_id_for_distinct_workspaces_with_same_slug() {
-        let (_first_temp, first_root) = fixture_root("Project Name");
-        let (_second_temp, second_root) = fixture_root("Project Name");
-        let first = Workspace::resolve(&first_root).unwrap();
-        let second = Workspace::resolve(&second_root).unwrap();
+        let (first_temp, first_root) = fixture_root("Project Name");
+        let (second_temp, second_root) = fixture_root("Project Name");
+        let first = Workspace::resolve_with_roots(&first_root, first_temp.path()).unwrap();
+        let second = Workspace::resolve_with_roots(&second_root, second_temp.path()).unwrap();
 
         let first_resources = DockerResources::from_workspace(
             &first,
@@ -379,8 +379,8 @@ mod tests {
 
     #[test]
     fn image_repository_is_truncated_to_docker_name_limit() {
-        let (_temp, root) = fixture_root(&"a".repeat(249));
-        let workspace = Workspace::resolve(&root).unwrap();
+        let (temp, root) = fixture_root(&"a".repeat(249));
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
 
         let resources = DockerResources::from_workspace(
             &workspace,

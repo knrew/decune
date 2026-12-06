@@ -1099,7 +1099,7 @@ mod tests {
             "services:\n  app:\n    image: alpine:3.20\n",
         )
         .unwrap();
-        let workspace = Workspace::resolve(&workspace_root).unwrap();
+        let workspace = Workspace::resolve_with_roots(&workspace_root, temp.path()).unwrap();
         sync_state_with_container(
             workspace.paths().state_dir(),
             workspace.root(),
@@ -1155,7 +1155,7 @@ mod tests {
             "services:\n  app:\n    image: alpine:3.20\n",
         )
         .unwrap();
-        let workspace = Workspace::resolve(&workspace_root).unwrap();
+        let workspace = Workspace::resolve_with_roots(&workspace_root, temp.path()).unwrap();
         sync_state_with_container(
             workspace.paths().state_dir(),
             workspace.root(),
@@ -1229,7 +1229,7 @@ mod tests {
             "services:\n  app:\n    image: alpine:3.20\n",
         )
         .unwrap();
-        let workspace = Workspace::resolve(&workspace_root).unwrap();
+        let workspace = Workspace::resolve_with_roots(&workspace_root, temp.path()).unwrap();
         sync_state_with_container(
             workspace.paths().state_dir(),
             workspace.root(),

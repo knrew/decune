@@ -585,8 +585,6 @@ GLOBAL_REMOTE = "global"
 
     #[test]
     fn build_up_plan_rejects_invalid_clone_isolation_config() {
-        let config_home = tempfile::tempdir().unwrap();
-        let _guard = set_xdg_config_home(config_home.path());
         let workspace = test_workspace("invalid-clone-isolation-config");
         write_devcontainer(&workspace, r#"{"image":"alpine:3.20"}"#);
         fs::create_dir_all(workspace.root().join(".decune")).unwrap();
@@ -662,7 +660,7 @@ GLOBAL_REMOTE = "global"
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("Project ${unknown}");
         fs::create_dir_all(&root).unwrap();
-        let workspace = Workspace::resolve(&root).unwrap();
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
         write_devcontainer(&workspace, r#"{"image":"alpine:3.20"}"#);
 
         let plan = build_up_plan(&workspace, None, ConfigLayer::default()).unwrap();

@@ -923,7 +923,8 @@ mod tests {
         let devcontainer_dir = root.join(".devcontainer");
         std::fs::create_dir_all(&devcontainer_dir).unwrap();
         std::fs::write(devcontainer_dir.join("compose.yaml"), "services: {}\n").unwrap();
-        let workspace = crate::workspace::Workspace::resolve(&root).unwrap();
+        let workspace =
+            crate::workspace::Workspace::resolve_with_roots(&root, temp.path()).unwrap();
         plan.compose_project = Some(
             crate::runtime::compose_cli::ComposeProjectPlan::resolve(
                 &workspace,

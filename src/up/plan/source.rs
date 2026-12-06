@@ -107,7 +107,7 @@ mod tests {
             r#"{"image":"alpine:3.20"}"#,
         )
         .unwrap();
-        let workspace = Workspace::resolve(&root).unwrap();
+        let workspace = Workspace::resolve_with_roots(&root, temp.path()).unwrap();
 
         let plan = build_up_plan(&workspace, None, ConfigLayer::default()).unwrap();
 

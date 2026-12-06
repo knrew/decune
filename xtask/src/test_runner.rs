@@ -1,4 +1,4 @@
-use std::{path::Path, process::Command};
+use std::{fs, path::Path, process::Command};
 
 use anyhow::{Context, Result, bail};
 
@@ -60,6 +60,39 @@ struct ComposeCapabilityRequirement {
     capability: &'static str,
 }
 
+const TEST_XDG_DIRECTORIES: [(&str, &str); 4] = [
+    ("XDG_CONFIG_HOME", "config"),
+    ("XDG_STATE_HOME", "state"),
+    ("XDG_CACHE_HOME", "cache"),
+    ("XDG_RUNTIME_DIR", "r"),
+];
+
+struct TestRoots {
+    root: tempfile::TempDir,
+}
+
+impl TestRoots {
+    fn new() -> Result<Self> {
+        let root = tempfile::Builder::new()
+            .prefix("d")
+            .tempdir_in("/tmp")
+            .context("create temporary XDG root for tests")?;
+        for (_, directory) in TEST_XDG_DIRECTORIES {
+            let path = root.path().join(directory);
+            fs::create_dir_all(&path)
+                .with_context(|| format!("create test directory {}", path.display()))?;
+        }
+        Ok(Self { root })
+    }
+
+    fn apply(&self, mut command: ChildCommand) -> ChildCommand {
+        for (key, directory) in TEST_XDG_DIRECTORIES {
+            command = command.env(key, self.root.path().join(directory));
+        }
+        command
+    }
+}
+
 pub(crate) fn compose_integration(workspace: &Path, release: bool) -> Result<()> {
     let mut docker_version = Command::new("docker");
     docker_version.arg("version");
@@ -72,7 +105,8 @@ pub(crate) fn compose_integration(workspace: &Path, release: bool) -> Result<()>
     eprintln!("Preparing container tools bundle...");
     let bundle_dir =
         prepare_xtask_container_tools_bundle(workspace, true, BuildOutputMode::Streaming)?;
-    let command = compose_integration_cargo_command(workspace, release, &bundle_dir);
+    let roots = TestRoots::new()?;
+    let command = compose_integration_cargo_command(workspace, release, &bundle_dir, &roots);
 
     eprintln!("Running Docker Compose integration tests...");
     run_command_spec_streaming(command, "Failed to run Docker Compose integration tests")
@@ -114,7 +148,8 @@ pub(crate) fn workspace_test(workspace: &Path, release: bool) -> Result<()> {
     eprintln!("Preparing container tools bundle...");
     let bundle_dir =
         prepare_xtask_container_tools_bundle(workspace, true, BuildOutputMode::Streaming)?;
-    let command = workspace_test_cargo_command(workspace, release, &bundle_dir);
+    let roots = TestRoots::new()?;
+    let command = workspace_test_cargo_command(workspace, release, &bundle_dir, &roots);
 
     eprintln!("Running workspace tests...");
     run_command_spec_streaming(command, "Failed to run workspace tests")
@@ -124,12 +159,13 @@ fn compose_integration_cargo_command(
     workspace: &Path,
     release: bool,
     bundle_dir: &Path,
+    roots: &TestRoots,
 ) -> ChildCommand {
     let mut command = cargo_command_with_container_tools(workspace, bundle_dir).arg("test");
     if release {
         command = command.arg("--release");
     }
-    command.args([
+    roots.apply(command.args([
         "--workspace",
         "--all-features",
         "--no-fail-fast",
@@ -138,24 +174,25 @@ fn compose_integration_cargo_command(
         "--",
         "--ignored",
         "--test-threads=1",
-    ])
+    ]))
 }
 
 fn workspace_test_cargo_command(
     workspace: &Path,
     release: bool,
     bundle_dir: &Path,
+    roots: &TestRoots,
 ) -> ChildCommand {
     let mut command = cargo_command_with_container_tools(workspace, bundle_dir).arg("test");
     if release {
         command = command.arg("--release");
     }
-    command.args([
+    roots.apply(command.args([
         "--workspace",
         "--all-features",
         "--no-fail-fast",
         "--verbose",
-    ])
+    ]))
 }
 
 fn docker_output_text(args: &[&str]) -> Result<String> {
@@ -191,12 +228,36 @@ mod tests {
     use super::*;
     use crate::container_tools::default_xtask_container_tools_bundle_dir;
 
+    fn assert_test_roots(command: &ChildCommand, roots: &TestRoots) {
+        assert!(!command.env.contains_key("HOME"));
+        for (key, directory) in TEST_XDG_DIRECTORIES {
+            let path = roots.root.path().join(directory);
+            assert!(path.is_dir());
+            assert_eq!(
+                command.env.get(key).map(std::ffi::OsString::as_os_str),
+                Some(path.as_os_str())
+            );
+        }
+    }
+
+    #[test]
+    fn test_roots_are_isolated_and_removed_on_drop() {
+        let first = TestRoots::new().unwrap();
+        let second = TestRoots::new().unwrap();
+        let root = first.root.path().to_path_buf();
+        assert_ne!(root, second.root.path());
+        drop(first);
+        assert!(!root.exists());
+        assert!(second.root.path().is_dir());
+    }
+
     #[test]
     fn compose_integration_cargo_command_runs_ignored_tests_with_prepared_bundle() {
         let workspace = Path::new("/workspace/decune");
         let bundle_dir = default_xtask_container_tools_bundle_dir(workspace);
 
-        let command = compose_integration_cargo_command(workspace, false, &bundle_dir);
+        let roots = TestRoots::new().unwrap();
+        let command = compose_integration_cargo_command(workspace, false, &bundle_dir, &roots);
 
         assert_eq!(command.program, "cargo");
         assert_eq!(command.current_dir.as_deref(), Some(workspace));
@@ -223,6 +284,7 @@ mod tests {
             Some(&bundle_dir.as_os_str().to_owned())
         );
         assert!(!command.env.contains_key("DECUNE_COMPOSE_INTEGRATION"));
+        assert_test_roots(&command, &roots);
     }
 
     #[test]
@@ -230,7 +292,8 @@ mod tests {
         let workspace = Path::new("/workspace/decune");
         let bundle_dir = default_xtask_container_tools_bundle_dir(workspace);
 
-        let command = workspace_test_cargo_command(workspace, true, &bundle_dir);
+        let roots = TestRoots::new().unwrap();
+        let command = workspace_test_cargo_command(workspace, true, &bundle_dir, &roots);
 
         assert_eq!(
             command.args,
@@ -252,5 +315,6 @@ mod tests {
             Some(&bundle_dir.as_os_str().to_owned())
         );
         assert!(!command.env.contains_key("DECUNE_COMPOSE_INTEGRATION"));
+        assert_test_roots(&command, &roots);
     }
 }

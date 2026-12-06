@@ -300,7 +300,7 @@ mod tests {
 
     #[test]
     fn create_spec_from_resolved_config_maps_devcontainer_runtime_fields() {
-        let workspace = test_workspace("resolved-create-spec");
+        let (_directory, workspace) = test_workspace("resolved-create-spec");
         let resources = DockerResources::from_workspace(
             &workspace,
             "config123",
@@ -401,7 +401,7 @@ mod tests {
 
     #[test]
     fn create_spec_from_default_resolved_config_omits_optional_runtime_fields() {
-        let workspace = test_workspace("default-create-spec");
+        let (_directory, workspace) = test_workspace("default-create-spec");
         let resources = DockerResources::from_workspace(
             &workspace,
             "config123",
@@ -764,13 +764,14 @@ mod tests {
             .any(|name| name == expected || name == &format!("/{expected}"))
     }
 
-    fn test_workspace(name: &str) -> Workspace {
+    fn test_workspace(name: &str) -> (tempfile::TempDir, Workspace) {
         let directory = tempfile::Builder::new()
             .prefix("decune-container-test-")
             .tempdir()
             .unwrap();
         let root = directory.path().join(name);
         fs::create_dir_all(&root).unwrap();
-        Workspace::resolve(&root).unwrap()
+        let workspace = Workspace::resolve_with_roots(&root, directory.path()).unwrap();
+        (directory, workspace)
     }
 }
