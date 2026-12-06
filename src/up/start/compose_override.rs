@@ -686,6 +686,23 @@ mod tests {
     }
 
     #[test]
+    fn generated_compose_override_declares_named_mount_volume() {
+        let plan = generated_override_test_plan(vec![DockerMountSpec {
+            source: Some("project-cache".to_owned()),
+            target: "/cache".to_owned(),
+            mount_type: MountType::Volume,
+            read_only: false,
+            consistency: None,
+            bind_options: None,
+            volume_options: None,
+        }]);
+
+        let content = generated_compose_override_content("app", &plan).unwrap();
+
+        assert!(content.contains("\nvolumes:\n  'project-cache': {}\n"));
+    }
+
+    #[test]
     fn generated_compose_override_redacts_local_env_derived_container_env() {
         let mut plan = generated_override_test_plan(Vec::new());
         plan.config.devcontainer.container_env =
