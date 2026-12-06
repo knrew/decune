@@ -311,6 +311,83 @@ mod tests {
     use super::*;
 
     #[test]
+    fn decune_command_isolates_host_environment() {
+        let command = decune();
+        let envs = command.get_envs().collect::<BTreeMap<_, _>>();
+        for key in [
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_RUNTIME_DIR",
+        ] {
+            let path = envs.get(std::ffi::OsStr::new(key)).must().must();
+            assert!(Path::new(path).is_dir(), "{key}");
+            assert_ne!(Some(path), std::env::var_os(key).as_deref(), "{key}");
+        }
+        for key in [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "GH_HOST",
+            "SSH_AUTH_SOCK",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_COUNT",
+        ] {
+            assert_eq!(envs.get(std::ffi::OsStr::new(key)), Some(&None), "{key}");
+        }
+    }
+
+    #[test]
+    fn fake_command_paths_isolate_host_gh() {
+        const CHILD: &str = "DECUNE_TEST_FAKE_COMMAND_PATHS_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // Give the child a synthetic host gh without changing the test runner's PATH.
+            let host = support::TempWorkspace::new().must();
+            host.write_executable("bin/gh", "#!/bin/sh\nexit 0\n")
+                .must();
+            let output = std::process::Command::new(std::env::current_exe().must())
+                .args([
+                    "--exact",
+                    "harness::tests::fake_command_paths_isolate_host_gh",
+                ])
+                .env(CHILD, "1")
+                .env(
+                    "PATH",
+                    support::path_with_prepended(host.path().join("bin")).must(),
+                )
+                .output()
+                .must();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
+
+        let docker = support::TempWorkspace::new().must();
+        let docker_path = fake_docker_path(&docker, "cli/harness/hello.sh");
+        let gh = support::TempWorkspace::new().must();
+        let gh_path = fake_gh_path(&gh, "cli/fake-bin/gh-auth-token.sh");
+
+        let output = std::process::Command::new("gh")
+            .args(["auth", "token"])
+            .env("PATH", gh_path)
+            .output()
+            .must();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"github-test-secret\n");
+        let status = std::process::Command::new("gh")
+            .env("PATH", docker_path)
+            .status()
+            .must();
+        assert!(!status.success(), "fake Docker PATH exposed host gh");
+    }
+
+    #[test]
     fn fake_container_tools_bundle_matches_complete_external_contract() {
         let workspace = support::TempWorkspace::new().must();
         let bundle = fake_container_tools_bundle(&workspace);
