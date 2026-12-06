@@ -32,12 +32,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ inputs['checkout-ref'] || github.ref }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
         with:
+          toolchain: stable
           targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
       - name: Build container tools bundle
         run: cargo run --locked -p xtask -- build-container-tools --locked
@@ -47,7 +48,7 @@ jobs:
         run: |
           mkdir -p target/decune-dist
           tar -C target/decune-xtask -czf target/decune-dist/container-tools-bundle.tar.gz container-tools-bundle
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           if-no-files-found: error
           name: container-tools-bundle
@@ -72,17 +73,18 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ inputs['checkout-ref'] || github.ref }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
       - name: Install Linux musl linker
         if: startsWith(matrix.target, 'x86_64-unknown-linux-musl') || startsWith(matrix.target, 'aarch64-unknown-linux-musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: container-tools-bundle
           path: target/decune-dist
@@ -120,7 +122,7 @@ jobs:
           if [ "${{ inputs.verify-display-version }}" = "true" ]; then
             test "$version_output" = "decune ${{ inputs.version }}"
           fi
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           if-no-files-found: error
           name: dist-${{ matrix.target }}
@@ -133,16 +135,18 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ inputs['checkout-ref'] || github.ref }}
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           merge-multiple: true
           path: target/dist-parts
           pattern: dist-*
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
+        with:
+          toolchain: stable
       - name: Prepare dist assets
         run: |
           mkdir -p target/dist
@@ -155,7 +159,7 @@ jobs:
             --version "${{ inputs.version }}"
           cd target/dist
           sha256sum -c SHA256SUMS
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           if-no-files-found: error
           name: ${{ inputs['artifact-name'] }}
