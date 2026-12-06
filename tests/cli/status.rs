@@ -336,9 +336,7 @@ fn write_state(
 ) {
     let state_dir = roots.state.join("decune").join(workspace_id);
     fs::create_dir_all(&state_dir).must();
-    let last_used = last_used_at
-        .map(|value| format!("last_used_at = \"{value}\"\n"))
-        .unwrap_or_default();
+    let last_used = last_used_at.map_or_default(|value| format!("last_used_at = \"{value}\"\n"));
     fs::write(
         state_dir.join("state.toml"),
         format!(

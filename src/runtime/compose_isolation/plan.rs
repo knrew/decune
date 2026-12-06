@@ -46,8 +46,7 @@ pub(crate) fn plan_compose_isolation_name_rewrites(
                 let networks = input
                     .model
                     .service(&fixed.resource)
-                    .map(|service| service.network_names().cloned().collect())
-                    .unwrap_or_default();
+                    .map_or_default(|service| service.network_names().cloned().collect());
                 plan.services.push(ComposeIsolationServiceNameRewrite {
                     service: fixed.resource.clone(),
                     original_name: fixed.name.clone(),

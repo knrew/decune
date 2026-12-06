@@ -93,7 +93,7 @@ pub(in crate::up) async fn build_feature_layer_image(
         features: plan
             .feature_install
             .as_ref()
-            .map(|feature_install| {
+            .map_or_default(|feature_install| {
                 feature_install
                     .entries
                     .iter()
@@ -104,8 +104,7 @@ pub(in crate::up) async fn build_feature_layer_image(
                         container_env: entry.container_env.clone(),
                     })
                     .collect()
-            })
-            .unwrap_or_default(),
+            }),
     })?;
     build_image(
         client,

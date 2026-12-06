@@ -276,8 +276,7 @@ pub(super) async fn ensure_container_running_now(
 
     let exit = state
         .exit_code
-        .map(|code| format!(" with exit code {code}"))
-        .unwrap_or_default();
+        .map_or_default(|code| format!(" with exit code {code}"));
     bail!("Container exited during startup: {container_name}{exit}");
 }
 
@@ -318,9 +317,7 @@ pub(super) fn container_exited_during_startup_error(
     container_name: &str,
     exit_code: Option<i64>,
 ) -> anyhow::Error {
-    let exit = exit_code
-        .map(|code| format!(" with exit code {code}"))
-        .unwrap_or_default();
+    let exit = exit_code.map_or_default(|code| format!(" with exit code {code}"));
     anyhow::anyhow!("Container exited during startup: {container_name}{exit}")
 }
 

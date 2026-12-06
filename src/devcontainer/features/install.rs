@@ -610,8 +610,7 @@ fn feature_layer_container_env(layer: &ConfigLayer) -> BTreeMap<String, String> 
     layer
         .devcontainer
         .as_ref()
-        .map(|devcontainer| devcontainer.container_env.clone())
-        .unwrap_or_default()
+        .map_or_default(|devcontainer| devcontainer.container_env.clone())
 }
 
 fn feature_runtime_metadata_layer(layer: &ConfigLayer) -> ConfigLayer {
