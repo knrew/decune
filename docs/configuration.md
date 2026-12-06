@@ -105,7 +105,7 @@ type = "bind"
 ```
 
 - `type` は `bind` と `volume` に対応します(`tmpfs` はエラー)。ホストのファイルを共有するなら `bind`、ホスト側パスに依存しないデータ領域が欲しいなら名前付きの `volume` を使います。
-- `source` は `bind` ではホスト側パス、`volume` ではボリューム名です。
+- `source` は `bind` ではホスト側パス、`volume` ではボリューム名です(Docker Compose-based configuration では、Compose ファイルのトップレベルの `volumes` のキーになります)。
 - `create = "directory"` にすると、存在しない bind の source ディレクトリを作成してからマウントします。ファイルの自動作成はありません。
 - `resolve_symlink`(既定 true)は bind の source の symlink を正規化します。
 - `target` に `/opt/decune` と `/run/decune` の配下、およびワークスペースのマウント先と同一のパスは使えません。decune の内部パスとして予約されています。
