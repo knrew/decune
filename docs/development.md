@@ -86,7 +86,11 @@ decune のテストの網羅範囲は、少なくとも以下の挙動グルー�
 
 複数のプロセスが同じ inode をロックするためのファイルなど、プロセス間で安定したパスが必要な場合は例外です。この場合は一時領域をテストごとに分離せず、直接パスが必要な理由と後始末の方針をコードに明記します。
 
-CLI のテストで fake のホストコマンドを `PATH` に置く場合は、モジュール内限定のヘルパーを増やさず `tests/cli/harness.rs` の `fake_command_path`、`fake_docker_path`、`fake_path_with_commands` などを使います。
+`tests/cli` のテストでは、`CliTestEnv` によって `HOME`、`XDG_*`、`GH_CONFIG_DIR`、ホストの `gh`、`SSH_AUTH_SOCK`、Git の設定を分離します。Docker のデーモンや Docker CLI の設定はホストのものを使います。
+
+コマンドの実行後に環境を参照しない単発のテストには `decune()` を使います。複数のコマンドで状態や runtime directory を共有する場合、状態ファイルを後から読む場合、または常駐する子プロセスを起動する場合は、テストが `CliTestEnv` を所有し、`env.decune()` または `env.std_command()` を使います。子プロセスと Docker リソースの後始末が終わるまで、その環境を保持してください。
+
+CLI のテストで fake のホストコマンドを `PATH` に置く場合は、モジュール内限定のヘルパーを増やさず `tests/cli/harness.rs` の `fake_command_path`、`fake_docker_path`、`fake_path_with_commands` などを使います。これらのヘルパーは、明示的に fake の `gh` を指定しない限り、ホストの `gh` を実行しないようにします。
 
 実行時の値が必要な fixture では `__HOST_PORT__` のようなプレースホルダーを置き、`write_fixture_template` で展開します。プレースホルダーを指定したのに fixture 内に存在しない場合はテストのヘルパーが失敗します。数行だけの異常系入力、assert の近くにある方が意図を読みやすいマーカー / 設定はインラインのままでも構いません。
 
