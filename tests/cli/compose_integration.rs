@@ -149,6 +149,45 @@ fn compose_integration_minimal_single_service_up_detach() {
 
 #[test]
 #[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
+fn compose_integration_declares_named_mount_volume() {
+    let workspace = compose_fixture_workspace("mount-volume");
+    let project = compose_project_name(workspace.path());
+    let volume_name = format!("{project}_mount-cache");
+
+    run_decune_up_detach(workspace.path(), &[]);
+
+    let containers = compose_project_containers(workspace.path()).must();
+    let primary = containers
+        .iter()
+        .find(|container| {
+            compose_label(&container.labels, "com.docker.compose.service") == Some("app")
+        })
+        .must_msg("primary Compose service container should exist");
+    let output = docker_output(["container", "inspect", &primary.id]).must();
+    let inspect = serde_json::from_str::<Vec<Value>>(&output).must();
+    let mount = inspect[0]["Mounts"]
+        .as_array()
+        .must()
+        .iter()
+        .find(|mount| mount["Destination"] == "/cache")
+        .must_msg("mount at /cache should exist");
+    assert_eq!(mount["Type"], "volume");
+    assert_eq!(mount["Name"], volume_name);
+
+    drop(workspace);
+    let volumes = docker_output([
+        "volume",
+        "ls",
+        "--quiet",
+        "--filter",
+        &format!("label=com.docker.compose.project={project}"),
+    ])
+    .must();
+    assert_eq!(volumes.trim(), "");
+}
+
+#[test]
+#[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
 fn compose_integration_reuses_running_compose_project_with_published_port_relocation_at_max_port() {
     let Ok(listener) = TcpListener::bind(("127.0.0.1", u16::MAX)) else {
         return;

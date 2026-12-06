@@ -1,0 +1,31 @@
+name: markdown
+
+on:
+  pull_request:
+    paths:
+      - "**/*.md"
+      - .markdownlint.yaml
+      - .github/workflows/markdown.yaml
+  schedule:
+    - cron: 0 0 1 * *  # monthly
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  markdownlint:
+    name: markdownlint
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check Markdown formatting
+        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7  # v25.1.0
+        with:
+          config: .markdownlint.yaml
+          globs: "**/*.md"

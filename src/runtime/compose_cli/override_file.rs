@@ -215,11 +215,41 @@ impl ComposeOverridePatch {
             service.append_yaml(&mut content);
         }
         append_yaml_networks(&mut content, &self.networks);
-        append_yaml_named_resources(&mut content, "volumes", &self.volumes);
+        self.append_yaml_volumes(&mut content);
         append_yaml_named_resources(&mut content, "configs", &self.configs);
         append_yaml_named_resources(&mut content, "secrets", &self.secrets);
         self.ensure_no_forbidden_secret_values(&content)?;
         Ok(content)
+    }
+
+    fn append_yaml_volumes(&self, content: &mut String) {
+        let mounted_volumes = self
+            .services
+            .values()
+            .flat_map(|service| &service.mounts)
+            .filter(|mount| mount.mount_type == MountType::Volume)
+            .filter_map(|mount| mount.source.as_deref())
+            .filter(|source| !source.is_empty());
+        let volumes: BTreeSet<_> = self
+            .volumes
+            .keys()
+            .map(String::as_str)
+            .chain(mounted_volumes)
+            .collect();
+        if volumes.is_empty() {
+            return;
+        }
+        content.push_str("volumes:\n");
+        for volume in volumes {
+            append_indent(content, 2);
+            content.push_str(&yaml_quote(volume));
+            if let Some(name) = self.volumes.get(volume) {
+                content.push_str(":\n");
+                append_yaml_scalar(content, 4, "name", name);
+            } else {
+                content.push_str(": {}\n");
+            }
+        }
     }
 
     fn ensure_no_forbidden_secret_values(&self, content: &str) -> Result<()> {
@@ -1001,6 +1031,92 @@ mod tests {
                 "        target: 8125\n",
                 "      - protocol: 'tcp'\n",
                 "        target: 9000\n",
+            )
+        );
+    }
+
+    fn volume_mount(source: Option<&str>, target: &str) -> ComposeOverrideMount {
+        ComposeOverrideMount {
+            source: source.map(str::to_owned),
+            target: target.to_owned(),
+            mount_type: MountType::Volume,
+            read_only: false,
+            consistency: None,
+            bind_options: None,
+            volume_options: None,
+        }
+    }
+
+    #[test]
+    fn compose_override_yaml_declares_named_mount_volume() {
+        let patch = ComposeOverridePatch::new(
+            ComposeOverrideServicePatch::new("app").mount(volume_mount(Some("cache"), "/cache")),
+        );
+
+        let yaml = patch.to_yaml().unwrap();
+
+        assert!(yaml.contains("\nvolumes:\n  'cache': {}\n"));
+    }
+
+    #[test]
+    fn compose_override_yaml_skips_non_named_mount_volumes() {
+        let patch = ComposeOverridePatch::new(
+            ComposeOverrideServicePatch::new("app")
+                .mount(ComposeOverrideMount::bind("/host/cache", "/cache", false))
+                .mount(volume_mount(None, "/anonymous"))
+                .mount(volume_mount(Some(""), "/empty"))
+                .mount(ComposeOverrideMount {
+                    mount_type: MountType::Tmpfs,
+                    ..volume_mount(Some("tmpfs-source"), "/tmpfs")
+                }),
+        );
+
+        let yaml = patch.to_yaml().unwrap();
+
+        assert!(!yaml.contains("\nvolumes:\n"));
+    }
+
+    #[test]
+    fn compose_override_yaml_declares_each_mount_volume_once_in_sorted_order() {
+        let patch = ComposeOverridePatch::new(
+            ComposeOverrideServicePatch::new("app")
+                .mount(volume_mount(Some("shared-cache"), "/cache"))
+                .mount(volume_mount(Some("shared-cache"), "/other-cache")),
+        )
+        .service(
+            ComposeOverrideServicePatch::new("sidecar")
+                .mount(volume_mount(Some("shared-cache"), "/cache"))
+                .mount(volume_mount(Some("additional-cache"), "/additional")),
+        );
+
+        let yaml = patch.to_yaml().unwrap();
+
+        assert_eq!(
+            yaml.split_once("\nvolumes:\n").unwrap().1,
+            "  'additional-cache': {}\n  'shared-cache': {}\n"
+        );
+    }
+
+    #[test]
+    fn compose_override_yaml_prefers_rewritten_name_for_mount_volume() {
+        let patch = ComposeOverridePatch::new(
+            ComposeOverrideServicePatch::new("app")
+                .mount(volume_mount(Some("cache"), "/cache"))
+                .mount(volume_mount(Some("deps"), "/deps")),
+        )
+        .volume_name("cache", "fixed-cache-abc123def456")
+        .volume_name("state", "fixed-state-abc123def456");
+
+        let yaml = patch.to_yaml().unwrap();
+
+        assert_eq!(
+            yaml.split_once("\nvolumes:\n").unwrap().1,
+            concat!(
+                "  'cache':\n",
+                "    name: 'fixed-cache-abc123def456'\n",
+                "  'deps': {}\n",
+                "  'state':\n",
+                "    name: 'fixed-state-abc123def456'\n",
             )
         );
     }
