@@ -37,7 +37,7 @@ Git 情報を取得できないソースビルドでは `+source` の接尾辞�
 
 ## 標準検証
 
-通常の変更では整形と lint を確認します。lint には `markdownlint-cli2`、`shellcheck`、`shfmt`、`yamllint` を使います。バージョンは CI(`.github/workflows/ci.yaml`)に合わせます。
+通常の変更では整形と lint を確認します。lint には `markdownlint-cli2`、`shellcheck`、`shfmt`、`yamllint` を使います。
 
 ```sh
 cargo fmt --all --check

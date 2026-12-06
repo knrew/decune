@@ -1,0 +1,54 @@
+name: package-dist
+
+on:
+  pull_request:
+    paths:
+      - build.rs
+      - Cargo.toml
+      - Cargo.lock
+      - .cargo/**
+      - rust-toolchain
+      - rust-toolchain.toml
+      - src/**
+      - crates/**
+      - xtask/**
+      - README.md
+      - LICENSE
+      - .github/workflows/package-dist.yaml
+      - .github/workflows/package-dist-reusable.yaml
+  push:
+    branches:
+      - master
+      - main
+    paths:
+      - build.rs
+      - Cargo.toml
+      - Cargo.lock
+      - .cargo/**
+      - rust-toolchain
+      - rust-toolchain.toml
+      - src/**
+      - crates/**
+      - xtask/**
+      - README.md
+      - LICENSE
+      - .github/workflows/package-dist.yaml
+      - .github/workflows/package-dist-reusable.yaml
+  schedule:
+    - cron: 0 0 1 * *  # monthly
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package-dist:
+    name: package-dist
+    permissions:
+      contents: read
+    uses: ./.github/workflows/package-dist-reusable.yaml
+    with:
+      artifact-name: dist-assets
+      verify-display-version: false
+      version: 0.0.0-dev
