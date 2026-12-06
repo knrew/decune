@@ -2,52 +2,10 @@ name: rust
 
 on:
   pull_request:
-    paths:
-      - "**/*.rs"
-      - "**/Cargo.toml"
-      - Cargo.lock
-      - .cargo/**
-      - rust-toolchain
-      - rust-toolchain.toml
-      - src/**
-      - crates/**
-      - xtask/**
-      - "**/clippy.toml"
-      - "**/.clippy.toml"
-      - "**/rustfmt.toml"
-      - "**/.rustfmt.toml"
-      - tests/**
-      - scripts/**
-      - README.md
-      - .github/workflows/rust.yaml
-      - .github/workflows/package-dist.yaml
-      - .github/workflows/package-dist-reusable.yaml
-      - .github/workflows/release.yaml
   push:
     branches:
       - master
       - main
-    paths:
-      - "**/*.rs"
-      - "**/Cargo.toml"
-      - Cargo.lock
-      - .cargo/**
-      - rust-toolchain
-      - rust-toolchain.toml
-      - src/**
-      - crates/**
-      - xtask/**
-      - "**/clippy.toml"
-      - "**/.clippy.toml"
-      - "**/rustfmt.toml"
-      - "**/.rustfmt.toml"
-      - tests/**
-      - scripts/**
-      - README.md
-      - .github/workflows/rust.yaml
-      - .github/workflows/package-dist.yaml
-      - .github/workflows/package-dist-reusable.yaml
-      - .github/workflows/release.yaml
   schedule:
     - cron: 0 0 1 * *  # monthly
   workflow_dispatch:
