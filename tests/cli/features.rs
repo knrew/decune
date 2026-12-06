@@ -2,6 +2,7 @@ use crate::harness::*;
 
 #[test]
 fn up_detach_applies_local_feature_layer_and_container_env() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .create_dir(".devcontainer/features/env-tool")
@@ -83,7 +84,7 @@ fn up_detach_applies_local_feature_layer_and_container_env() {
         .unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -118,6 +119,7 @@ fn assert_local_feature_layer_container_env(workspace_root: &Path) {
 
 #[test]
 fn up_detach_uses_dockerfile_metadata_user_for_feature_install_env() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .create_dir(".devcontainer/features/metadata-user-tool")
@@ -187,7 +189,7 @@ fn up_detach_uses_dockerfile_metadata_user_for_feature_install_env() {
         .unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -199,6 +201,7 @@ fn up_detach_uses_dockerfile_metadata_user_for_feature_install_env() {
 
 #[test]
 fn up_detach_rejects_feature_metadata_remote_user() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .create_dir(".devcontainer/features/user-tool")
@@ -249,7 +252,7 @@ fn up_detach_rejects_feature_metadata_remote_user() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -271,6 +274,7 @@ fn up_detach_rejects_feature_metadata_remote_user() {
 
 #[test]
 fn up_detach_rejects_feature_metadata_missing_name() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .create_dir(".devcontainer/features/name-tool")
@@ -319,7 +323,7 @@ fn up_detach_rejects_feature_metadata_missing_name() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -343,6 +347,7 @@ fn up_detach_rejects_feature_metadata_missing_name() {
 
 #[test]
 fn up_detach_preserves_base_image_user_after_feature_layer() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .create_dir(".devcontainer/features/root-tool")
@@ -408,7 +413,7 @@ fn up_detach_preserves_base_image_user_after_feature_layer() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -430,6 +435,7 @@ fn up_detach_preserves_base_image_user_after_feature_layer() {
 
 #[test]
 fn up_detach_isolates_feature_option_env_between_features() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .create_dir(".devcontainer/features/alpha")
@@ -516,7 +522,7 @@ fn up_detach_isolates_feature_option_env_between_features() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -538,6 +544,7 @@ fn up_detach_isolates_feature_option_env_between_features() {
 
 #[test]
 fn up_detach_reuses_existing_container_without_reapplying_feature_metadata_label() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .create_dir(".devcontainer/features/lifecycle-tool")
@@ -581,7 +588,7 @@ fn up_detach_reuses_existing_container_without_reapplying_feature_metadata_label
     let workspace_root = workspace.path().canonicalize().unwrap();
 
     with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -591,7 +598,7 @@ fn up_detach_reuses_existing_container_without_reapplying_feature_metadata_label
 
         assert_feature_image_metadata_labels(&workspace_root);
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -636,6 +643,7 @@ fn assert_feature_image_metadata_labels(workspace_root: &Path) {
 
 #[test]
 fn up_detach_runs_feature_lifecycle_before_user_lifecycle() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .create_dir(".devcontainer/features/alpha")
@@ -700,7 +708,7 @@ fn up_detach_runs_feature_lifecycle_before_user_lifecycle() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -722,6 +730,7 @@ fn up_detach_runs_feature_lifecycle_before_user_lifecycle() {
 
 #[test]
 fn up_detach_runs_feature_entrypoint_before_lifecycle() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .create_dir(".devcontainer/features/entrypoint-tool")
@@ -771,7 +780,7 @@ fn up_detach_runs_feature_entrypoint_before_lifecycle() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -793,6 +802,7 @@ fn up_detach_runs_feature_entrypoint_before_lifecycle() {
 
 #[test]
 fn up_detach_runs_feature_entrypoint_as_nonroot_image_user() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .create_dir(".devcontainer/features/entrypoint-tool")
@@ -854,7 +864,7 @@ fn up_detach_runs_feature_entrypoint_as_nonroot_image_user() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -876,6 +886,7 @@ fn up_detach_runs_feature_entrypoint_as_nonroot_image_user() {
 
 #[test]
 fn up_detach_runs_feature_entrypoint_when_override_command_is_false() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .create_dir(".devcontainer/features/entrypoint-tool")
@@ -937,7 +948,7 @@ fn up_detach_runs_feature_entrypoint_when_override_command_is_false() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -959,6 +970,7 @@ fn up_detach_runs_feature_entrypoint_when_override_command_is_false() {
 
 #[test]
 fn up_detach_runs_feature_entrypoints_in_install_order() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .create_dir(".devcontainer/features/alpha")
@@ -1023,7 +1035,7 @@ fn up_detach_runs_feature_entrypoints_in_install_order() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -1045,6 +1057,7 @@ fn up_detach_runs_feature_entrypoints_in_install_order() {
 
 #[test]
 fn up_detach_waits_for_slow_feature_entrypoint_without_timing_out() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .create_dir(".devcontainer/features/entrypoint-tool")
@@ -1094,7 +1107,7 @@ fn up_detach_waits_for_slow_feature_entrypoint_without_timing_out() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -1116,6 +1129,7 @@ fn up_detach_waits_for_slow_feature_entrypoint_without_timing_out() {
 
 #[test]
 fn up_detach_fails_when_feature_entrypoint_exits_non_zero() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .create_dir(".devcontainer/features/entrypoint-tool")
@@ -1164,7 +1178,7 @@ fn up_detach_fails_when_feature_entrypoint_exits_non_zero() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -1187,6 +1201,7 @@ fn up_detach_fails_when_feature_entrypoint_exits_non_zero() {
 
 #[test]
 fn up_detach_fails_when_feature_entrypoint_exits_non_zero_after_delay() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .create_dir(".devcontainer/features/entrypoint-tool")
@@ -1235,7 +1250,7 @@ fn up_detach_fails_when_feature_entrypoint_exits_non_zero_after_delay() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -1260,6 +1275,7 @@ fn up_detach_fails_when_feature_entrypoint_exits_non_zero_after_delay() {
 #[test]
 #[ignore = "requires public OCI registry access"]
 fn up_detach_starts_container_with_public_devcontainer_feature() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .write_file(
@@ -1290,7 +1306,7 @@ fn up_detach_starts_container_with_public_devcontainer_feature() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()

@@ -2,6 +2,7 @@ use crate::harness::*;
 
 #[test]
 fn rebuild_recreates_container_and_preserves_managed_volume() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -28,7 +29,7 @@ fn rebuild_recreates_container_and_preserves_managed_volume() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -42,7 +43,7 @@ fn rebuild_recreates_container_and_preserves_managed_volume() {
             containers[0].id.clone().unwrap()
         });
 
-        decune()
+        env.decune()
             .args(["rebuild", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -73,7 +74,7 @@ fn rebuild_recreates_container_and_preserves_managed_volume() {
             containers[0].id.clone().unwrap()
         });
 
-        decune()
+        env.decune()
             .args(["up", "--detach", "--rebuild"])
             .arg(&workspace_root)
             .assert()
@@ -107,6 +108,7 @@ fn rebuild_recreates_container_and_preserves_managed_volume() {
 
 #[test]
 fn rebuild_no_cache_reruns_dockerfile_build_steps() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -142,7 +144,7 @@ fn rebuild_no_cache_reruns_dockerfile_build_steps() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -156,7 +158,7 @@ fn rebuild_no_cache_reruns_dockerfile_build_steps() {
             })
             .unwrap();
 
-        decune()
+        env.decune()
             .args(["rebuild", "--detach", "--no-cache"])
             .arg(&workspace_root)
             .assert()

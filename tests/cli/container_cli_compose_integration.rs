@@ -54,46 +54,20 @@ impl SupportedFixture {
 }
 
 struct IsolatedRoots {
-    root: tempfile::TempDir,
+    env: CliTestEnv,
 }
 
 impl IsolatedRoots {
     fn new() -> Self {
-        // Keep XDG_RUNTIME_DIR short enough for the host daemon Unix socket's sun_path limit.
-        let root = tempfile::Builder::new()
-            .prefix("d")
-            .tempdir_in("/tmp")
-            .must();
-        for directory in ["state", "cache", "config", "gh", "logs"] {
-            fs::create_dir_all(root.path().join(directory)).must();
-        }
-        Self { root }
-    }
-
-    fn state(&self) -> PathBuf {
-        self.root.path().join("state")
-    }
-
-    fn cache(&self) -> PathBuf {
-        self.root.path().join("cache")
-    }
-
-    fn config(&self) -> PathBuf {
-        self.root.path().join("config")
-    }
-
-    fn runtime(&self) -> PathBuf {
-        self.root.path().to_path_buf()
-    }
-
-    fn gh(&self) -> PathBuf {
-        self.root.path().join("gh")
+        let env = CliTestEnv::new();
+        fs::create_dir(env.root().join("logs")).must();
+        Self { env }
     }
 
     fn log_path(&self, stream: &str) -> PathBuf {
         let sequence = SESSION_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        self.root
-            .path()
+        self.env
+            .root()
             .join("logs")
             .join(format!("{sequence}-{stream}.log"))
     }
@@ -181,6 +155,7 @@ impl ContainerCliWorkspace {
 
     fn state_path(&self) -> PathBuf {
         self.roots
+            .env
             .state()
             .join("decune")
             .join(self.workspace_id())
@@ -236,22 +211,8 @@ impl ContainerCliWorkspace {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(assert_cmd::cargo::cargo_bin("decune"));
-        command
-            .env("XDG_STATE_HOME", self.roots.state())
-            .env("XDG_CACHE_HOME", self.roots.cache())
-            .env("XDG_CONFIG_HOME", self.roots.config())
-            .env("XDG_RUNTIME_DIR", self.roots.runtime())
-            .env("GH_CONFIG_DIR", self.roots.gh())
-            .env(
-                "DECUNE_FAKE_COMPOSE_CAPABILITIES",
-                fake_compose_capabilities_script_path(),
-            )
-            .env_remove("DECUNE_CONTAINER_TOOLS_DIR")
-            .env_remove("GH_TOKEN")
-            .env_remove("GITHUB_TOKEN")
-            .env_remove("GH_ENTERPRISE_TOKEN")
-            .env_remove("GITHUB_ENTERPRISE_TOKEN");
+        let mut command = self.roots.env.std_command();
+        command.env_remove("DECUNE_CONTAINER_TOOLS_DIR");
         command
     }
 

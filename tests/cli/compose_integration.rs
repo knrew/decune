@@ -25,10 +25,15 @@ struct ComposeContainer {
 }
 
 struct ComposeFixtureWorkspace {
+    env: CliTestEnv,
     workspace: support::TempWorkspace,
 }
 
 impl ComposeFixtureWorkspace {
+    fn decune(&self) -> assert_cmd::Command {
+        self.env.decune()
+    }
+
     fn path(&self) -> &Path {
         self.workspace.path()
     }
@@ -36,7 +41,7 @@ impl ComposeFixtureWorkspace {
 
 impl Drop for ComposeFixtureWorkspace {
     fn drop(&mut self) {
-        cleanup_compose_workspace(self.workspace.path());
+        cleanup_compose_workspace(self);
     }
 }
 
@@ -136,7 +141,7 @@ fn compose_integration_plugin_detection_errors_when_capability_is_missing() {
 fn compose_integration_minimal_single_service_up_detach() {
     let workspace = compose_fixture_workspace("minimal");
 
-    run_decune_up_detach(workspace.path(), &[]);
+    run_decune_up_detach(&workspace, &[]);
 
     let containers = compose_project_containers(workspace.path()).unwrap();
     assert_eq!(running_services(&containers), vec!["app"]);
@@ -153,7 +158,8 @@ fn compose_integration_reuses_running_compose_project_with_published_port_reloca
     let workspace = compose_published_primary_workspace(u16::MAX);
     let container_tools_dir = fake_container_tools_bundle(&workspace.workspace);
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach", "--automatic-published-port-relocation"])
         .arg(workspace.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
@@ -171,7 +177,8 @@ fn compose_integration_reuses_running_compose_project_with_published_port_reloca
         .expect("primary Compose service container should exist");
     let first_id = first_primary.id.clone();
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach", "--automatic-published-port-relocation"])
         .arg(workspace.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
@@ -203,7 +210,8 @@ fn compose_integration_default_published_port_collision_fails_without_relocation
     let first_container_tools_dir = fake_container_tools_bundle(&first.workspace);
     let second_container_tools_dir = fake_container_tools_bundle(&second.workspace);
 
-    decune()
+    first
+        .decune()
         .args(["up", "--detach"])
         .arg(first.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &first_container_tools_dir)
@@ -212,7 +220,8 @@ fn compose_integration_default_published_port_collision_fails_without_relocation
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains("Started dev container"));
 
-    decune()
+    second
+        .decune()
         .args(["up", "--detach"])
         .arg(second.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &second_container_tools_dir)
@@ -241,7 +250,8 @@ fn compose_integration_fixed_subnet_overlap_fails_before_compose_up() {
     let first_container_tools_dir = fake_container_tools_bundle(&first.workspace);
     let second_container_tools_dir = fake_container_tools_bundle(&second.workspace);
 
-    decune()
+    first
+        .decune()
         .args(["up", "--detach"])
         .arg(first.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &first_container_tools_dir)
@@ -252,7 +262,8 @@ fn compose_integration_fixed_subnet_overlap_fails_before_compose_up() {
 
     let first_network = format!("{}_grpc", compose_project_name(first.path()));
 
-    decune()
+    second
+        .decune()
         .args(["up", "--detach"])
         .arg(second.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &second_container_tools_dir)
@@ -288,13 +299,15 @@ fn compose_integration_clone_isolation_relocates_fixed_subnets_stably_for_two_wo
     let first_container_tools_dir = fake_container_tools_bundle(&first.workspace);
     let second_container_tools_dir = fake_container_tools_bundle(&second.workspace);
 
-    decune()
+    first
+        .decune()
         .args(["up", "--detach"])
         .arg(first.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &first_container_tools_dir)
         .assert()
         .success();
-    decune()
+    second
+        .decune()
         .args(["up", "--detach"])
         .arg(second.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &second_container_tools_dir)
@@ -323,7 +336,8 @@ fn compose_integration_clone_isolation_relocates_fixed_subnets_stably_for_two_wo
     assert!(second_subnet.trim().starts_with("10.240."));
     assert_ne!(first_subnet.trim(), second_subnet.trim());
 
-    decune()
+    first
+        .decune()
         .args(["up", "--detach"])
         .arg(first.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &first_container_tools_dir)
@@ -346,7 +360,8 @@ fn compose_integration_clone_isolation_renders_relocated_gateway_endpoint() {
     let workspace = compose_relocated_endpoint_workspace();
     let container_tools_dir = fake_container_tools_bundle(&workspace.workspace);
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach"])
         .arg(workspace.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
@@ -389,14 +404,14 @@ fn compose_integration_clone_isolation_starts_two_fixture_copies_concurrently() 
 
     let docker_resource_lock = acquire_exclusive_docker_resource_lock().must();
     let (first_up, second_up) = thread::scope(|scope| {
-        let first_up = scope
-            .spawn(|| run_clone_isolation_fixture_up(first.path(), &first_container_tools_dir));
-        let second_up = scope
-            .spawn(|| run_clone_isolation_fixture_up(second.path(), &second_container_tools_dir));
+        let first_up =
+            scope.spawn(|| run_clone_isolation_fixture_up(&first, &first_container_tools_dir));
+        let second_up =
+            scope.spawn(|| run_clone_isolation_fixture_up(&second, &second_container_tools_dir));
         (first_up.join().must(), second_up.join().must())
     });
-    finish_clone_isolation_fixture_up(first.path(), &first_container_tools_dir, first_up);
-    finish_clone_isolation_fixture_up(second.path(), &second_container_tools_dir, second_up);
+    finish_clone_isolation_fixture_up(&first, &first_container_tools_dir, first_up);
+    finish_clone_isolation_fixture_up(&second, &second_container_tools_dir, second_up);
 
     assert_eq!(
         running_services(&compose_project_containers(first.path()).must()),
@@ -451,7 +466,8 @@ fn compose_integration_clone_isolation_starts_two_fixture_copies_concurrently() 
         format!("http://{}:9000", second_ipam.gateway)
     );
 
-    decune()
+    first
+        .decune()
         .args(["up", "--detach"])
         .arg(first.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &first_container_tools_dir)
@@ -471,7 +487,8 @@ fn compose_integration_clone_isolation_fixture_rejects_undeclared_stale_endpoint
     remove_clone_isolation_endpoint_declaration(workspace.path());
     let docker_resource_lock = acquire_exclusive_docker_resource_lock().must();
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach"])
         .arg(workspace.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
@@ -511,7 +528,8 @@ fn compose_integration_published_port_relocation_starts_second_workspace_and_rep
     let first_container_tools_dir = fake_container_tools_bundle(&first.workspace);
     let second_container_tools_dir = fake_container_tools_bundle(&second.workspace);
 
-    decune()
+    first
+        .decune()
         .args(["up", "--detach"])
         .arg(first.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &first_container_tools_dir)
@@ -520,7 +538,8 @@ fn compose_integration_published_port_relocation_starts_second_workspace_and_rep
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains("Started dev container"));
 
-    decune()
+    second
+        .decune()
         .args([
             "up",
             "--detach",
@@ -548,7 +567,8 @@ fn compose_integration_published_port_relocation_starts_second_workspace_and_rep
             )
         });
 
-    decune()
+    second
+        .decune()
         .args(["ports"])
         .arg(second.path())
         .assert()
@@ -567,7 +587,7 @@ fn compose_integration_published_port_relocation_starts_second_workspace_and_rep
         )
         .stderr(predicate::str::is_empty());
 
-    let ports = decune_ports_json(second.path());
+    let ports = decune_ports_json(&second);
     let published = ports
         .iter()
         .find(|port| port["type"] == "published" && port["service"] == "app")
@@ -608,7 +628,8 @@ fn compose_integration_explicit_published_port_mapping_applies_without_relocatio
     let container_tools_dir = fake_container_tools_bundle(&workspace.workspace);
     write_compose_published_port_mapping(workspace.path(), requested_port, "127.0.0.1");
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach"])
         .arg(workspace.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
@@ -631,7 +652,8 @@ fn compose_integration_explicit_published_port_mapping_applies_without_relocatio
         .id;
 
     write_compose_published_port_mapping(workspace.path(), requested_port, "0.0.0.0");
-    decune()
+    workspace
+        .decune()
         .args(["rebuild", "--detach"])
         .arg(workspace.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
@@ -657,7 +679,7 @@ fn compose_integration_explicit_published_port_mapping_applies_without_relocatio
         "host-IP-only mapping change must recreate"
     );
 
-    let ports = decune_ports_json(workspace.path());
+    let ports = decune_ports_json(&workspace);
     let published = ports
         .iter()
         .find(|port| port["type"] == "published" && port["service"] == "app")
@@ -683,14 +705,16 @@ fn compose_integration_explicit_mapping_reports_conflict_with_other_running_cont
     let mapped_tools = fake_container_tools_bundle(&mapped.workspace);
     write_compose_published_port_mapping(mapped.path(), mapped_port, "127.0.0.1");
 
-    decune()
+    owner
+        .decune()
         .args(["up", "--detach"])
         .arg(owner.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &owner_tools)
         .assert()
         .success();
 
-    decune()
+    mapped
+        .decune()
         .args(["up", "--detach"])
         .arg(mapped.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &mapped_tools)
@@ -723,7 +747,8 @@ fn compose_integration_published_port_relocation_recreates_stopped_project_when_
     let workspace = compose_published_primary_workspace(requested_port);
     let container_tools_dir = fake_container_tools_bundle(&workspace.workspace);
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach", "--automatic-published-port-relocation"])
         .arg(workspace.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
@@ -741,7 +766,8 @@ fn compose_integration_published_port_relocation_recreates_stopped_project_when_
         .expect("primary Compose service container should exist");
     let first_id = first_primary.id.clone();
 
-    decune()
+    workspace
+        .decune()
         .arg("down")
         .arg(workspace.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
@@ -749,7 +775,8 @@ fn compose_integration_published_port_relocation_recreates_stopped_project_when_
         .success();
     let blocker = TcpListener::bind(("127.0.0.1", requested_port)).unwrap();
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach", "--automatic-published-port-relocation"])
         .arg(workspace.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
@@ -793,7 +820,8 @@ fn compose_integration_published_port_relocation_keeps_running_binding_after_blo
     let workspace = compose_published_primary_workspace(requested_port);
     let container_tools_dir = fake_container_tools_bundle(&workspace.workspace);
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach", "--automatic-published-port-relocation"])
         .arg(workspace.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
@@ -825,7 +853,8 @@ fn compose_integration_published_port_relocation_keeps_running_binding_after_blo
     let first_id = first_primary.id.clone();
     drop(requested_listener);
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach", "--automatic-published-port-relocation"])
         .arg(workspace.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
@@ -861,7 +890,8 @@ fn compose_integration_published_port_relocation_returns_to_requested_on_rebuild
     let workspace = compose_published_primary_workspace(requested_port);
     let container_tools_dir = fake_container_tools_bundle(&workspace.workspace);
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach", "--automatic-published-port-relocation"])
         .arg(workspace.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
@@ -877,7 +907,8 @@ fn compose_integration_published_port_relocation_returns_to_requested_on_rebuild
     );
     drop(requested_listener);
 
-    decune()
+    workspace
+        .decune()
         .args([
             "rebuild",
             "--detach",
@@ -911,7 +942,8 @@ fn compose_integration_published_port_relocation_replaces_original_binding() {
     let original_devcontainer = fs::read_to_string(&devcontainer_file).unwrap();
     let container_tools_dir = fake_container_tools_bundle(&workspace.workspace);
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach", "--automatic-published-port-relocation"])
         .arg(workspace.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
@@ -946,25 +978,23 @@ fn compose_integration_published_port_relocation_preserves_host_ip_and_long_synt
     };
     let requested_port = requested_listeners[0].local_addr().unwrap().port();
     let workspace = compose_published_host_ip_workspace(requested_port);
-    let state_home = support::TempWorkspace::new().unwrap();
-    let state_home_value = state_home.path().to_string_lossy().into_owned();
     let compose_file = workspace.path().join(".devcontainer/compose.yaml");
     let devcontainer_file = workspace.path().join(".devcontainer/devcontainer.json");
     let original_compose = fs::read_to_string(&compose_file).unwrap();
     let original_devcontainer = fs::read_to_string(&devcontainer_file).unwrap();
     let container_tools_dir = fake_container_tools_bundle(&workspace.workspace);
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach", "--automatic-published-port-relocation"])
         .arg(workspace.path())
-        .env("XDG_STATE_HOME", &state_home_value)
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
         .assert()
         .success()
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains("Started dev container"));
 
-    let config = final_compose_config_json(workspace.path(), state_home.path());
+    let config = final_compose_config_json(workspace.path(), &workspace.env.state());
     let ports = compose_config_service_ports(&config, "app");
     let omitted = compose_config_port_for_target(ports, 3000);
     let loopback = compose_config_port_for_target(ports, 3001);
@@ -980,7 +1010,7 @@ fn compose_integration_published_port_relocation_preserves_host_ip_and_long_synt
     assert_eq!(wildcard["host_ip"], "0.0.0.0");
     assert!(compose_config_port_value(wildcard, "published").unwrap() > requested_port);
 
-    let ports = decune_ports_json_with_state_home(workspace.path(), state_home.path());
+    let ports = decune_ports_json(&workspace);
     let omitted_json = ports
         .iter()
         .find(|port| port["type"] == "published" && port["container_port"].as_u64() == Some(3000))
@@ -1008,7 +1038,8 @@ fn compose_integration_sidecar_published_port_relocation_uses_docker_binding() {
     let workspace = compose_published_sidecar_workspace(requested_port);
     let container_tools_dir = fake_container_tools_bundle(&workspace.workspace);
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach", "--automatic-published-port-relocation"])
         .arg(workspace.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
@@ -1028,7 +1059,7 @@ fn compose_integration_sidecar_published_port_relocation_uses_docker_binding() {
         published_ports.iter().any(|port| *port > requested_port),
         "expected relocated sidecar host port greater than {requested_port}: {published_ports:?}"
     );
-    let ports = decune_ports_json(workspace.path());
+    let ports = decune_ports_json(&workspace);
     assert!(
         ports.iter().any(|port| {
             port["type"] == "published"
@@ -1052,7 +1083,8 @@ fn compose_integration_dependency_published_port_relocation_uses_compose_active_
     let workspace = compose_published_dependency_workspace(requested_port);
     let container_tools_dir = fake_container_tools_bundle(&workspace.workspace);
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach", "--automatic-published-port-relocation"])
         .arg(workspace.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
@@ -1072,7 +1104,7 @@ fn compose_integration_dependency_published_port_relocation_uses_compose_active_
         published_ports.iter().any(|port| *port > requested_port),
         "expected relocated dependency host port greater than {requested_port}: {published_ports:?}"
     );
-    let ports = decune_ports_json(workspace.path());
+    let ports = decune_ports_json(&workspace);
     assert!(
         ports.iter().any(|port| {
             port["type"] == "published"
@@ -1098,7 +1130,8 @@ fn compose_integration_profile_published_port_relocation_follows_active_service_
     let inactive_container_tools_dir = fake_container_tools_bundle(&inactive.workspace);
     let active_container_tools_dir = fake_container_tools_bundle(&active.workspace);
 
-    decune()
+    inactive
+        .decune()
         .args(["up", "--detach", "--automatic-published-port-relocation"])
         .arg(inactive.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", &inactive_container_tools_dir)
@@ -1110,11 +1143,12 @@ fn compose_integration_profile_published_port_relocation_follows_active_service_
     let inactive_containers = compose_project_containers(inactive.path()).unwrap();
     assert_eq!(running_services(&inactive_containers), vec!["app"]);
     assert!(
-        decune_ports_json(inactive.path()).is_empty(),
+        decune_ports_json(&inactive).is_empty(),
         "inactive profile service must not publish or relocate ports"
     );
 
-    decune()
+    active
+        .decune()
         .args(["up", "--detach", "--automatic-published-port-relocation"])
         .arg(active.path())
         .env("COMPOSE_PROFILES", "debug")
@@ -1144,7 +1178,7 @@ fn compose_integration_ports_reports_published_port_from_non_primary_service() {
     let host_port = available_localhost_port();
     let workspace = compose_published_sidecar_workspace(host_port);
 
-    run_decune_up_detach(workspace.path(), &[]);
+    run_decune_up_detach(&workspace, &[]);
 
     let containers = compose_project_containers(workspace.path()).unwrap();
     assert_eq!(running_services(&containers), vec!["app", "db"]);
@@ -1160,7 +1194,8 @@ fn compose_integration_ports_reports_published_port_from_non_primary_service() {
         "db sidecar should not rely on decune-managed labels"
     );
 
-    let output = decune()
+    let output = workspace
+        .decune()
         .args(["ports", "--json"])
         .arg(workspace.path())
         .assert()
@@ -1188,16 +1223,13 @@ fn compose_integration_ports_reports_published_port_from_non_primary_service() {
 #[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
 fn compose_integration_generated_override_is_valid_final_compose_config() {
     let workspace = compose_fixture_workspace("minimal");
-    let state_home = support::TempWorkspace::new().unwrap();
-    let state_home_value = state_home.path().to_string_lossy().into_owned();
 
-    run_decune_up_detach(workspace.path(), &[("XDG_STATE_HOME", &state_home_value)]);
+    run_decune_up_detach(&workspace, &[]);
 
     let devcontainer_dir = workspace.path().join(".devcontainer");
-    let generated_override = state_home
-        .path()
-        .join("decune")
-        .join(workspace_id(workspace.path()))
+    let generated_override = workspace
+        .env
+        .state_dir(workspace.path())
         .join("compose.override.yaml");
     assert!(
         generated_override.is_file(),
@@ -1229,19 +1261,12 @@ fn compose_integration_generated_override_is_valid_final_compose_config() {
 fn compose_integration_clone_isolation_rewrites_fixed_names_for_two_workspaces() {
     let first = compose_fixture_workspace("clone-isolation-fixed-names");
     let second = compose_fixture_workspace("clone-isolation-fixed-names");
-    let first_state_home = support::TempWorkspace::new().unwrap();
-    let second_state_home = support::TempWorkspace::new().unwrap();
-    let first_state_home_value = first_state_home.path().to_string_lossy().into_owned();
-    let second_state_home_value = second_state_home.path().to_string_lossy().into_owned();
     let first_id = workspace_id(first.path());
     let second_id = workspace_id(second.path());
     assert_ne!(first_id, second_id);
 
-    run_decune_up_detach(first.path(), &[("XDG_STATE_HOME", &first_state_home_value)]);
-    run_decune_up_detach(
-        second.path(),
-        &[("XDG_STATE_HOME", &second_state_home_value)],
-    );
+    run_decune_up_detach(&first, &[]);
+    run_decune_up_detach(&second, &[]);
 
     let first_container = format!("fixed-app-385-{first_id}");
     let second_container = format!("fixed-app-385-{second_id}");
@@ -1278,8 +1303,8 @@ fn compose_integration_clone_isolation_rewrites_fixed_names_for_two_workspaces()
     assert!(docker_status(["network", "inspect", &second_network]).is_ok());
 
     for (workspace, state_home, workspace_id) in [
-        (first.path(), first_state_home.path(), first_id.as_str()),
-        (second.path(), second_state_home.path(), second_id.as_str()),
+        (first.path(), &first.env.state(), first_id.as_str()),
+        (second.path(), &second.env.state(), second_id.as_str()),
     ] {
         let config = final_compose_config_json(workspace, state_home);
         for (pointer, original_name) in [
@@ -1316,7 +1341,7 @@ fn compose_integration_clone_isolation_rewrites_fixed_names_for_two_workspaces()
 
     let alpine_image_id =
         docker_output(["image", "inspect", "--format", "{{.Id}}", "alpine:3.20"]).must();
-    run_decune_remove_expecting_label_fallback(first.path(), &first_state_home_value, true);
+    run_decune_remove_expecting_label_fallback(&first, true);
 
     assert!(docker_status(["container", "inspect", &first_container]).is_err());
     assert!(docker_status(["volume", "inspect", &first_volume]).is_err());
@@ -1329,7 +1354,7 @@ fn compose_integration_clone_isolation_rewrites_fixed_names_for_two_workspaces()
         alpine_image_id
     );
 
-    run_decune_remove(second.path(), &second_state_home_value, false);
+    run_decune_remove(&second, false);
 }
 
 #[test]
@@ -1337,7 +1362,7 @@ fn compose_integration_clone_isolation_rewrites_fixed_names_for_two_workspaces()
 fn compose_integration_multi_file_merge_applies_override() {
     let workspace = compose_fixture_workspace("multi-file");
 
-    run_decune_up_detach(workspace.path(), &[]);
+    run_decune_up_detach(&workspace, &[]);
 
     let containers = compose_project_containers(workspace.path()).unwrap();
     assert_eq!(running_services(&containers), vec!["app"]);
@@ -1348,7 +1373,7 @@ fn compose_integration_multi_file_merge_applies_override() {
 fn compose_integration_run_services_starts_subset_and_primary_service() {
     let workspace = compose_fixture_workspace("run-services");
 
-    run_decune_up_detach(workspace.path(), &[]);
+    run_decune_up_detach(&workspace, &[]);
 
     let containers = compose_project_containers(workspace.path()).unwrap();
     assert_eq!(running_services(&containers), vec!["app", "worker"]);
@@ -1362,7 +1387,7 @@ fn compose_integration_run_services_starts_subset_and_primary_service() {
 fn compose_integration_profiles_start_profile_service_when_enabled_by_host_env() {
     let workspace = compose_fixture_workspace("profiles");
 
-    run_decune_up_detach(workspace.path(), &[("COMPOSE_PROFILES", "debug")]);
+    run_decune_up_detach(&workspace, &[("COMPOSE_PROFILES", "debug")]);
 
     let containers = compose_project_containers(workspace.path()).unwrap();
     assert_eq!(running_services(&containers), vec!["app", "debug"]);
@@ -1372,13 +1397,11 @@ fn compose_integration_profiles_start_profile_service_when_enabled_by_host_env()
 #[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
 fn compose_integration_localenv_container_env_is_expanded() {
     let workspace = compose_fixture_workspace("localenv-container-env");
-    let state_home = support::TempWorkspace::new().unwrap();
-    let state_home_value = state_home.path().to_string_lossy().into_owned();
 
-    let assert = decune()
+    let assert = workspace
+        .decune()
         .args(["up", "--detach"])
         .arg(workspace.path())
-        .env("XDG_STATE_HOME", &state_home_value)
         .env("NPM_TOKEN", "decune-config-secret")
         .env("DEVCONTAINER_TOKEN", "devcontainer-secret")
         .assert()
@@ -1393,10 +1416,9 @@ fn compose_integration_localenv_container_env_is_expanded() {
         compose_primary_container_output(workspace.path(), ["printenv", "DEVCONTAINER_TOKEN"]);
     assert_eq!(devcontainer_token.trim(), "devcontainer-secret");
 
-    let generated_override = state_home
-        .path()
-        .join("decune")
-        .join(workspace_id(workspace.path()))
+    let generated_override = workspace
+        .env
+        .state_dir(workspace.path())
         .join("compose.override.yaml");
     let generated_override = fs::read_to_string(&generated_override).unwrap();
     assert!(generated_override.contains("'NPM_TOKEN': '${DECUNE_CONTAINER_ENV_NPM_TOKEN}'"));
@@ -1429,7 +1451,6 @@ fn compose_integration_reuses_running_container_without_refreshing_dotfile_skele
     }
 
     let workspace = support::TempWorkspace::new().unwrap();
-    let state_home = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
     workspace.create_dir("actual-nvim").unwrap();
@@ -1483,13 +1504,15 @@ fn compose_integration_reuses_running_container_without_refreshing_dotfile_skele
             "#,
         )
         .unwrap();
-    let workspace = ComposeFixtureWorkspace { workspace };
-    let state_home_value = state_home.path().to_string_lossy().into_owned();
+    let workspace = ComposeFixtureWorkspace {
+        workspace,
+        env: CliTestEnv::new(),
+    };
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach"])
         .arg(workspace.path())
-        .env("XDG_STATE_HOME", &state_home_value)
         .assert()
         .success()
         .stdout(predicate::str::is_empty())
@@ -1504,10 +1527,10 @@ fn compose_integration_reuses_running_container_without_refreshing_dotfile_skele
         .expect("primary Compose service container should exist");
     let first_id = first_primary.id.clone();
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach"])
         .arg(workspace.path())
-        .env("XDG_STATE_HOME", &state_home_value)
         .assert()
         .success()
         .stdout(predicate::str::is_empty())
@@ -1584,9 +1607,12 @@ fn compose_integration_mounts_multiple_dotfile_skeleton_entries() {
             "#,
         )
         .unwrap();
-    let workspace = ComposeFixtureWorkspace { workspace };
+    let workspace = ComposeFixtureWorkspace {
+        workspace,
+        env: CliTestEnv::new(),
+    };
 
-    run_decune_up_detach(workspace.path(), &[]);
+    run_decune_up_detach(&workspace, &[]);
 
     for (path, expected) in [
         ("/root/.config/tool-a/tool-a-config.yml", "tool-a-config\n"),
@@ -1605,14 +1631,12 @@ fn compose_integration_mounts_multiple_dotfile_skeleton_entries() {
 #[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
 fn compose_integration_rejects_reuse_when_compose_env_interpolation_changes() {
     let workspace = compose_fixture_workspace("env-interpolation");
-    let state_home = support::TempWorkspace::new().unwrap();
-    let state_home_value = state_home.path().to_string_lossy().into_owned();
     let container_tools_dir = fake_container_tools_bundle(&workspace.workspace);
 
-    let first = decune()
+    let first = workspace
+        .decune()
         .args(["up", "--detach"])
         .arg(workspace.path())
-        .env("XDG_STATE_HOME", &state_home_value)
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
         .env("DECUNE_TEST_COMPOSE_ENV_TOKEN", "first-secret")
         .assert()
@@ -1640,18 +1664,14 @@ fn compose_integration_rejects_reuse_when_compose_env_interpolation_changes() {
         "first-secret"
     );
 
-    let state_file = state_home
-        .path()
-        .join("decune")
-        .join(workspace_id(workspace.path()))
-        .join("state.toml");
+    let state_file = workspace.env.state_dir(workspace.path()).join("state.toml");
     let first_state = fs::read_to_string(&state_file).unwrap();
     assert!(!first_state.contains("first-secret"));
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach"])
         .arg(workspace.path())
-        .env("XDG_STATE_HOME", &state_home_value)
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
         .env("DECUNE_TEST_COMPOSE_ENV_TOKEN", "second-secret")
         .assert()
@@ -1691,7 +1711,7 @@ fn compose_integration_rejects_reuse_when_compose_env_interpolation_changes() {
 fn compose_integration_primary_build_service_runs_lifecycle_assertion() {
     let workspace = compose_fixture_workspace("primary-build");
 
-    run_decune_up_detach(workspace.path(), &[]);
+    run_decune_up_detach(&workspace, &[]);
 
     let containers = compose_project_containers(workspace.path()).unwrap();
     assert_eq!(running_services(&containers), vec!["app"]);
@@ -1710,10 +1730,7 @@ fn compose_integration_run_services_builds_dependencies_for_selected_service() {
     };
     _ = docker_status(["image", "rm", "--force", "--no-prune", &base_image]);
 
-    run_decune_up_detach(
-        workspace.path(),
-        &[("DECUNE_BUILD_DEPS_BASE_IMAGE", &base_image)],
-    );
+    run_decune_up_detach(&workspace, &[("DECUNE_BUILD_DEPS_BASE_IMAGE", &base_image)]);
 
     let containers = compose_project_containers(workspace.path()).unwrap();
     assert_eq!(running_services(&containers), vec!["app"]);
@@ -1733,7 +1750,7 @@ fn compose_integration_run_services_builds_dependencies_for_selected_service() {
 fn compose_integration_features_apply_to_primary_service() {
     let workspace = compose_fixture_workspace("features");
 
-    run_decune_up_detach(workspace.path(), &[]);
+    run_decune_up_detach(&workspace, &[]);
 
     let containers = compose_project_containers(workspace.path()).unwrap();
     assert_eq!(running_services(&containers), vec!["app", "sidecar"]);
@@ -1743,10 +1760,6 @@ fn compose_integration_features_apply_to_primary_service() {
 #[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
 fn compose_integration_reuses_running_feature_container_without_rebuilding() {
     let workspace = compose_fixture_workspace("features");
-    let state_home = support::TempWorkspace::new().unwrap();
-    let state_home_value = state_home.path().to_string_lossy().into_owned();
-    let config_home = support::TempWorkspace::new().unwrap();
-    let config_home_value = config_home.path().to_string_lossy().into_owned();
     workspace.workspace.create_dir(".decune").unwrap();
     workspace
         .workspace
@@ -1756,22 +1769,20 @@ fn compose_integration_reuses_running_feature_container_without_rebuilding() {
         )
         .unwrap();
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach"])
         .arg(workspace.path())
-        .env("XDG_STATE_HOME", &state_home_value)
-        .env("XDG_CONFIG_HOME", &config_home_value)
         .assert()
         .success()
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains("Building Docker image"))
         .stderr(predicate::str::contains("Started dev container"));
 
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach"])
         .arg(workspace.path())
-        .env("XDG_STATE_HOME", &state_home_value)
-        .env("XDG_CONFIG_HOME", &config_home_value)
         .assert()
         .success()
         .stdout(predicate::str::is_empty())
@@ -1784,7 +1795,7 @@ fn compose_integration_reuses_running_feature_container_without_rebuilding() {
 fn compose_integration_credentials_disabled_fixture_runs_without_forwarding_setup() {
     let workspace = compose_fixture_workspace("credentials-disabled");
 
-    run_decune_up_detach(workspace.path(), &[]);
+    run_decune_up_detach(&workspace, &[]);
 
     let containers = compose_project_containers(workspace.path()).unwrap();
     assert_eq!(running_services(&containers), vec!["app"]);
@@ -1795,7 +1806,7 @@ fn compose_integration_credentials_disabled_fixture_runs_without_forwarding_setu
 fn compose_integration_lifecycle_command_runs_in_primary_service() {
     let workspace = compose_fixture_workspace("lifecycle");
 
-    run_decune_up_detach(workspace.path(), &[]);
+    run_decune_up_detach(&workspace, &[]);
 
     assert_eq!(
         fs::read_to_string(workspace.path().join("lifecycle-marker.txt")).unwrap(),
@@ -1809,9 +1820,10 @@ fn compose_integration_cleanup_safety_keeps_unrelated_project_and_user_image() {
     let workspace = compose_fixture_workspace("cleanup-safety");
     let unrelated = create_unrelated_compose_fixture(workspace.path());
 
-    run_decune_up_detach(workspace.path(), &[]);
+    run_decune_up_detach(&workspace, &[]);
 
-    decune()
+    workspace
+        .decune()
         .args(["remove", "--no-confirm"])
         .arg(workspace.path())
         .assert()
@@ -1836,14 +1848,15 @@ fn compose_integration_up_pull_recreates_image_only_service_for_updated_tag() {
     let registry = create_compose_registry_fixture(workspace.path());
 
     build_and_push_compose_registry_image(&registry.image, "v1");
-    run_decune_up_detach(workspace.path(), &[]);
+    run_decune_up_detach(&workspace, &[]);
     assert_eq!(
         compose_primary_container_output(workspace.path(), ["cat", "/decune-version"]).trim(),
         "v1"
     );
 
     build_and_push_compose_registry_image(&registry.image, "v2");
-    decune()
+    workspace
+        .decune()
         .args(["up", "--pull", "--detach"])
         .arg(workspace.path())
         .assert()
@@ -1869,7 +1882,7 @@ fn compose_integration_up_pull_updates_dependency_service_image() {
 
     build_and_push_compose_registry_image(&registry.image, "v1");
     build_and_push_compose_registry_image(db_image, "v1");
-    run_decune_up_detach(workspace.path(), &[]);
+    run_decune_up_detach(&workspace, &[]);
     assert_eq!(
         compose_service_container_output(workspace.path(), "app", ["cat", "/decune-version"])
             .trim(),
@@ -1882,7 +1895,8 @@ fn compose_integration_up_pull_updates_dependency_service_image() {
 
     build_and_push_compose_registry_image(&registry.image, "v2");
     build_and_push_compose_registry_image(db_image, "v2");
-    decune()
+    workspace
+        .decune()
         .args(["up", "--pull", "--detach"])
         .arg(workspace.path())
         .assert()
@@ -1911,7 +1925,10 @@ fn compose_fixture_workspace(name: &str) -> ComposeFixtureWorkspace {
     workspace
         .copy_fixture_dir(Path::new("compose").join(name))
         .must();
-    ComposeFixtureWorkspace { workspace }
+    ComposeFixtureWorkspace {
+        workspace,
+        env: CliTestEnv::new(),
+    }
 }
 
 fn compose_published_sidecar_workspace(host_port: u16) -> ComposeFixtureWorkspace {
@@ -1958,7 +1975,10 @@ fn compose_published_sidecar_workspace(host_port: u16) -> ComposeFixtureWorkspac
         )
         .must();
 
-    ComposeFixtureWorkspace { workspace }
+    ComposeFixtureWorkspace {
+        workspace,
+        env: CliTestEnv::new(),
+    }
 }
 
 fn compose_published_dependency_workspace(host_port: u16) -> ComposeFixtureWorkspace {
@@ -2006,7 +2026,10 @@ fn compose_published_dependency_workspace(host_port: u16) -> ComposeFixtureWorks
         )
         .must();
 
-    ComposeFixtureWorkspace { workspace }
+    ComposeFixtureWorkspace {
+        workspace,
+        env: CliTestEnv::new(),
+    }
 }
 
 fn compose_published_primary_workspace(host_port: u16) -> ComposeFixtureWorkspace {
@@ -2049,7 +2072,10 @@ fn compose_published_primary_workspace(host_port: u16) -> ComposeFixtureWorkspac
         )
         .must();
 
-    ComposeFixtureWorkspace { workspace }
+    ComposeFixtureWorkspace {
+        workspace,
+        env: CliTestEnv::new(),
+    }
 }
 
 fn write_compose_published_port_mapping(workspace: &Path, host: u16, host_ip: &str) {
@@ -2119,7 +2145,10 @@ fn compose_fixed_subnet_workspace(subnet: &str) -> ComposeFixtureWorkspace {
         )
         .must();
 
-    ComposeFixtureWorkspace { workspace }
+    ComposeFixtureWorkspace {
+        workspace,
+        env: CliTestEnv::new(),
+    }
 }
 
 fn compose_relocated_subnet_workspace() -> ComposeFixtureWorkspace {
@@ -2248,7 +2277,10 @@ fn compose_published_host_ip_workspace(base_host_port: u16) -> ComposeFixtureWor
         )
         .must();
 
-    ComposeFixtureWorkspace { workspace }
+    ComposeFixtureWorkspace {
+        workspace,
+        env: CliTestEnv::new(),
+    }
 }
 
 fn compose_profile_published_workspace(host_port: u16, run_debug: bool) -> ComposeFixtureWorkspace {
@@ -2307,7 +2339,10 @@ fn compose_profile_published_workspace(host_port: u16, run_debug: bool) -> Compo
         )
         .must();
 
-    ComposeFixtureWorkspace { workspace }
+    ComposeFixtureWorkspace {
+        workspace,
+        env: CliTestEnv::new(),
+    }
 }
 
 fn reserved_localhost_port_with_room_for_relocation() -> Option<TcpListener> {
@@ -2374,7 +2409,10 @@ fn compose_pull_registry_workspace() -> ComposeFixtureWorkspace {
         )
         .must();
 
-    ComposeFixtureWorkspace { workspace }
+    ComposeFixtureWorkspace {
+        workspace,
+        env: CliTestEnv::new(),
+    }
 }
 
 fn compose_pull_dependency_registry_workspace() -> ComposeFixtureWorkspace {
@@ -2409,7 +2447,10 @@ fn compose_pull_dependency_registry_workspace() -> ComposeFixtureWorkspace {
     );
     rewrite_compose_dependency_images(workspace.path(), &app_image, &db_image);
 
-    ComposeFixtureWorkspace { workspace }
+    ComposeFixtureWorkspace {
+        workspace,
+        env: CliTestEnv::new(),
+    }
 }
 
 fn compose_integration_readiness() -> ComposeIntegrationDecision {
@@ -2519,9 +2560,9 @@ fn help_contains_option(help: &str, option: &str) -> bool {
     .any(|token| token == option || token.starts_with(&format!("{option}=")))
 }
 
-fn run_decune_up_detach(workspace: &Path, envs: &[(&str, &str)]) {
-    let mut command = decune();
-    command.args(["up", "--detach"]).arg(workspace);
+fn run_decune_up_detach(workspace: &ComposeFixtureWorkspace, envs: &[(&str, &str)]) {
+    let mut command = workspace.decune();
+    command.args(["up", "--detach"]).arg(workspace.path());
     for (key, value) in envs {
         command.env(key, value);
     }
@@ -2533,12 +2574,13 @@ fn run_decune_up_detach(workspace: &Path, envs: &[(&str, &str)]) {
 }
 
 fn run_clone_isolation_fixture_up(
-    workspace: &Path,
+    workspace: &ComposeFixtureWorkspace,
     container_tools_dir: &Path,
 ) -> std::process::Output {
-    decune()
+    workspace
+        .decune()
         .args(["up", "--detach"])
-        .arg(workspace)
+        .arg(workspace.path())
         .env("DECUNE_CONTAINER_TOOLS_DIR", container_tools_dir)
         .env_remove("DECUNE_DOCKER_RESOURCE_LOCK")
         .output()
@@ -2546,7 +2588,7 @@ fn run_clone_isolation_fixture_up(
 }
 
 fn finish_clone_isolation_fixture_up(
-    workspace: &Path,
+    workspace: &ComposeFixtureWorkspace,
     container_tools_dir: &Path,
     mut output: std::process::Output,
 ) {
@@ -2625,28 +2667,23 @@ fn remove_clone_isolation_endpoint_declaration(workspace: &Path) {
     fs::write(config_path, format!("{config_without_endpoint}\n")).must();
 }
 
-fn run_decune_remove(workspace: &Path, state_home: &str, images: bool) {
-    let mut command = decune();
+fn run_decune_remove(workspace: &ComposeFixtureWorkspace, images: bool) {
+    let mut command = workspace.decune();
     command.args(["remove", "--no-confirm"]);
     if images {
         command.arg("--images");
     }
-    command
-        .arg(workspace)
-        .env("XDG_STATE_HOME", state_home)
-        .assert()
-        .success();
+    command.arg(workspace.path()).assert().success();
 }
 
-fn run_decune_remove_expecting_label_fallback(workspace: &Path, state_home: &str, images: bool) {
-    let mut command = decune();
+fn run_decune_remove_expecting_label_fallback(workspace: &ComposeFixtureWorkspace, images: bool) {
+    let mut command = workspace.decune();
     command.args(["remove", "--no-confirm"]);
     if images {
         command.arg("--images");
     }
     command
-        .arg(workspace)
-        .env("XDG_STATE_HOME", state_home)
+        .arg(workspace.path())
         .assert()
         .success()
         .stderr(predicate::str::contains(
@@ -2834,22 +2871,13 @@ fn ipv4_address_at_offset(subnet: &str, offset: u32) -> String {
     std::net::Ipv4Addr::from(u32::from(network) + offset).to_string()
 }
 
-fn decune_ports_json(workspace: &Path) -> Vec<Value> {
-    let mut command = decune();
-    command.args(["ports", "--json"]).arg(workspace);
+fn decune_ports_json(workspace: &ComposeFixtureWorkspace) -> Vec<Value> {
+    let mut command = workspace.decune();
+    command.args(["ports", "--json"]).arg(workspace.path());
     decune_ports_json_from_command(command)
 }
 
-fn decune_ports_json_with_state_home(workspace: &Path, state_home: &Path) -> Vec<Value> {
-    let mut command = decune();
-    command
-        .args(["ports", "--json"])
-        .arg(workspace)
-        .env("XDG_STATE_HOME", state_home);
-    decune_ports_json_from_command(command)
-}
-
-fn decune_ports_json_from_command(mut command: TestCommand) -> Vec<Value> {
+fn decune_ports_json_from_command(mut command: assert_cmd::Command) -> Vec<Value> {
     let output = command
         .assert()
         .success()
@@ -2963,8 +2991,10 @@ fn compose_project_name(workspace: &Path) -> String {
     )
 }
 
-fn cleanup_compose_workspace(workspace: &Path) {
-    _ = decune()
+fn cleanup_compose_workspace(fixture: &ComposeFixtureWorkspace) {
+    let workspace = fixture.path();
+    _ = fixture
+        .decune()
         .args(["remove", "--no-confirm"])
         .arg(workspace)
         .assert();
@@ -3173,8 +3203,9 @@ fn compose_integration_exec_runs_in_the_primary_service_only() {
     let workspace = compose_fixture_workspace("sidecar");
     let workspace_root = workspace.path().canonicalize().must();
 
-    run_decune_up_detach(&workspace_root, &[]);
-    decune()
+    run_decune_up_detach(&workspace, &[]);
+    workspace
+        .decune()
         .args(["exec"])
         .arg(&workspace_root)
         .args(["--", "touch", "/tmp/decune-exec-ran"])

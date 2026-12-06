@@ -20,6 +20,7 @@ pub(crate) use crate::support;
 
 mod compose;
 mod docker;
+mod env;
 mod features;
 mod images;
 mod locks;
@@ -27,6 +28,7 @@ mod names;
 
 pub(crate) use compose::*;
 pub(crate) use docker::*;
+pub(crate) use env::CliTestEnv;
 pub(crate) use features::*;
 pub(crate) use images::*;
 pub(crate) use names::*;
@@ -61,7 +63,7 @@ struct FakeContainerToolsManifestEntry {
 
 pub(crate) struct TestCommand {
     command: Command,
-    gh_config: support::TempWorkspace,
+    env: CliTestEnv,
 }
 
 impl Deref for TestCommand {
@@ -140,23 +142,9 @@ pub fn available_localhost_port() -> u16 {
 }
 
 pub(crate) fn decune() -> TestCommand {
-    let gh_config = support::TempWorkspace::new().must();
-    let mut command = Command::cargo_bin("decune").must();
-    command
-        .env("GH_CONFIG_DIR", gh_config.path())
-        .env(
-            DECUNE_FAKE_COMPOSE_CAPABILITIES_ENV,
-            fake_compose_capabilities_script_path(),
-        )
-        .env(
-            DECUNE_DOCKER_RESOURCE_LOCK_ENV,
-            locks::docker_resource_lock_path(),
-        )
-        .env_remove("GH_TOKEN")
-        .env_remove("GITHUB_TOKEN")
-        .env_remove("GH_ENTERPRISE_TOKEN")
-        .env_remove("GITHUB_ENTERPRISE_TOKEN");
-    TestCommand { command, gh_config }
+    let env = CliTestEnv::new();
+    let command = env.decune();
+    TestCommand { command, env }
 }
 
 #[test]
@@ -196,14 +184,25 @@ pub fn write_multiple_dotfile_skeleton_sources(workspace: &support::TempWorkspac
 }
 
 #[test]
-fn decune_command_removes_gh_config_directory_on_drop() {
+fn decune_command_removes_environment_on_drop() {
     let command = decune();
-    let gh_config_path = command.gh_config.path().to_path_buf();
-    assert!(gh_config_path.is_dir());
+    let root = command.env.root().to_path_buf();
+    for directory in [
+        command.env.home(),
+        command.env.config(),
+        command.env.state(),
+        command.env.cache(),
+        command.env.data(),
+        command.env.runtime(),
+        command.env.gh_config(),
+        command.env.blocker_bin(),
+    ] {
+        assert!(directory.is_dir());
+    }
 
     drop(command);
 
-    assert!(!gh_config_path.exists());
+    assert!(!root.exists());
 }
 
 pub(crate) fn symlink_host_executable_into_path(name: &str, path_dir: &Path) -> PathBuf {
@@ -252,7 +251,7 @@ pub(crate) fn fake_path_with_commands(
             .must();
     }
 
-    support::path_with_prepended(bin_dir).must()
+    env::path_with_prefix([bin_dir, env::write_gh_blocker(workspace)])
 }
 
 pub(crate) fn fake_container_tools_bundle(workspace: &support::TempWorkspace) -> PathBuf {
@@ -368,6 +367,14 @@ mod tests {
             return;
         }
 
+        let env = CliTestEnv::new();
+        assert!(
+            !std::process::Command::new("gh")
+                .env("PATH", env.default_path())
+                .status()
+                .must()
+                .success()
+        );
         let docker = support::TempWorkspace::new().must();
         let docker_path = fake_docker_path(&docker, "cli/harness/hello.sh");
         let gh = support::TempWorkspace::new().must();
@@ -385,6 +392,21 @@ mod tests {
             .status()
             .must();
         assert!(!status.success(), "fake Docker PATH exposed host gh");
+    }
+
+    #[test]
+    fn cli_test_env_shares_roots_across_commands_but_not_tests() {
+        let first = CliTestEnv::new();
+        let second = CliTestEnv::new();
+        let one = first.std_command();
+        let two = first.std_command();
+        assert_eq!(
+            one.get_envs().collect::<BTreeMap<_, _>>(),
+            two.get_envs().collect()
+        );
+        assert_ne!(first.root(), second.root());
+        assert_ne!(first.state(), second.state());
+        assert_ne!(first.runtime(), second.runtime());
     }
 
     #[test]

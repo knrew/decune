@@ -2,6 +2,7 @@ use crate::harness::*;
 
 #[test]
 fn up_detach_mounts_ssh_agent_socket_and_sets_container_env() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let socket_workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
@@ -43,7 +44,7 @@ fn up_detach_mounts_ssh_agent_socket_and_sets_container_env() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .env("SSH_AUTH_SOCK", &socket_path)
             .args(["up", "--detach"])
             .arg(&workspace_root)
@@ -73,6 +74,7 @@ fn up_detach_mounts_ssh_agent_socket_and_sets_container_env() {
 
 #[test]
 fn up_detach_recreates_container_when_ssh_agent_socket_becomes_unavailable() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let socket_workspace = support::TempWorkspace::new().unwrap();
     workspace
@@ -112,7 +114,7 @@ fn up_detach_recreates_container_when_ssh_agent_socket_becomes_unavailable() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .env("SSH_AUTH_SOCK", &socket_path)
             .args(["up", "--detach"])
             .arg(&workspace_root)
@@ -134,7 +136,7 @@ fn up_detach_recreates_container_when_ssh_agent_socket_becomes_unavailable() {
             inspect.id.unwrap()
         });
 
-        decune()
+        env.decune()
             .env_remove("SSH_AUTH_SOCK")
             .args(["up", "--detach"])
             .arg(&workspace_root)

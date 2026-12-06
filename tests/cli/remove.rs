@@ -2,6 +2,7 @@ use crate::harness::*;
 
 #[test]
 fn down_and_remove_manage_image_container() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let container_tools_dir = fake_container_tools_bundle(&workspace);
     workspace.create_dir(".devcontainer").unwrap();
@@ -26,14 +27,14 @@ fn down_and_remove_manage_image_container() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
             .assert()
             .success();
 
-        decune()
+        env.decune()
             .arg("down")
             .arg(&workspace_root)
             .assert()
@@ -52,7 +53,7 @@ fn down_and_remove_manage_image_container() {
             containers[0].id.clone().unwrap()
         });
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
@@ -73,7 +74,7 @@ fn down_and_remove_manage_image_container() {
             );
         });
 
-        decune()
+        env.decune()
             .args(["rm", "--no-confirm"])
             .arg(&workspace_root)
             .assert()
@@ -86,7 +87,7 @@ fn down_and_remove_manage_image_container() {
             assert!(containers.is_empty());
         });
 
-        decune()
+        env.decune()
             .arg("down")
             .arg(&workspace_root)
             .assert()
@@ -96,7 +97,7 @@ fn down_and_remove_manage_image_container() {
                 "No dev container found for this workspace",
             ));
 
-        decune()
+        env.decune()
             .args(["remove", "--no-confirm"])
             .arg(&workspace_root)
             .assert()
@@ -116,6 +117,7 @@ fn down_and_remove_manage_image_container() {
 
 #[test]
 fn down_removes_github_token_file_and_keeps_secret_directory_without_container() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let path_roots = tempfile::tempdir().unwrap();
@@ -141,7 +143,7 @@ fn down_removes_github_token_file_and_keeps_secret_directory_without_container()
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .arg("down")
             .arg(&workspace_root)
             .env("XDG_RUNTIME_DIR", &runtime_home)
@@ -248,6 +250,7 @@ fn remove_without_no_confirm_fails_non_interactive_before_docker_and_state_clean
 
 #[test]
 fn remove_without_no_confirm_fails_non_interactive_without_removing_managed_volume() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let workspace_id = workspace_id(&workspace_root);
@@ -263,7 +266,7 @@ fn remove_without_no_confirm_fails_non_interactive_without_removing_managed_volu
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .arg("remove")
             .arg(&workspace_root)
             .assert()
@@ -290,6 +293,7 @@ fn remove_without_no_confirm_fails_non_interactive_without_removing_managed_volu
 
 #[test]
 fn remove_without_no_confirm_fails_non_interactive_without_removing_managed_container() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -306,7 +310,7 @@ fn remove_without_no_confirm_fails_non_interactive_without_removing_managed_cont
             create_term_marker_container(&workspace_root).unwrap();
         });
 
-        decune()
+        env.decune()
             .arg("remove")
             .arg(&workspace_root)
             .assert()
@@ -339,6 +343,7 @@ fn remove_without_no_confirm_fails_non_interactive_without_removing_managed_cont
 
 #[test]
 fn remove_no_confirm_stops_running_container_before_removal() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let marker = workspace_root.join("term-marker");
@@ -356,7 +361,7 @@ fn remove_no_confirm_stops_running_container_before_removal() {
             create_term_marker_container(&workspace_root).unwrap();
         });
 
-        decune()
+        env.decune()
             .args(["remove", "--no-confirm"])
             .arg(&workspace_root)
             .assert()
@@ -383,6 +388,7 @@ fn remove_no_confirm_stops_running_container_before_removal() {
 
 #[test]
 fn remove_no_confirm_removes_state_and_runtime_directories() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let path_roots = tempfile::tempdir().unwrap();
@@ -411,7 +417,7 @@ fn remove_no_confirm_removes_state_and_runtime_directories() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["remove", "--no-confirm"])
             .arg(&workspace_root)
             .env("XDG_STATE_HOME", &state_home)
@@ -437,6 +443,7 @@ fn remove_no_confirm_removes_state_and_runtime_directories() {
 
 #[test]
 fn remove_images_removes_workspace_images_only_when_requested() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let image_repository = workspace_image_repository(&workspace_root);
@@ -453,7 +460,7 @@ fn remove_images_removes_workspace_images_only_when_requested() {
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["remove", "--no-confirm"])
             .arg(&workspace_root)
             .assert()
@@ -466,7 +473,7 @@ fn remove_images_removes_workspace_images_only_when_requested() {
             assert_eq!(images, vec![image_tag.clone()]);
         });
 
-        decune()
+        env.decune()
             .args(["remove", "--no-confirm", "--images"])
             .arg(&workspace_root)
             .assert()

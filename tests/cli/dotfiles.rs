@@ -2,6 +2,7 @@ use crate::harness::*;
 
 #[test]
 fn up_detach_sets_up_dotfile_symlink() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
@@ -48,7 +49,7 @@ read_only = true
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -86,6 +87,7 @@ read_only = true
 fn up_detach_resolves_dotfile_symlink_source() {
     use std::os::unix::fs as unix_fs;
 
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
@@ -133,7 +135,7 @@ target = ".config/nvim"
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -170,6 +172,7 @@ target = ".config/nvim"
 fn up_detach_mounts_directory_symlink_entries_as_real_files() {
     use std::os::unix::fs as unix_fs;
 
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
@@ -217,22 +220,14 @@ read_only = true
         )
         .unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
-    let state_root = std::env::var_os("XDG_STATE_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state"))
-        })
-        .expect("HOME should be set for decune state path");
-    let expected_skeleton = state_root
-        .join("decune")
-        .join(workspace_id(&workspace_root))
+    let expected_skeleton = env
+        .state_dir(&workspace_root)
         .join("dotfile-mount-skeleton")
         .join(".config")
         .join("lazygit");
     let expected_config = workspace_root.join("dotfiles-real").canonicalize().unwrap();
     with_clean_workspace_containers(&workspace_root, || {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -253,6 +248,7 @@ read_only = true
 fn up_detach_mounts_multiple_dotfile_skeleton_entries() {
     use std::collections::BTreeSet;
 
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
@@ -293,7 +289,7 @@ read_only = true
     let workspace_root = workspace.path().canonicalize().unwrap();
 
     with_clean_workspace_containers(&workspace_root, || {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -371,8 +367,8 @@ fn assert_lazygit_dotfile_symlink_mounts(
 fn up_detach_reuses_running_container_without_refreshing_dotfile_skeleton_mounts() {
     use std::os::unix::fs as unix_fs;
 
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
-    let state_home = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
     workspace.create_dir("dotfiles-real").unwrap();
@@ -418,7 +414,6 @@ read_only = true
         )
         .unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
-    let state_home_value = state_home.path().to_string_lossy().into_owned();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -429,19 +424,17 @@ read_only = true
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
-            .env("XDG_STATE_HOME", &state_home_value)
             .assert()
             .success()
             .stdout(predicate::str::is_empty())
             .stderr(predicate::str::contains("Started dev container"));
 
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
-            .env("XDG_STATE_HOME", &state_home_value)
             .assert()
             .success()
             .stdout(predicate::str::is_empty())
@@ -472,6 +465,7 @@ read_only = true
 fn running_container_sees_regular_file_dotfile_replaced_by_host_rename() {
     use std::os::unix::fs as unix_fs;
 
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
@@ -524,7 +518,7 @@ read_only = true
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -571,6 +565,7 @@ read_only = true
 fn running_container_sees_symlink_target_file_replaced_by_host_rename() {
     use std::os::unix::fs as unix_fs;
 
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
@@ -625,7 +620,7 @@ read_only = true
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -672,6 +667,7 @@ read_only = true
 fn up_detach_writes_directory_symlink_mounts_back_to_real_file_when_not_read_only() {
     use std::os::unix::fs as unix_fs;
 
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
@@ -714,16 +710,8 @@ read_only = false
         .unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let real_config = workspace_root.join("dotfiles-real/config.yml");
-    let state_root = std::env::var_os("XDG_STATE_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state"))
-        })
-        .expect("HOME should be set for decune state path");
-    let expected_skeleton = state_root
-        .join("decune")
-        .join(workspace_id(&workspace_root))
+    let expected_skeleton = env
+        .state_dir(&workspace_root)
         .join("dotfile-mount-skeleton")
         .join(".config")
         .join("lazygit");
@@ -737,7 +725,7 @@ read_only = false
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -763,6 +751,7 @@ read_only = false
 
 #[test]
 fn up_detach_replaces_existing_dotfile_symlink() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
@@ -816,7 +805,7 @@ on_conflict = "replace-symlink"
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -837,6 +826,7 @@ on_conflict = "replace-symlink"
 
 #[test]
 fn up_detach_fails_dotfile_setup_when_conflict_policy_is_fail() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
@@ -890,7 +880,7 @@ on_conflict = "fail"
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -911,6 +901,7 @@ on_conflict = "fail"
 
 #[test]
 fn up_detach_backs_up_existing_dotfile_target_when_requested() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
@@ -965,7 +956,7 @@ on_conflict = "backup"
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -986,6 +977,7 @@ on_conflict = "backup"
 
 #[test]
 fn up_detach_sets_up_dotfile_in_nonstandard_remote_user_home() {
+    let env = CliTestEnv::new();
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace.create_dir(".decune").unwrap();
@@ -1036,7 +1028,7 @@ target = ".config/tool"
     });
 
     let result = std::panic::catch_unwind(|| {
-        decune()
+        env.decune()
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()

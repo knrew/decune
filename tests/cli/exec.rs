@@ -3,41 +3,8 @@ use crate::harness::*;
 const UNREACHABLE_DOCKER_FIXTURE: &str = "cli/fake-bin/docker-unreachable.sh";
 const UNREACHABLE_DOCKER_MESSAGE: &str = "Cannot connect to the Docker daemon";
 
-struct XdgRoots {
-    state: PathBuf,
-    cache: PathBuf,
-    config: PathBuf,
-    runtime: PathBuf,
-}
-
-impl XdgRoots {
-    fn new(temp: &support::TempWorkspace) -> Self {
-        Self {
-            state: temp.create_dir("state").must(),
-            cache: temp.create_dir("cache").must(),
-            config: temp.create_dir("config").must(),
-            runtime: temp.create_dir("runtime").must(),
-        }
-    }
-
-    fn state_file(&self, workspace_root: &Path) -> PathBuf {
-        self.state
-            .join("decune")
-            .join(workspace_id(workspace_root))
-            .join("state.toml")
-    }
-
-    fn apply(&self, command: &mut TestCommand) {
-        command
-            .env("XDG_STATE_HOME", &self.state)
-            .env("XDG_CACHE_HOME", &self.cache)
-            .env("XDG_CONFIG_HOME", &self.config)
-            .env("XDG_RUNTIME_DIR", &self.runtime);
-    }
-}
-
-fn write_state_file(roots: &XdgRoots, workspace_root: &Path, exec_context: &str) {
-    let state_file = roots.state_file(workspace_root);
+fn write_state_file(roots: &CliTestEnv, workspace_root: &Path, exec_context: &str) {
+    let state_file = roots.state_dir(workspace_root).join("state.toml");
     fs::create_dir_all(state_file.parent().must()).must();
     fs::write(
         state_file,
@@ -72,14 +39,13 @@ fn exec_without_recorded_context_asks_for_up_without_running_docker() {
     for exec_context in [None, Some("")] {
         let temp = support::TempWorkspace::new().must();
         let workspace = temp.create_dir("workspace").must().canonicalize().must();
-        let roots = XdgRoots::new(&temp);
+        let roots = CliTestEnv::new();
         if let Some(exec_context) = exec_context {
             write_state_file(&roots, &workspace, exec_context);
         }
         let fake_path = fake_docker_path(&temp, UNREACHABLE_DOCKER_FIXTURE);
 
-        let mut command = decune();
-        roots.apply(&mut command);
+        let mut command = roots.decune();
         command
             .args(["exec"])
             .arg(&workspace)
@@ -98,12 +64,11 @@ fn exec_without_recorded_context_asks_for_up_without_running_docker() {
 fn exec_reports_unreachable_docker_with_exit_code_one() {
     let temp = support::TempWorkspace::new().must();
     let workspace = temp.create_dir("workspace").must().canonicalize().must();
-    let roots = XdgRoots::new(&temp);
+    let roots = CliTestEnv::new();
     write_state_file(&roots, &workspace, RECORDED_EXEC_CONTEXT);
     let fake_path = fake_docker_path(&temp, UNREACHABLE_DOCKER_FIXTURE);
 
-    let mut command = decune();
-    roots.apply(&mut command);
+    let mut command = roots.decune();
     command
         .args(["exec"])
         .arg(&workspace)
@@ -121,13 +86,12 @@ fn exec_reports_unreachable_docker_with_exit_code_one() {
 fn exec_asks_for_up_after_clean_removes_stale_state() {
     let temp = support::TempWorkspace::new().must();
     let workspace = temp.create_dir("workspace").must().canonicalize().must();
-    let roots = XdgRoots::new(&temp);
+    let roots = CliTestEnv::new();
     write_state_file(&roots, &workspace, RECORDED_EXEC_CONTEXT);
     let clean_bin = support::TempWorkspace::new().must();
     let exec_bin = support::TempWorkspace::new().must();
 
-    let mut clean = decune();
-    roots.apply(&mut clean);
+    let mut clean = roots.decune();
     clean
         .args(["clean", "--no-confirm"])
         .env(
@@ -136,10 +100,9 @@ fn exec_asks_for_up_after_clean_removes_stale_state() {
         )
         .assert()
         .success();
-    assert!(!roots.state_file(&workspace).exists());
+    assert!(!roots.state_dir(&workspace).join("state.toml").exists());
 
-    let mut exec = decune();
-    roots.apply(&mut exec);
+    let mut exec = roots.decune();
     exec.args(["exec"])
         .arg(&workspace)
         .args(["--", "true"])
@@ -161,20 +124,17 @@ const EXEC_SECRET: &str = "decune-exec-secret-value";
 struct ExecWorkspace {
     workspace: support::TempWorkspace,
     root: PathBuf,
-    _xdg: support::TempWorkspace,
-    roots: XdgRoots,
+    roots: CliTestEnv,
 }
 
 impl ExecWorkspace {
     fn new() -> Self {
         let workspace = support::TempWorkspace::new().must();
         let root = workspace.path().canonicalize().must();
-        let xdg = support::TempWorkspace::new().must();
-        let roots = XdgRoots::new(&xdg);
+        let roots = CliTestEnv::new();
         Self {
             workspace,
             root,
-            _xdg: xdg,
             roots,
         }
     }
@@ -189,9 +149,8 @@ impl ExecWorkspace {
         self.workspace.write_file(path, contents).must();
     }
 
-    fn decune(&self) -> TestCommand {
-        let mut command = decune();
-        self.roots.apply(&mut command);
+    fn decune(&self) -> assert_cmd::Command {
+        let mut command = self.roots.decune();
         command.current_dir(&self.root);
         command
     }
@@ -206,7 +165,7 @@ impl ExecWorkspace {
             .stdout(predicate::str::is_empty());
     }
 
-    fn exec(&self, command: &[&str]) -> TestCommand {
+    fn exec(&self, command: &[&str]) -> assert_cmd::Command {
         let mut decune = self.decune();
         decune.arg("exec").arg("--").args(command);
         decune
@@ -347,7 +306,7 @@ fn exec_keeps_secret_values_out_of_output_state_and_labels() {
             .must()
             .labels
             .unwrap_or_default();
-        let state_files = file_contents(&workspace.roots.state);
+        let state_files = file_contents(&workspace.roots.state());
         for secret in [EXEC_SECRET, "decune-exec-local-value"] {
             assert!(!decune_output.contains(secret), "{decune_output}");
             assert!(
@@ -509,8 +468,9 @@ fn exec_from_a_subdirectory_uses_the_git_repository_root() {
         r#"{ "image": "alpine:3.20" }"#,
     );
     let subdirectory = workspace.workspace.create_dir("nested/dir").must();
-    std::process::Command::new("git")
-        .args(["init", "--quiet"])
+    let mut git = std::process::Command::new("git");
+    workspace.roots.isolate_git(&mut git);
+    git.args(["init", "--quiet"])
         .current_dir(&workspace.root)
         .status()
         .must();
@@ -592,7 +552,10 @@ fn assert_exec_asks_for_up_without_running(workspace: &ExecWorkspace, container:
 
 /// Rewrites the container ID of the exec context in the state file.
 fn replace_recorded_container_id(workspace: &ExecWorkspace, from: &str, to: &str) {
-    let state_file = workspace.roots.state_file(&workspace.root);
+    let state_file = workspace
+        .roots
+        .state_dir(&workspace.root)
+        .join("state.toml");
     let state = fs::read_to_string(&state_file).must();
     assert!(state.contains(from), "{state}");
     fs::write(&state_file, state.replace(from, to)).must();
@@ -795,7 +758,12 @@ fn logged_docker_calls(workspace: &ExecWorkspace) -> Vec<String> {
         .stdout;
     let real_docker = String::from_utf8(real_docker).must().trim().to_owned();
     let bin = support::TempWorkspace::new().must();
-    let fake_path = fake_docker_path(&bin, "cli/exec/docker-argv-log.sh");
+    let executable = bin
+        .write_executable_fixture("bin/docker", "cli/exec/docker-argv-log.sh")
+        .must();
+    let fake_path = workspace
+        .roots
+        .path_with_prepended(executable.parent().must());
     let argv_log = bin.path().join("docker-argv.log");
 
     workspace
@@ -920,9 +888,9 @@ struct SideEffectSnapshot {
 fn side_effect_snapshot(workspace: &ExecWorkspace) -> SideEffectSnapshot {
     let roots = [
         &workspace.root,
-        &workspace.roots.state,
-        &workspace.roots.runtime,
-        &workspace.roots.cache,
+        &workspace.roots.state(),
+        &workspace.roots.runtime(),
+        &workspace.roots.cache(),
     ];
     let files = roots
         .into_iter()
@@ -1006,7 +974,7 @@ where = "container"
 
         assert_eq!(side_effect_snapshot(workspace), before);
         assert!(
-            walk(&workspace.roots.runtime).iter().all(|path| path
+            walk(&workspace.roots.runtime()).iter().all(|path| path
                 .file_name()
                 .is_none_or(|name| name != "host-daemon.sock")),
             "exec left a host daemon socket"
