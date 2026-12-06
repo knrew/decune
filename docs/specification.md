@@ -738,7 +738,7 @@ Compose モードでは primary service に dotfiles の bind mount とセット
 任意の追加マウント。
 
 - `type`: `bind`, `volume`, `tmpfs`。`bind` と `volume` に対応し、`tmpfs` はエラー。
-- `source`: `bind` では必須。`volume` ではボリューム名(Compose モードでは `volumes` のキー)。
+- `source`: `bind` では必須。`volume` ではボリューム名(Compose モードではトップレベルの `volumes` のキー)。
 - `target`: コンテナ内の絶対パス。`/opt/decune` と `/run/decune` の配下、およびワークスペースのマウント先と同一の `target` は禁止。特に `/opt/decune/dotfiles` と `/opt/decune/dotfile-backings` は dotfiles 用の内部パスとして予約する。
 - `enabled`: 既定 true。false の場合は同一 `target` を無効化。
 - `read_only`: 既定 false。
@@ -1192,7 +1192,7 @@ Compose モードで decune 固有機能を適用するため、状態 / ラン�
 - clone isolation の name rewrite が有効な場合、対象サービスの `container_name` とトップレベルリソースの `name` をワークスペース固有名へ書き換え、元のコンテナ名をネットワークエイリアスとして追加し、対象コンテナ名へのサービス内参照を追随させる。
 - 秘密情報の値を override のファイルに書かない。GitHub のトークンはホストのランタイムファイルを bind mount し、トークンの値自体はファイル内容にのみ存在する。
 
-`mounts` と decune config の `[[mounts]]` による名前付きボリュームは、`source` をキーとしてトップレベルの `volumes` に宣言する。宣言は `name` を持たない空の mapping とし、既定の実際のボリューム名は `<Compose project name>_<source>` となる。利用者の Compose ファイルに同じキーの宣言がある場合は、その `name`、`external`、`driver` / `driver_opts` などの設定が維持される(clone isolation の name rewrite は 8.9.5 節)。Compose プロジェクトに属するボリュームは `decune remove` でプロジェクトとともに削除し、external なボリュームは削除しない(3.7 節)。
+`mounts`(イメージメタデータと Feature メタデータのレイヤーのものを含む)と decune config の `[[mounts]]` による名前付きボリュームは、`source` をキーとしてトップレベルの `volumes` に宣言する。宣言は `name` を持たない空の mapping とし、既定の実際のボリューム名は `<project-name>_<source>` となる(`<project-name>` は Compose プロジェクト名。8.3 節)。利用者の Compose ファイルに同じキーの宣言がある場合は、その `name`、`external`、`driver` / `driver_opts` などの設定が維持される(clone isolation の name rewrite は 8.9.5 節)。Compose プロジェクトに属するボリュームは `decune remove` でプロジェクトとともに削除し、external なボリュームは削除しない(3.7 節)。
 
 decune-generated Compose override のファイルは、利用者の `dockerComposeFile` より後に `-f` で渡す。計画作成時の検証、primary service / コンテナの解決、reuse hash に含める canonical Compose model は、利用者の `dockerComposeFile` だけを `docker compose config --format json` で正規化したモデルとする。decune-generated Compose override 自体は Compose YAML として decune が生成し、ハッシュには最終の canonical model ではなく decune-generated Compose override semantic hash input として別に含める。
 
