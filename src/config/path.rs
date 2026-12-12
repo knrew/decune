@@ -90,6 +90,10 @@ pub(crate) fn resolve_expanded_host_path(
 }
 
 fn resolve_checked_host_path(input: String, options: &HostPathOptions<'_>) -> Result<PathBuf> {
+    if input.is_empty() {
+        bail!("Host path must not be empty");
+    }
+
     let absolute_path =
         absolutize_config_path(PathBuf::from(input), options.origin, options.workspace_root)?;
 
@@ -292,6 +296,19 @@ mod tests {
         let path = resolve_host_path("config/nvim", &project_options(&root, &variables)).unwrap();
 
         assert_eq!(path, source.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn empty_host_path_after_expansion_is_rejected() {
+        let (_temp, root) = fixture_root("empty-source");
+        let variables = variables(&root);
+        let options = project_options(&root, &variables);
+
+        let error = resolve_host_path("${containerEnv:MISSING:}", &options).unwrap_err();
+        assert_eq!(error.to_string(), "Host path must not be empty");
+
+        let error = resolve_expanded_host_path("", &options).unwrap_err();
+        assert_eq!(error.to_string(), "Host path must not be empty");
     }
 
     #[test]

@@ -654,6 +654,17 @@ ${devcontainerId}:${uid}:${gid}:${remoteUser}:${remoteUserHome}",
     }
 
     #[test]
+    fn empty_local_env_value_takes_precedence_over_default() {
+        let expression = "${localEnv:VAR:fallback}";
+        assert_eq!(expand_with_env(expression, &[("VAR", "")]).unwrap(), "");
+
+        let values = BTreeMap::from([("OPTIONAL".to_owned(), expression.to_owned())]);
+        let expanded =
+            expand_env_map_tracked_with(&values, &context(), |_| Ok(Some(String::new()))).unwrap();
+        assert_eq!(expanded.values["OPTIONAL"], "");
+    }
+
+    #[test]
     fn local_env_default_may_contain_colons() {
         let expanded =
             expand_with_env("${localEnv:DECUNE_MISSING:fallback:with:colon}", &[]).unwrap();
@@ -676,6 +687,22 @@ ${devcontainerId}:${uid}:${gid}:${remoteUser}:${remoteUserHome}",
             expand_variables("${containerEnv:MISSING:fallback:with:colon}", &context).unwrap();
 
         assert_eq!(expanded, "fallback:with:colon");
+    }
+
+    #[test]
+    fn empty_container_env_value_takes_precedence_over_default() {
+        let context = context_with_container_env(&[("VAR", "")]);
+        let expanded = expand_variables("${containerEnv:VAR:fallback}", &context).unwrap();
+
+        assert_eq!(expanded, "");
+    }
+
+    #[test]
+    fn missing_container_env_accepts_an_empty_default() {
+        let context = context_with_container_env(&[]);
+        let expanded = expand_variables("${containerEnv:MISSING:}", &context).unwrap();
+
+        assert_eq!(expanded, "");
     }
 
     #[test]
