@@ -110,10 +110,13 @@ decune <COMMAND> [OPTIONS] [WORKSPACE]
 ```
 
 - `exec` は、コンテナ内で実行するコマンドを `--` の後ろに取る(`decune exec [WORKSPACE] -- <COMMAND>...`)。
-- `WORKSPACE` の既定値はカレントディレクトリ。
+- `WORKSPACE` を省略し、ほかの方法で対象を指定しない場合はカレントディレクトリを使う。`status` は引数なしで一覧を表示する(3.5 節)。
 - `WORKSPACE` は実在するディレクトリでなければならない。
 - Git リポジトリ内ではリポジトリルートを workspace root とする。Git リポジトリでなければ指定ディレクトリを workspace root とする。
-- `devcontainer.json` を必須とする。例外は `exec` で、最後の `up` / `rebuild` が状態に記録した実行の文脈で動き、`devcontainer.json` と decune config を読まない(3.10 節)。decune config はオーバーレイであり、ベースイメージ / ビルド / Compose 定義の置き換えには使わない。
+- `down` と `remove` / `rm` は `WORKSPACE` の代わりに `--workspace-id <ID>` を受け付ける。`ID` は `decune status` の一覧にある 12 桁の小文字 16 進の workspace id とする(10.1 節)。ID の省略形や `WORKSPACE` との併用はエラーにする。
+- `--workspace-id` 指定時は、記録されたワークスペースパスの存在を求めず、現在の設定ファイルを読まない。指定した ID の状態ファイルと、`decune.managed=true` かつ `decune.workspace_id` が指定した ID と一致する Docker リソースから対象を特定する。読み込めない状態ファイルは警告を出して無視する。有効な状態ファイル、管理対象のコンテナ、管理対象のボリュームがいずれも見つからない場合は、何も変更せずエラーにする。
+- `--workspace-id` で操作する Compose プロジェクトは、状態の `compose_project_name` または対象コンテナの `com.docker.compose.project` ラベルで所有を確認できるものに限る。
+- `up`、`rebuild`、`WORKSPACE` を指定した `status` は `devcontainer.json` を必須とする。`exec` は最後の `up` / `rebuild` が状態に記録した実行の文脈で動き、`devcontainer.json` と decune config を読まない(3.10 節)。decune config はオーバーレイであり、ベースイメージ / ビルド / Compose 定義の置き換えには使わない。
 - CLI の出力、ログ、エラーメッセージは英語にする。
 - 設定変更が既存のコンテナ / プロジェクトに反映できない場合、`up` は暗黙の再作成を行わず、`Run decune rebuild` を促して終了する。
 
@@ -187,10 +190,11 @@ Compose モードでは、`docker compose build` と `docker compose up -d --for
 ### 3.4 `down`
 
 ```text
-decune down [--timeout <SECONDS>] [WORKSPACE]
+decune down [--timeout <SECONDS>] [WORKSPACE | --workspace-id <ID>]
 ```
 
 - `--timeout <SECONDS>`: 正常停止のタイムアウト。既定値は 10 秒。
+- `--workspace-id` で特定した環境に停止対象のコンテナがない場合も成功とする。
 - image/Dockerfile モード: decune が管理するコンテナを停止する。ボリューム、状態、イメージは削除しない。
 - Compose モード: decune が管理する Compose プロジェクトを停止する。ボリューム、状態、イメージは削除しない。`runServices` 指定時も、Compose が `depends_on` 等で起動した依存サービスを残さないようプロジェクト全体を停止対象にする。
 - Compose モードで現在の `devcontainer.json` / `dockerComposeFile` が削除、移動、またはサービス名の変更等で既存のリソースと一致しない場合も、状態または Docker ラベルから decune が管理する Compose プロジェクトを特定して停止する。
@@ -274,8 +278,8 @@ decune ports [--json] --all
 ### 3.7 `remove` / `rm`
 
 ```text
-decune remove [--no-confirm] [--images] [WORKSPACE]
-decune rm     [--no-confirm] [--images] [WORKSPACE]
+decune remove [--no-confirm] [--images] [WORKSPACE | --workspace-id <ID>]
+decune rm     [--no-confirm] [--images] [WORKSPACE | --workspace-id <ID>]
 decune remove [--no-confirm] [--images] --all-workspaces
 decune rm     [--no-confirm] [--images] --all-workspaces
 ```
@@ -284,7 +288,8 @@ decune rm     [--no-confirm] [--images] --all-workspaces
 - Compose モード: decune が管理する Compose プロジェクトを `docker compose down --volumes --remove-orphans` 相当で削除し、状態 / ランタイムデータを削除する。external なボリューム / ネットワークは Compose の標準挙動に従い削除しない。`--images` 指定時だけ decune が生成したイメージを削除する。利用者が Compose ファイルで指定したイメージを `--rmi all` で削除してはならない。
 - Compose モードで現在の `devcontainer.json` / `dockerComposeFile` が削除、移動、またはサービス名の変更等で既存のリソースと一致しない場合も、状態または Docker ラベルから decune が管理する Compose プロジェクトを特定して削除する。
 - 現在の設定が Compose モードでも、同じワークスペースに過去の image/Dockerfile モード由来で decune が管理するコンテナやボリュームが残っている場合は削除する。
-- `--all-workspaces` は、すべてのワークスペースで decune が管理する Dev Container 環境を削除する。`WORKSPACE` とは排他である。
+- `--workspace-id` は、指定した ID の環境だけを削除する(3.1 節)。
+- `--all-workspaces` は、すべてのワークスペースで decune が管理する Dev Container 環境を削除する。`WORKSPACE`、`--workspace-id` とは排他である。
 - `--all-workspaces` の探索対象は `decune.managed=true` と有効な `decune.workspace_id` を持つ Docker のコンテナ / ボリューム、および `$XDG_STATE_HOME/decune/<workspace_id>/state.toml` の有効な状態ファイルとする。有効な workspace id は、Docker ラベル由来・状態ディレクトリ名由来のいずれも 12 桁の小文字 16 進 (`[0-9a-f]{12}`) に完全一致する値だけである。無効なラベル値や状態ディレクトリ名は対象外として無視し、状態 / ランタイムパスの組み立てに使わない。読み込めない状態ファイルは警告を出して無視する。
 - `--all-workspaces` で Compose プロジェクトを削除する場合は、decune が管理するコンテナの `com.docker.compose.project` ラベルまたは decune の状態の `compose_project_name` から所有を確認できるプロジェクトだけを対象にする。プロジェクト名の前方一致だけでは、利用者が管理する Compose プロジェクトを対象にしない。
 - `--all-workspaces` は対象ワークスペースの状態 / ランタイムデータを削除する。ワークスペースのキャッシュと共有 Feature archive cache は削除しない。

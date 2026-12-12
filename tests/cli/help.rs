@@ -63,6 +63,21 @@ fn command_help_is_displayed() {
 }
 
 #[test]
+fn down_and_remove_help_explain_the_default_workspace() {
+    for command in ["down", "remove", "rm"] {
+        decune()
+            .args([command, "--help"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("--workspace-id <ID>"))
+            .stdout(predicate::str::contains(
+                "Defaults to the current directory if no other target is specified",
+            ))
+            .stdout(predicate::str::contains("[default: .]").not());
+    }
+}
+
+#[test]
 fn status_help_lists_workspace_and_no_unimplemented_options() {
     decune()
         .args(["status", "--help"])

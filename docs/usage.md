@@ -156,7 +156,7 @@ Docker Compose-based configuration では Compose サービスの実行時設定
 decune <COMMAND> [OPTIONS] [WORKSPACE]
 ```
 
-`WORKSPACE` の既定値はカレントディレクトリです。Git リポジトリ内ではリポジトリルートを workspace root として扱います。`decune exec` だけは、コンテナ内で実行するコマンドを `--` の後ろに置きます(`decune exec [WORKSPACE] -- <COMMAND>...`)。各コマンドの正確な契約と全オプションは [specification.md 3 章](specification.md#3-cli) を参照してください。
+対象を指定しない場合はカレントディレクトリを使います。`decune status` は引数なしで一覧を表示します。Git リポジトリ内ではリポジトリルートを workspace root として扱います。`decune exec` だけは、コンテナ内で実行するコマンドを `--` の後ろに置きます(`decune exec [WORKSPACE] -- <COMMAND>...`)。各コマンドの正確な契約と全オプションは [specification.md 3 章](specification.md#3-cli) を参照してください。
 
 ### `decune up`
 
@@ -263,6 +263,17 @@ decune remove --all-workspaces --no-confirm  # すべてのワークスペース
 ```
 
 `--no-confirm` は確認プロンプトだけを省略し、decune が管理するリソースに限定する安全境界は迂回しません。削除範囲の契約は [specification.md 3.7 節](specification.md#37-remove--rm) を参照してください。
+
+### リポジトリを削除した後に環境を停止・削除する
+
+任意のディレクトリで `decune status` を実行し、`WORKSPACE` 列で削除したリポジトリのパスを探します。次の例の `123456abcdef` を、同じ行の `ID` 列にある 12 桁の値に置き換えてください。
+
+```sh
+decune down --workspace-id 123456abcdef  # 停止して環境を残す
+decune rm --workspace-id 123456abcdef    # この環境だけを削除する
+```
+
+削除する場合は、稼働中でも直接 `rm` を実行できます。対象の判定方法は [specification.md 3.1 節](specification.md#31-共通形式) を参照してください。
 
 ### `decune clean`
 

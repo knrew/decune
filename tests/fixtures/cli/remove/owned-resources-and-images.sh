@@ -4,6 +4,7 @@ printf '%s\n' "$*" >>"$DECUNE_FAKE_COMMAND_LOG"
 
 if [ "${1:-}" = ps ]; then
   case "$*" in
+    *"label=decune.workspace_id=123456abcdef"*) exit 0 ;;
     *"label=decune.managed=true"*)
       printf 'standalone-id\n'
       printf 'compose-primary-id\n'
@@ -28,7 +29,7 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
       exit 0
       ;;
     "compose-primary-id compose-sidecar-id")
-      printf '[{"Id":"compose-primary-id","Name":"/compose-owned-app-1","Config":{"Labels":{"decune.managed":"true","decune.workspace_id":"bbbbbbbbbbbb","com.docker.compose.project":"compose-owned"}},"State":{"Running":true}},{"Id":"compose-sidecar-id","Name":"/compose-owned-db-1","Config":{"Labels":{"com.docker.compose.project":"compose-owned","com.docker.compose.service":"db"}},"State":{"Running":false}}]\n'
+      printf '[{"Id":"compose-primary-id","Name":"/compose-owned-app-1","Config":{"Labels":{"decune.managed":"true","decune.workspace_id":"bbbbbbbbbbbb","com.docker.compose.project":"compose-owned"}},"State":{"Running":true}},{"Id":"compose-sidecar-id","Name":"/compose-owned-db-1","Config":{"Labels":{"com.docker.compose.project":"compose-owned","com.docker.compose.service":"db"}},"State":{"Running":true}}]\n'
       exit 0
       ;;
   esac
@@ -36,6 +37,7 @@ fi
 
 if [ "${1:-}" = volume ] && [ "${2:-}" = ls ]; then
   case "$*" in
+    *"label=decune.workspace_id=bbbbbbbbbbbb"* | *"label=decune.workspace_id=123456abcdef"*) exit 0 ;;
     *"label=decune.managed=true"*)
       printf 'standalone-volume\n'
       exit 0
@@ -45,6 +47,7 @@ if [ "${1:-}" = volume ] && [ "${2:-}" = ls ]; then
       exit 0
       ;;
     *"label=com.docker.compose.project=state-owned"*)
+      printf 'state-volume\n'
       exit 0
       ;;
   esac
@@ -62,6 +65,7 @@ if [ "${1:-}" = network ] && [ "${2:-}" = ls ]; then
       exit 0
       ;;
     *"label=com.docker.compose.project=state-owned"*)
+      printf 'state-network\n'
       exit 0
       ;;
   esac
@@ -76,10 +80,6 @@ if [ "${1:-}" = image ] && [ "${2:-}" = ls ]; then
       ;;
     decune/compose-one-bbbbbbbbbbbb:*)
       printf '{"Repository":"decune/compose-one-bbbbbbbbbbbb","Tag":"hash2"}\n'
-      exit 0
-      ;;
-    decune/state-workspace-123456abcdef:*)
-      printf '{"Repository":"decune/state-workspace-123456abcdef","Tag":"statehash"}\n'
       exit 0
       ;;
   esac

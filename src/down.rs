@@ -11,7 +11,7 @@ use crate::{
     config::ConfigLayer,
     docker::{
         client::DockerClient,
-        container::{remove_container, stop_container},
+        container::{ContainerInspect, remove_container, stop_container},
         image::{remove_image, workspace_image_tags},
         resource::{
             DockerResources, compose_project_name_from_labels, managed_workspace_id_from_container,
@@ -31,29 +31,35 @@ use crate::{
     ui,
     up::{ForwardingResolution, build_up_plan_with_forwarding_resolution},
     workspace::{
-        Workspace, decune_state_root, is_valid_workspace_id, runtime_dir_for_workspace_id,
-        safe_workspace_slug_for_name, state_dir_for_workspace_id,
+        Workspace, WorkspaceId, decune_state_root, is_valid_workspace_id,
+        runtime_dir_for_workspace_id, safe_workspace_slug_for_name, state_dir_for_workspace_id,
     },
 };
 
 const DEFAULT_STOP_TIMEOUT_SECONDS: i32 = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DownOptions {
-    pub(crate) workspace: PathBuf,
+pub enum WorkspaceTarget {
+    Path(PathBuf),
+    Id(WorkspaceId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownOptions {
+    pub(crate) target: WorkspaceTarget,
     pub(crate) timeout_seconds: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RemoveOptions {
+pub struct RemoveOptions {
     pub(crate) target: RemoveTarget,
     pub(crate) images: bool,
     pub(crate) no_confirm: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum RemoveTarget {
-    Workspace(PathBuf),
+pub enum RemoveTarget {
+    Workspace(WorkspaceTarget),
     AllWorkspaces,
 }
 
@@ -78,15 +84,56 @@ struct WorkspaceRemovalPlan {
     has_forward_status: bool,
 }
 
-pub(crate) async fn run_down(options: DownOptions) -> Result<()> {
+pub async fn run_down(options: DownOptions) -> Result<()> {
     let timeout_seconds = stop_timeout_seconds(options.timeout_seconds)?;
-    let workspace = Workspace::resolve(&options.workspace)?;
-    cleanup_github_cli_token_file(workspace.paths().runtime_dir());
-    cleanup_host_daemon_socket(workspace.paths().runtime_dir()).await;
     let client = DockerClient::connect_from_env();
-    let mut compose_project_names = compose_fallback_project_names(&workspace, &client).await?;
+    let (stopped_compose_project, containers) = match options.target {
+        WorkspaceTarget::Path(path) => {
+            let workspace = Workspace::resolve(&path)?;
+            cleanup_runtime_access(workspace.paths().runtime_dir()).await;
+            let stopped =
+                stop_workspace_compose_projects(&workspace, &client, timeout_seconds).await?;
+            (
+                stopped,
+                list_managed_containers(&client, workspace.id()).await?,
+            )
+        }
+        WorkspaceTarget::Id(id) => {
+            let plan = discover_workspace_plan(&client, &id, LifecycleCommand::Down).await?;
+            cleanup_runtime_access(&plan.runtime_dir).await;
+            let stopped =
+                stop_compose_project_containers(&client, &plan.compose_projects, timeout_seconds)
+                    .await?;
+            (stopped, plan.containers)
+        }
+    };
+
+    if containers.is_empty() && !stopped_compose_project {
+        ui::done("No dev container found for this workspace");
+        return Ok(());
+    }
+
+    for container in containers {
+        stop_container(&client, &container.id, timeout_seconds).await?;
+        ui::done(&format!("Stopped dev container: {}", container.name));
+    }
+
+    Ok(())
+}
+
+async fn cleanup_runtime_access(runtime_dir: &Path) {
+    cleanup_github_cli_token_file(runtime_dir);
+    cleanup_host_daemon_socket(runtime_dir).await;
+}
+
+async fn stop_workspace_compose_projects(
+    workspace: &Workspace,
+    client: &DockerClient,
+    timeout_seconds: i32,
+) -> Result<bool> {
+    let mut compose_project_names = compose_fallback_project_names(workspace, client).await?;
     let mut stopped_compose_project = false;
-    match compose_lifecycle_plan(&workspace, ComposeLifecycleCommand::Down, &client).await {
+    match compose_lifecycle_plan(workspace, LifecycleCommand::Down, client).await {
         Ok(Some(plan)) => {
             push_unique(
                 &mut compose_project_names,
@@ -116,27 +163,33 @@ pub(crate) async fn run_down(options: DownOptions) -> Result<()> {
     }
 
     stopped_compose_project |=
-        stop_compose_project_containers(&client, &compose_project_names, timeout_seconds).await?;
-
-    let containers = list_managed_containers(&client, workspace.id()).await?;
-
-    if containers.is_empty() && !stopped_compose_project {
-        ui::done("No dev container found for this workspace");
-        return Ok(());
-    }
-
-    for container in containers {
-        stop_container(&client, &container.id, timeout_seconds).await?;
-        ui::done(&format!("Stopped dev container: {}", container.name));
-    }
-
-    Ok(())
+        stop_compose_project_containers(client, &compose_project_names, timeout_seconds).await?;
+    Ok(stopped_compose_project)
 }
 
-pub(crate) async fn run_remove(options: RemoveOptions) -> Result<()> {
+pub async fn run_remove(options: RemoveOptions) -> Result<()> {
     match options.target {
-        RemoveTarget::Workspace(workspace) => {
+        RemoveTarget::Workspace(WorkspaceTarget::Path(workspace)) => {
             run_remove_workspace(workspace, options.images, options.no_confirm).await
+        }
+        RemoveTarget::Workspace(WorkspaceTarget::Id(id)) => {
+            let client = DockerClient::connect_from_env();
+            let plan = discover_workspace_plan(
+                &client,
+                &id,
+                LifecycleCommand::Remove {
+                    images: options.images,
+                },
+            )
+            .await?;
+            confirm_remove(
+                options.no_confirm,
+                &format!(
+                    "decune-managed resources for workspace id {}",
+                    plan.workspace_id
+                ),
+            )?;
+            remove_workspace_plan(&client, plan).await
         }
         RemoveTarget::AllWorkspaces => {
             run_remove_all_workspaces(options.images, options.no_confirm).await
@@ -145,30 +198,15 @@ pub(crate) async fn run_remove(options: RemoveOptions) -> Result<()> {
 }
 
 async fn run_remove_workspace(workspace: PathBuf, images: bool, no_confirm: bool) -> Result<()> {
-    let stdin_is_terminal = io::stdin().is_terminal();
-    ensure_remove_confirmed(
-        RemoveConfirmation {
-            no_confirm,
-            stdin_is_terminal,
-            has_targets: true,
-        },
-        confirm_remove,
-    )?;
+    confirm_remove(no_confirm, "decune-managed resources for this workspace")?;
 
     let workspace = Workspace::resolve(&workspace)?;
-    cleanup_github_cli_token_file(workspace.paths().runtime_dir());
-    cleanup_host_daemon_socket(workspace.paths().runtime_dir()).await;
+    cleanup_runtime_access(workspace.paths().runtime_dir()).await;
     let client = DockerClient::connect_from_env();
     let mut compose_project_names = compose_fallback_project_names(&workspace, &client).await?;
     let mut remove_generated_images = images;
     let mut compose_projects_removed_by_compose = Vec::new();
-    match compose_lifecycle_plan(
-        &workspace,
-        ComposeLifecycleCommand::Remove { images },
-        &client,
-    )
-    .await
-    {
+    match compose_lifecycle_plan(&workspace, LifecycleCommand::Remove { images }, &client).await {
         Ok(Some(plan)) => {
             push_unique(
                 &mut compose_project_names,
@@ -257,21 +295,54 @@ async fn run_remove_all_workspaces(images: bool, no_confirm: bool) -> Result<()>
     }
 
     print_remove_all_summary(&plans, images);
-    let stdin_is_terminal = io::stdin().is_terminal();
-    ensure_remove_confirmed(
-        RemoveConfirmation {
-            no_confirm,
-            stdin_is_terminal,
-            has_targets: true,
-        },
-        confirm_remove_all,
-    )?;
+    confirm_remove(no_confirm, "all decune-managed workspace environments")?;
 
     for plan in plans {
         remove_workspace_plan(&client, plan).await?;
     }
     ui::done("Removed all decune-managed workspace environments");
     Ok(())
+}
+
+async fn discover_workspace_plan(
+    client: &DockerClient,
+    id: &WorkspaceId,
+    command: LifecycleCommand,
+) -> Result<WorkspaceRemovalPlan> {
+    let workspace_id = id.as_str();
+    let mut plan = empty_removal_plan(workspace_id);
+    plan.state_dir = state_dir_for_workspace_id(workspace_id)?;
+    plan.runtime_dir = runtime_dir_for_workspace_id(workspace_id);
+    let include_images = matches!(command, LifecycleCommand::Remove { images: true });
+    if let Some(state) = load_removal_state(&plan.state_dir, workspace_id) {
+        plan.add_state(state, include_images);
+    }
+
+    let containers = client
+        .cli()
+        .list_workspace_container_inspects(workspace_id)
+        .await
+        .with_context(|| {
+            format!("Failed to list Docker containers for workspace: {workspace_id}")
+        })?;
+    for container in containers {
+        if let Some((id, labels)) = managed_workspace_id_from_container(&container)
+            && id == workspace_id
+        {
+            plan.add_container(&container, labels);
+        }
+    }
+
+    if matches!(command, LifecycleCommand::Remove { .. }) || !plan.has_workspace_evidence() {
+        plan.volumes = workspace_volumes(client, workspace_id).await?;
+    }
+    if !plan.has_workspace_evidence() {
+        bail!("No decune-managed workspace environment found for workspace id {workspace_id}");
+    }
+    if include_images {
+        append_workspace_images(client, &mut plan).await?;
+    }
+    Ok(plan)
 }
 
 async fn discover_all_workspace_removal_plans(
@@ -295,21 +366,7 @@ async fn discover_all_workspace_removal_plans(
         let plan = entries
             .entry(state_entry.workspace_id.clone())
             .or_insert_with(|| empty_removal_plan(&state_entry.workspace_id));
-        plan.workspace_path
-            .get_or_insert_with(|| state_entry.state.workspace.clone());
-        if let Some(project_name) = state_entry
-            .state
-            .compose_project_name
-            .as_ref()
-            .filter(|project_name| !project_name.trim().is_empty())
-            .cloned()
-        {
-            push_unique(&mut plan.compose_projects, project_name);
-        }
-        plan.has_state = true;
-        if include_images {
-            push_state_image_if_decune_generated(plan, &state_entry.state);
-        }
+        plan.add_state(state_entry.state, include_images);
     }
 
     for container in containers {
@@ -319,14 +376,7 @@ async fn discover_all_workspace_removal_plans(
         let plan = entries
             .entry(workspace_id.clone())
             .or_insert_with(|| empty_removal_plan(&workspace_id));
-        if let Some(workspace_path) = workspace_path_from_labels(labels) {
-            plan.workspace_path.get_or_insert(workspace_path);
-        }
-        if let Some(project_name) = compose_project_name_from_labels(labels) {
-            push_unique(&mut plan.compose_projects, project_name);
-        } else if let (Some(id), Some(name)) = (container.id.clone(), container_name(&container)) {
-            plan.containers.push(ManagedContainer { id, name });
-        }
+        plan.add_container(&container, labels);
     }
 
     for volume in volumes {
@@ -371,8 +421,7 @@ async fn discover_all_workspace_removal_plans(
 }
 
 async fn remove_workspace_plan(client: &DockerClient, plan: WorkspaceRemovalPlan) -> Result<()> {
-    cleanup_github_cli_token_file(&plan.runtime_dir);
-    cleanup_host_daemon_socket(&plan.runtime_dir).await;
+    cleanup_runtime_access(&plan.runtime_dir).await;
     remove_compose_project_resources(client, &plan.compose_projects).await?;
 
     for container in plan.containers {
@@ -401,17 +450,11 @@ async fn remove_workspace_plan(client: &DockerClient, plan: WorkspaceRemovalPlan
     Ok(())
 }
 
-pub(crate) const fn remove_requires_confirmation(
-    no_confirm: bool,
-    stdin_is_terminal: bool,
-) -> bool {
+const fn remove_requires_confirmation(no_confirm: bool, stdin_is_terminal: bool) -> bool {
     !no_confirm && stdin_is_terminal
 }
 
-pub(crate) const fn remove_rejects_non_interactive(
-    no_confirm: bool,
-    stdin_is_terminal: bool,
-) -> bool {
+const fn remove_rejects_non_interactive(no_confirm: bool, stdin_is_terminal: bool) -> bool {
     !no_confirm && !stdin_is_terminal
 }
 
@@ -443,27 +486,20 @@ fn ensure_remove_confirmed(
     Ok(())
 }
 
-fn confirm_remove() -> Result<bool> {
-    let mut stderr = io::stderr();
-    stderr
-        .write_all(b"Remove decune-managed resources for this workspace? [y/N] ")
-        .context("Failed to write remove confirmation prompt")?;
-    stderr
-        .flush()
-        .context("Failed to flush remove confirmation prompt")?;
-
-    let mut input = String::new();
-    io::stdin()
-        .read_line(&mut input)
-        .context("Failed to read remove confirmation response")?;
-
-    Ok(remove_confirmation_response_is_yes(&input))
+fn confirm_remove(no_confirm: bool, target: &str) -> Result<()> {
+    ensure_remove_confirmed(
+        RemoveConfirmation {
+            no_confirm,
+            stdin_is_terminal: io::stdin().is_terminal(),
+            has_targets: true,
+        },
+        || prompt_remove(target),
+    )
 }
 
-fn confirm_remove_all() -> Result<bool> {
+fn prompt_remove(target: &str) -> Result<bool> {
     let mut stderr = io::stderr();
-    stderr
-        .write_all(b"Remove all decune-managed workspace environments? [y/N] ")
+    write!(stderr, "Remove {target}? [y/N] ")
         .context("Failed to write remove confirmation prompt")?;
     stderr
         .flush()
@@ -488,13 +524,42 @@ struct StateRemovalEntry {
 }
 
 impl WorkspaceRemovalPlan {
-    const fn has_targets(&self) -> bool {
+    fn add_state(&mut self, state: WorkspaceState, include_images: bool) {
+        if include_images {
+            push_state_image_if_decune_generated(self, &state);
+        }
+        self.has_state = true;
+        self.workspace_path.get_or_insert(state.workspace);
+        if let Some(project_name) = state
+            .compose_project_name
+            .filter(|project_name| !project_name.trim().is_empty())
+        {
+            push_unique(&mut self.compose_projects, project_name);
+        }
+    }
+
+    fn add_container(&mut self, container: &ContainerInspect, labels: &BTreeMap<String, String>) {
+        if let Some(workspace_path) = workspace_path_from_labels(labels) {
+            self.workspace_path.get_or_insert(workspace_path);
+        }
+        if let Some(project_name) = compose_project_name_from_labels(labels) {
+            push_unique(&mut self.compose_projects, project_name);
+        } else if let (Some(id), Some(name)) = (container.id.clone(), container_name(container)) {
+            self.containers.push(ManagedContainer { id, name });
+        }
+    }
+
+    const fn has_workspace_evidence(&self) -> bool {
         self.has_state
-            || self.has_runtime
-            || self.has_forward_status
             || !self.containers.is_empty()
             || !self.compose_projects.is_empty()
             || !self.volumes.is_empty()
+    }
+
+    const fn has_targets(&self) -> bool {
+        self.has_workspace_evidence()
+            || self.has_runtime
+            || self.has_forward_status
             || !self.images.is_empty()
     }
 }
@@ -542,22 +607,30 @@ fn load_all_workspace_states() -> Result<Vec<StateRemovalEntry>> {
             }
             continue;
         }
-        match load_state_file(&path) {
-            Ok(Some(state)) => states.push(StateRemovalEntry {
+        if let Some(state) = load_removal_state(&path, &workspace_id) {
+            states.push(StateRemovalEntry {
                 workspace_id,
                 state,
-            }),
-            Ok(None) => {}
-            Err(error) => ui::warn(&format!(
-                "Ignoring invalid decune state file for workspace id {workspace_id}: {error:#}"
-            )),
+            });
         }
     }
 
     Ok(states)
 }
 
-fn container_name(container: &crate::docker::container::ContainerInspect) -> Option<String> {
+fn load_removal_state(path: &Path, workspace_id: &str) -> Option<WorkspaceState> {
+    match load_state_file(path) {
+        Ok(state) => state,
+        Err(error) => {
+            ui::warn(&format!(
+                "Ignoring invalid decune state file for workspace id {workspace_id}: {error:#}"
+            ));
+            None
+        }
+    }
+}
+
+fn container_name(container: &ContainerInspect) -> Option<String> {
     container
         .name
         .as_ref()
@@ -785,14 +858,14 @@ fn retain_compose_label_cleanup_projects(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ComposeLifecycleCommand {
+enum LifecycleCommand {
     Down,
     Remove { images: bool },
 }
 
 async fn compose_lifecycle_plan(
     workspace: &Workspace,
-    command: ComposeLifecycleCommand,
+    command: LifecycleCommand,
     client: &DockerClient,
 ) -> Result<Option<ComposeLifecyclePlan>> {
     let explicit_config_path = compose_lifecycle_config_path(workspace, client).await?;
@@ -821,7 +894,7 @@ async fn compose_lifecycle_plan(
     }
 
     let generated_override_path = compose_project.generated_override_path();
-    let use_generated_override = matches!(command, ComposeLifecycleCommand::Remove { .. })
+    let use_generated_override = matches!(command, LifecycleCommand::Remove { .. })
         && generated_override_path.try_exists().with_context(|| {
             format!(
                 "Failed to inspect Docker Compose generated override: {}",
@@ -834,10 +907,8 @@ async fn compose_lifecycle_plan(
         compose_project.command_plan_without_generated_override()
     };
     let lifecycle = match command {
-        ComposeLifecycleCommand::Down => ComposeLifecyclePlan::down(command_plan),
-        ComposeLifecycleCommand::Remove { images } => {
-            ComposeLifecyclePlan::remove(command_plan, images)
-        }
+        LifecycleCommand::Down => ComposeLifecyclePlan::down(command_plan),
+        LifecycleCommand::Remove { images } => ComposeLifecyclePlan::remove(command_plan, images),
     };
 
     Ok(Some(lifecycle))
@@ -1121,12 +1192,8 @@ mod tests {
         let plan = runtime
             .block_on(async {
                 let client = DockerClient::connect_from_env();
-                super::compose_lifecycle_plan(
-                    &workspace,
-                    super::ComposeLifecycleCommand::Down,
-                    &client,
-                )
-                .await
+                super::compose_lifecycle_plan(&workspace, super::LifecycleCommand::Down, &client)
+                    .await
             })
             .unwrap()
             .unwrap();
@@ -1180,7 +1247,7 @@ mod tests {
             .block_on(async {
                 super::compose_lifecycle_plan(
                     &workspace,
-                    super::ComposeLifecycleCommand::Remove { images: false },
+                    super::LifecycleCommand::Remove { images: false },
                     &DockerClient::connect_from_env(),
                 )
                 .await
@@ -1251,12 +1318,8 @@ mod tests {
         let plan = runtime
             .block_on(async {
                 let client = DockerClient::connect_from_env();
-                super::compose_lifecycle_plan(
-                    &workspace,
-                    super::ComposeLifecycleCommand::Down,
-                    &client,
-                )
-                .await
+                super::compose_lifecycle_plan(&workspace, super::LifecycleCommand::Down, &client)
+                    .await
             })
             .unwrap()
             .unwrap();

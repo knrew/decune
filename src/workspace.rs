@@ -2,6 +2,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    str::FromStr,
 };
 
 use anyhow::{Result, anyhow};
@@ -143,6 +144,26 @@ pub(crate) fn runtime_dir_for_workspace_id(workspace_id: &str) -> PathBuf {
 
 pub(crate) fn feature_archive_cache_dir() -> Result<PathBuf> {
     Ok(decune_cache_root()?.join("features"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceId(String);
+
+impl FromStr for WorkspaceId {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if !is_valid_workspace_id(value) {
+            return Err("workspace id must be exactly 12 lowercase hexadecimal characters");
+        }
+        Ok(Self(value.to_owned()))
+    }
+}
+
+impl WorkspaceId {
+    pub const fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
 }
 
 pub(crate) fn is_valid_workspace_id(value: &str) -> bool {
