@@ -123,6 +123,7 @@ pub fn available_localhost_port() -> u16 {
 }
 
 thread_local! {
+    // A long TMPDIR can push Unix socket paths past the sun_path limit.
     static RUNTIME_DIR: tempfile::TempDir = tempfile::tempdir_in("/tmp").must();
     static TEST_WORKSPACE: support::TempWorkspace = {
         let workspace = support::TempWorkspace::new().must();
@@ -321,7 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn decune_commands_share_temporary_roots_only_within_a_test() {
+    fn decune_commands_share_temporary_roots_only_within_a_test_thread() {
         let roots = || {
             let command = decune();
             [
@@ -341,6 +342,25 @@ mod tests {
         for path in other {
             assert!(!current.contains(&path));
             assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn decune_commands_remove_host_credentials() {
+        for envs in [decune().get_envs(), decune_process().get_envs()] {
+            let env = envs.collect::<BTreeMap<_, _>>();
+            for key in [
+                "SSH_AUTH_SOCK",
+                "GH_TOKEN",
+                "GITHUB_TOKEN",
+                "GH_ENTERPRISE_TOKEN",
+                "GITHUB_ENTERPRISE_TOKEN",
+            ] {
+                assert!(
+                    matches!(env.get(std::ffi::OsStr::new(key)), Some(None)),
+                    "decune must remove {key}"
+                );
+            }
         }
     }
 
