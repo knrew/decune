@@ -161,13 +161,20 @@ fn workspace_test_cargo_command(
 }
 
 fn isolate_workspace_tests(command: &mut Command, home: &Path) -> Result<()> {
-    let gh = home.join("gh");
+    let bin = home.join("bin");
+    fs::create_dir_all(&bin).with_context(|| {
+        format!(
+            "Failed to create workspace test bin directory: {}",
+            bin.display()
+        )
+    })?;
+    let gh = bin.join("gh");
     fs::write(&gh, "#!/bin/sh\nexit 1\n")
         .with_context(|| format!("Failed to write fake gh: {}", gh.display()))?;
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755))
         .with_context(|| format!("Failed to make fake gh executable: {}", gh.display()))?;
     let path = env::var_os("PATH").unwrap_or_default();
-    let path = env::join_paths(std::iter::once(home.to_owned()).chain(env::split_paths(&path)))
+    let path = env::join_paths(std::iter::once(bin).chain(env::split_paths(&path)))
         .context("Failed to prepare workspace test PATH")?;
     command
         .env("XDG_CONFIG_HOME", home.join("config"))
@@ -283,7 +290,7 @@ mod tests {
             assert!(Path::new(env[std::ffi::OsStr::new(key)].unwrap()).starts_with(home.path()));
         }
         let path = env[std::ffi::OsStr::new("PATH")].unwrap();
-        assert_eq!(env::split_paths(path).next().as_deref(), Some(home.path()));
+        assert_eq!(env::split_paths(path).next(), Some(home.path().join("bin")));
         let output = command.args(["auth", "token"]).output().unwrap();
         assert!(!output.status.success());
         assert_eq!(output.stdout, b"");
