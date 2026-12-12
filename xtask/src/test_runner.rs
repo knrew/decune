@@ -1,4 +1,4 @@
-use std::{path::Path, process::Command};
+use std::{env, fs, os::unix::fs::PermissionsExt as _, path::Path, process::Command};
 
 use anyhow::{Context, Result, bail};
 
@@ -110,14 +110,16 @@ fn compose_integration_preflight() -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn workspace_test(workspace: &Path, release: bool) -> Result<()> {
+pub fn workspace_test(workspace: &Path, release: bool) -> Result<()> {
     eprintln!("Preparing container tools bundle...");
     let bundle_dir =
         prepare_xtask_container_tools_bundle(workspace, true, BuildOutputMode::Streaming)?;
-    let command = workspace_test_cargo_command(workspace, release, &bundle_dir);
+    let home = tempfile::tempdir_in("/tmp").context("Failed to create workspace test directory")?;
+    let mut command = workspace_test_cargo_command(workspace, release, &bundle_dir).into_command();
+    isolate_workspace_tests(&mut command, home.path())?;
 
     eprintln!("Running workspace tests...");
-    run_command_spec_streaming(command, "Failed to run workspace tests")
+    run_command_streaming(command, "Failed to run workspace tests")
 }
 
 fn compose_integration_cargo_command(
@@ -156,6 +158,37 @@ fn workspace_test_cargo_command(
         "--no-fail-fast",
         "--verbose",
     ])
+}
+
+fn isolate_workspace_tests(command: &mut Command, home: &Path) -> Result<()> {
+    let bin = home.join("bin");
+    fs::create_dir_all(&bin).with_context(|| {
+        format!(
+            "Failed to create workspace test bin directory: {}",
+            bin.display()
+        )
+    })?;
+    let gh = bin.join("gh");
+    fs::write(&gh, "#!/bin/sh\nexit 1\n")
+        .with_context(|| format!("Failed to write fake gh: {}", gh.display()))?;
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755))
+        .with_context(|| format!("Failed to make fake gh executable: {}", gh.display()))?;
+    let path = env::var_os("PATH").unwrap_or_default();
+    let path = env::join_paths(std::iter::once(bin).chain(env::split_paths(&path)))
+        .context("Failed to prepare workspace test PATH")?;
+    command
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("XDG_RUNTIME_DIR", home.join("run"))
+        .env("GH_CONFIG_DIR", home.join("gh-config"))
+        .env("PATH", path)
+        .env_remove("SSH_AUTH_SOCK")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GH_ENTERPRISE_TOKEN")
+        .env_remove("GITHUB_ENTERPRISE_TOKEN");
+    Ok(())
 }
 
 fn docker_output_text(args: &[&str]) -> Result<String> {
@@ -223,6 +256,44 @@ mod tests {
             Some(&bundle_dir.as_os_str().to_owned())
         );
         assert!(!command.env.contains_key("DECUNE_COMPOSE_INTEGRATION"));
+    }
+
+    #[test]
+    fn workspace_tests_use_temporary_paths_and_no_host_credentials() {
+        let home = tempfile::tempdir().unwrap();
+        let mut command = Command::new("gh");
+        let credentials = [
+            "SSH_AUTH_SOCK",
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+        ];
+        for key in credentials {
+            command.env(key, "host-value");
+        }
+        isolate_workspace_tests(&mut command, home.path()).unwrap();
+
+        let env = command
+            .get_envs()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        for key in credentials {
+            assert_eq!(env[std::ffi::OsStr::new(key)], None);
+        }
+        for key in [
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_RUNTIME_DIR",
+            "GH_CONFIG_DIR",
+        ] {
+            assert!(Path::new(env[std::ffi::OsStr::new(key)].unwrap()).starts_with(home.path()));
+        }
+        let path = env[std::ffi::OsStr::new("PATH")].unwrap();
+        assert_eq!(env::split_paths(path).next(), Some(home.path().join("bin")));
+        let output = command.args(["auth", "token"]).output().unwrap();
+        assert!(!output.status.success());
+        assert_eq!(output.stdout, b"");
     }
 
     #[test]

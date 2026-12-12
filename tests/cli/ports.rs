@@ -2,7 +2,7 @@ use std::{
     fs::File,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    process::{Child, Command as ProcessCommand, Stdio},
+    process::{Child, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -418,7 +418,7 @@ fn up_attached_forwards_manual_port_when_image_default_user_is_non_root() {
 
     let mut child = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut command = ProcessCommand::new(assert_cmd::cargo::cargo_bin("decune"));
+        let mut command = decune_process();
         command
             .args([
                 "up",
@@ -527,7 +527,7 @@ fn up_attached_auto_forwards_new_container_listen_port() {
 
     let mut child = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut command = ProcessCommand::new(assert_cmd::cargo::cargo_bin("decune"));
+        let mut command = decune_process();
         command
             .arg("up")
             .arg(&workspace_root)
@@ -726,7 +726,7 @@ fn spawn_attached_manual_port_forward(
     stderr_path: &Path,
     host_port: u16,
 ) -> Child {
-    let mut command = ProcessCommand::new(assert_cmd::cargo::cargo_bin("decune"));
+    let mut command = decune_process();
     command
         .args([
             "up",

@@ -217,14 +217,9 @@ read_only = true
         )
         .unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
-    let state_root = std::env::var_os("XDG_STATE_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state"))
-        })
-        .expect("HOME should be set for decune state path");
-    let expected_skeleton = state_root
+    let state_home = support::TempWorkspace::new().unwrap();
+    let expected_skeleton = state_home
+        .path()
         .join("decune")
         .join(workspace_id(&workspace_root))
         .join("dotfile-mount-skeleton")
@@ -233,6 +228,7 @@ read_only = true
     let expected_config = workspace_root.join("dotfiles-real").canonicalize().unwrap();
     with_clean_workspace_containers(&workspace_root, || {
         decune()
+            .env("XDG_STATE_HOME", state_home.path())
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -714,14 +710,9 @@ read_only = false
         .unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
     let real_config = workspace_root.join("dotfiles-real/config.yml");
-    let state_root = std::env::var_os("XDG_STATE_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state"))
-        })
-        .expect("HOME should be set for decune state path");
-    let expected_skeleton = state_root
+    let state_home = support::TempWorkspace::new().unwrap();
+    let expected_skeleton = state_home
+        .path()
         .join("decune")
         .join(workspace_id(&workspace_root))
         .join("dotfile-mount-skeleton")
@@ -738,6 +729,7 @@ read_only = false
 
     let result = std::panic::catch_unwind(|| {
         decune()
+            .env("XDG_STATE_HOME", state_home.path())
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()

@@ -427,15 +427,15 @@ fn compose_integration_clone_isolation_starts_two_fixture_copies_concurrently() 
         .must();
 
     let docker_resource_lock = acquire_exclusive_docker_resource_lock().must();
-    let (first_up, second_up) = thread::scope(|scope| {
-        let first_up = scope
-            .spawn(|| run_clone_isolation_fixture_up(first.path(), &first_container_tools_dir));
-        let second_up = scope
-            .spawn(|| run_clone_isolation_fixture_up(second.path(), &second_container_tools_dir));
-        (first_up.join().must(), second_up.join().must())
+    let mut first_up = clone_isolation_fixture_up(first.path(), &first_container_tools_dir);
+    let mut second_up = clone_isolation_fixture_up(second.path(), &second_container_tools_dir);
+    let (first_output, second_output) = thread::scope(|scope| {
+        let first = scope.spawn(|| first_up.output().must());
+        let second = scope.spawn(|| second_up.output().must());
+        (first.join().must(), second.join().must())
     });
-    finish_clone_isolation_fixture_up(first.path(), &first_container_tools_dir, first_up);
-    finish_clone_isolation_fixture_up(second.path(), &second_container_tools_dir, second_up);
+    finish_clone_isolation_fixture_up(&mut first_up, first_output);
+    finish_clone_isolation_fixture_up(&mut second_up, second_output);
 
     assert_eq!(
         running_services(&compose_project_containers(first.path()).must()),
@@ -490,13 +490,7 @@ fn compose_integration_clone_isolation_starts_two_fixture_copies_concurrently() 
         format!("http://{}:9000", second_ipam.gateway)
     );
 
-    decune()
-        .args(["up", "--detach"])
-        .arg(first.path())
-        .env("DECUNE_CONTAINER_TOOLS_DIR", &first_container_tools_dir)
-        .env_remove("DECUNE_DOCKER_RESOURCE_LOCK")
-        .assert()
-        .success();
+    first_up.assert().success();
     assert_eq!(compose_network_ipam_details(&first_network), first_ipam);
 
     drop(docker_resource_lock);
@@ -2571,24 +2565,17 @@ fn run_decune_up_detach(workspace: &Path, envs: &[(&str, &str)]) {
         .stderr(predicate::str::contains("Started dev container"));
 }
 
-fn run_clone_isolation_fixture_up(
-    workspace: &Path,
-    container_tools_dir: &Path,
-) -> std::process::Output {
-    decune()
+fn clone_isolation_fixture_up(workspace: &Path, container_tools_dir: &Path) -> TestCommand {
+    let mut command = decune();
+    command
         .args(["up", "--detach"])
         .arg(workspace)
         .env("DECUNE_CONTAINER_TOOLS_DIR", container_tools_dir)
-        .env_remove("DECUNE_DOCKER_RESOURCE_LOCK")
-        .output()
-        .must()
+        .env_remove("DECUNE_DOCKER_RESOURCE_LOCK");
+    command
 }
 
-fn finish_clone_isolation_fixture_up(
-    workspace: &Path,
-    container_tools_dir: &Path,
-    mut output: std::process::Output,
-) {
+fn finish_clone_isolation_fixture_up(command: &mut TestCommand, mut output: std::process::Output) {
     if !output.status.success() {
         // Published port planning and Compose startup are intentionally non-atomic across
         // processes. Keep the concurrent attempt, then follow the documented single retry.
@@ -2597,7 +2584,7 @@ fn finish_clone_isolation_fixture_up(
             stderr.contains("compose_published_port_bind_race"),
             "concurrent clone isolation startup failed unexpectedly: {stderr}"
         );
-        output = run_clone_isolation_fixture_up(workspace, container_tools_dir);
+        output = command.output().must();
     }
 
     assert!(
