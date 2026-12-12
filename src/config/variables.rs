@@ -352,22 +352,16 @@ where
 {
     let (name, default) = split_env_expression(expression, "localEnv")?;
 
-    local_env(name)?.map_or_else(
-        || {
-            default
-                .map(|value| ExpandedString {
-                    value: value.to_owned(),
-                    redactions: Vec::new(),
-                })
-                .ok_or_else(|| anyhow!("Local environment variable is not set: {name}"))
+    Ok(match local_env(name)? {
+        Some(value) => ExpandedString {
+            value: value.clone(),
+            redactions: vec![value],
         },
-        |value| {
-            Ok(ExpandedString {
-                value: value.clone(),
-                redactions: vec![value],
-            })
+        None => ExpandedString {
+            value: default.unwrap_or("").to_owned(),
+            redactions: Vec::new(),
         },
-    )
+    })
 }
 
 fn resolve_local_env<F>(expression: &str, local_env: &mut F) -> Result<String>
@@ -376,14 +370,7 @@ where
 {
     let (name, default) = split_env_expression(expression, "localEnv")?;
 
-    local_env(name)?.map_or_else(
-        || {
-            default
-                .map(str::to_owned)
-                .ok_or_else(|| anyhow!("Local environment variable is not set: {name}"))
-        },
-        Ok,
-    )
+    Ok(local_env(name)?.unwrap_or_else(|| default.unwrap_or("").to_owned()))
 }
 
 fn split_env_expression<'a>(

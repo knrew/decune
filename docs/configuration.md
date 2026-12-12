@@ -46,6 +46,7 @@ PATH = "${containerEnv:PATH}:/workspace/bin"
 - 値は文字列だけです。空文字列を設定しても下位レイヤーのキーの削除にはならず、空の値として上書きされます。
 - テーブル名は `[container_env]` / `[remote_env]` だけです。`[containerEnv]` / `[remoteEnv]` や `[env.container]` / `[env.remote]` は未知のキーとしてエラーになります。
 - `${localEnv:...}` など、`containerEnv` / `remoteEnv` と同じ変数展開を利用できます。`[remote_env]` の `${containerEnv:...}` は実際のコンテナ環境から解決しますが、`[container_env]` 自体から `${containerEnv:...}` を参照する構成はエラーです。
+- 上の例では、ホストで `DECUNE_API_TOKEN` が未設定でも `API_TOKEN` は空文字列として設定されます。未設定のときに既定値を使うには、`${localEnv:VAR:default}` と書きます。
 
 `[container_env]` / `[remote_env]` の設定記述は reuse hash に含まれるため、global decune config で値を追加・変更した場合も、既存のコンテナ / Compose プロジェクトには `decune rebuild` が必要です。`[container_env]` の `${localEnv:...}` は展開後の実値の digest が reuse hash に入るため、参照先の実値だけが変わった場合も rebuild が必要です。一方、`[remote_env]` は未展開のテンプレートが reuse hash に入り、参照先の実値だけが変わっても rebuild は必要ありません。
 

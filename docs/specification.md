@@ -429,7 +429,7 @@ decune exec [WORKSPACE] -- <COMMAND>...
 環境:
 
 - 環境変数は、userEnvProbe の結果に `remoteEnv` を重ねたもの(同じキーは `remoteEnv` を優先)とする。これは `up` のシェル接続と同じである。
-- `remoteEnv` は実行のたびに、記録したテンプレートから展開する(6 章)。`${localEnv:...}` は `exec` を実行したプロセスの環境、`${containerEnv:...}` は対象のコンテナの環境を参照する。`${remoteUser}`、`${remoteUserHome}`、`${containerWorkspaceFolder}` などその他の変数は、記録の値と workspace root から、`up` のシェル接続と同じ値に展開する。参照先が無く既定値も無い場合は、コマンドを実行せずエラー(exit `1`)にする。
+- `remoteEnv` は実行のたびに、記録したテンプレートから展開する(6 章)。`${localEnv:...}` は `exec` を実行したプロセスの環境、`${containerEnv:...}` は対象のコンテナの環境を参照する。参照先が未設定で既定値もない場合、`${localEnv:VAR}` は空文字列に展開し、`${containerEnv:VAR}` はコマンドを実行せずエラー(exit `1`)にする。`${remoteUser}`、`${remoteUserHome}`、`${containerWorkspaceFolder}` などその他の変数は、記録の値と workspace root から、`up` のシェル接続と同じ値に展開する。
 - ホームディレクトリとログインシェルは記録の値を使い、passwd を読み直さない。
 - userEnvProbe は実行のたびに、記録したユーザーとログインシェルで実行する(`none` なら実行しない)。失敗した場合は、`up` と同じ形の警告を stderr に出し、プローブの結果なしでコマンドを実行する。警告には、プローブの exit code と stderr の末尾を入れ、プローブの stdout(`env` の出力)は入れない。exit code を得る前に失敗した場合は、その失敗の内容を入れる。stderr の末尾と失敗の内容では、6 章の範囲で secret-sensitive value を伏せる。
 
@@ -969,7 +969,15 @@ PATH = "${containerEnv:PATH}:/workspace/bin"
 
 `${remoteUserHome}` は `/home/<user>` と推測せず、コンテナ / イメージ内の passwd データベースから解決する。`workspaceFolder`、`containerEnv`、`remoteEnv`、`container_env`、`remote_env`、`mounts`、dotfiles、`runArgs` など実行時のユーザー解決後に評価できるフィールドでは、実効リモートユーザーの決定後に `${remoteUser}` / `${remoteUserHome}` を展開する。
 
-`container_env` をマージした後の `containerEnv` はコンテナ作成計画時に展開する。このマップ自体の中で `${containerEnv:...}` を使う構成は、循環する環境依存としてエラーにする。`remote_env` をマージした後の `remoteEnv` は lifecycle / attach の実行時と `exec` の実行時に展開し、`${localEnv:...}` はその実行を行う decune プロセスの環境、`${containerEnv:...}` は実際に作成・起動したコンテナの環境を参照する。展開のタイミングにかかわらず、`${localEnv:VAR}` / `${containerEnv:VAR}` の参照先が存在せず既定値もない場合はエラーにする。
+`container_env` をマージした後の `containerEnv` はコンテナ作成計画時に展開する。このマップ自体の中で `${containerEnv:...}` を使う構成は、循環する環境依存としてエラーにする。`remote_env` をマージした後の `remoteEnv` は lifecycle / attach の実行時と `exec` の実行時に展開し、`${localEnv:...}` はその実行を行う decune プロセスの環境、`${containerEnv:...}` は実際に作成・起動したコンテナの環境を参照する。
+
+参照先の環境変数が未設定の場合は、展開のタイミングにかかわらず次のように扱う。
+
+- `${localEnv:VAR}` と `${localEnv:VAR:}` は空文字列に展開する。
+- `${containerEnv:VAR}` はエラーにする。
+- `${localEnv:VAR:default}` と `${containerEnv:VAR:default}` は指定した既定値に展開する。
+
+環境変数に空文字列が設定されている場合は、既定値を指定していても空文字列に展開する。
 
 `${localEnv:...}` から展開された `containerEnv` / `remoteEnv` / `container_env` / `remote_env` / `build.args` の値は secret-sensitive value として追跡する。`remoteEnv` / `remote_env` が `${containerEnv:...}` を介して secret-sensitive value を参照した場合も、その追跡情報を展開後の値へ引き継ぐ。`exec` は、状態に記録した secret-sensitive な `containerEnv` のキー名から、対象のコンテナのその値の全体を secret-sensitive value として追跡し直す。そのため `exec` では、`${localEnv:...}` と他の文字列を組み合わせた値(`"Bearer ${localEnv:TOKEN}"` など)の全体は伏せるが、`${localEnv:...}` 由来の部分文字列だけが単独で出た場合は伏せない。decune は secret-sensitive value の実値を状態、reuse hash、decune-generated Compose override、Docker/Compose のラベル、argv、通常のエラーログに平文保存してはならない。reuse hash ではキーを保持し、`containerEnv` / `container_env` と `build.args` は変更検出のため実値ではなく非可逆な digest を含め、`remoteEnv` / `remote_env` は未展開のテンプレートだけを含めて展開後の実値を入力にしない。Compose モードの decune-generated Compose override では primary service の `environment` に `${DECUNE_CONTAINER_ENV_<SAFE_KEY>}` 形式のプレースホルダーを書き、実値は `docker compose` の子プロセスの環境変数として渡す。プレースホルダーの変数名の `<SAFE_KEY>` は、マージ済みの `containerEnv` のキーから ASCII 英数字 / アンダースコアのみへ正規化した値とする。正規化では ASCII 英字を大文字にし、英数字以外の文字をアンダースコアへ置き換え、先頭が数字の場合と空になる場合はアンダースコアを前置し、正規化後に他のキーと衝突する場合は連番の接尾辞で区別する。Docker のビルド引数はプロセスの環境変数と `--build-arg KEY` で Docker CLI に渡し、argv に値を直接載せない。
 
