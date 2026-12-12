@@ -105,7 +105,7 @@ cargo run --locked -p xtask -- workspace-test
 cargo run --locked -p xtask -- compose-integration
 ```
 
-`workspace-test` は、`decune` を別プロセスで起動しないテストのために、`cargo test` にも実行ごとの一時的な XDG ディレクトリと未認証の fake の `gh` を渡します。
+`workspace-test` は、`decune` を別プロセスで起動しないテストにも同じ対策を適用します。`cargo test` の実行ごとに XDG ディレクトリと `GH_CONFIG_DIR` を用意し、未認証の fake の `gh` を優先します。GitHub のトークン環境変数と `SSH_AUTH_SOCK` も取り除きます。
 
 これらのコマンドは container-side tools のビルドと `cargo test --verbose` の進捗を逐次出力します。テスト本体の標準出力は Rust のテストハーネスの既定どおりキャプチャされ、失敗時に表示されます。
 

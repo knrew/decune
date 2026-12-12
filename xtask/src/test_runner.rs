@@ -110,15 +110,16 @@ fn compose_integration_preflight() -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn workspace_test(workspace: &Path, release: bool) -> Result<()> {
+pub fn workspace_test(workspace: &Path, release: bool) -> Result<()> {
     eprintln!("Preparing container tools bundle...");
     let bundle_dir =
         prepare_xtask_container_tools_bundle(workspace, true, BuildOutputMode::Streaming)?;
     let home = tempfile::tempdir_in("/tmp").context("Failed to create workspace test directory")?;
-    let command = workspace_test_cargo_command(workspace, release, &bundle_dir, home.path())?;
+    let mut command = workspace_test_cargo_command(workspace, release, &bundle_dir).into_command();
+    isolate_workspace_tests(&mut command, home.path())?;
 
     eprintln!("Running workspace tests...");
-    run_command_spec_streaming(command, "Failed to run workspace tests")
+    run_command_streaming(command, "Failed to run workspace tests")
 }
 
 fn compose_integration_cargo_command(
@@ -146,8 +147,20 @@ fn workspace_test_cargo_command(
     workspace: &Path,
     release: bool,
     bundle_dir: &Path,
-    home: &Path,
-) -> Result<ChildCommand> {
+) -> ChildCommand {
+    let mut command = cargo_command_with_container_tools(workspace, bundle_dir).arg("test");
+    if release {
+        command = command.arg("--release");
+    }
+    command.args([
+        "--workspace",
+        "--all-features",
+        "--no-fail-fast",
+        "--verbose",
+    ])
+}
+
+fn isolate_workspace_tests(command: &mut Command, home: &Path) -> Result<()> {
     let gh = home.join("gh");
     fs::write(&gh, "#!/bin/sh\nexit 1\n")
         .with_context(|| format!("Failed to write fake gh: {}", gh.display()))?;
@@ -156,23 +169,19 @@ fn workspace_test_cargo_command(
     let path = env::var_os("PATH").unwrap_or_default();
     let path = env::join_paths(std::iter::once(home.to_owned()).chain(env::split_paths(&path)))
         .context("Failed to prepare workspace test PATH")?;
-    let mut command = cargo_command_with_container_tools(workspace, bundle_dir)
+    command
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_STATE_HOME", home.join("state"))
         .env("XDG_CACHE_HOME", home.join("cache"))
         .env("XDG_RUNTIME_DIR", home.join("run"))
-        .env("SSH_AUTH_SOCK", "")
+        .env("GH_CONFIG_DIR", home.join("gh-config"))
         .env("PATH", path)
-        .arg("test");
-    if release {
-        command = command.arg("--release");
-    }
-    Ok(command.args([
-        "--workspace",
-        "--all-features",
-        "--no-fail-fast",
-        "--verbose",
-    ]))
+        .env_remove("SSH_AUTH_SOCK")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GH_ENTERPRISE_TOKEN")
+        .env_remove("GITHUB_ENTERPRISE_TOKEN");
+    Ok(())
 }
 
 fn docker_output_text(args: &[&str]) -> Result<String> {
@@ -243,28 +252,39 @@ mod tests {
     }
 
     #[test]
-    fn workspace_tests_use_temporary_xdg_paths_and_an_unauthenticated_gh() {
-        let workspace = Path::new("/workspace/decune");
-        let bundle_dir = default_xtask_container_tools_bundle_dir(workspace);
+    fn workspace_tests_use_temporary_paths_and_no_host_credentials() {
         let home = tempfile::tempdir().unwrap();
-        let command =
-            workspace_test_cargo_command(workspace, false, &bundle_dir, home.path()).unwrap();
+        let mut command = Command::new("gh");
+        let credentials = [
+            "SSH_AUTH_SOCK",
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+        ];
+        for key in credentials {
+            command.env(key, "host-value");
+        }
+        isolate_workspace_tests(&mut command, home.path()).unwrap();
 
+        let env = command
+            .get_envs()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        for key in credentials {
+            assert_eq!(env[std::ffi::OsStr::new(key)], None);
+        }
         for key in [
             "XDG_CONFIG_HOME",
             "XDG_STATE_HOME",
             "XDG_CACHE_HOME",
             "XDG_RUNTIME_DIR",
+            "GH_CONFIG_DIR",
         ] {
-            assert!(Path::new(&command.env[key]).starts_with(home.path()));
+            assert!(Path::new(env[std::ffi::OsStr::new(key)].unwrap()).starts_with(home.path()));
         }
-        let bin = env::split_paths(&command.env["PATH"]).next().unwrap();
-        assert!(bin.starts_with(home.path()));
-        let output = Command::new("gh")
-            .env("PATH", bin)
-            .args(["auth", "token"])
-            .output()
-            .unwrap();
+        let path = env[std::ffi::OsStr::new("PATH")].unwrap();
+        assert_eq!(env::split_paths(path).next().as_deref(), Some(home.path()));
+        let output = command.args(["auth", "token"]).output().unwrap();
         assert!(!output.status.success());
         assert_eq!(output.stdout, b"");
     }
@@ -274,9 +294,7 @@ mod tests {
         let workspace = Path::new("/workspace/decune");
         let bundle_dir = default_xtask_container_tools_bundle_dir(workspace);
 
-        let home = tempfile::tempdir().unwrap();
-        let command =
-            workspace_test_cargo_command(workspace, true, &bundle_dir, home.path()).unwrap();
+        let command = workspace_test_cargo_command(workspace, true, &bundle_dir);
 
         assert_eq!(
             command.args,
