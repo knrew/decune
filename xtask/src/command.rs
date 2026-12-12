@@ -51,7 +51,7 @@ impl ChildCommand {
         self
     }
 
-    pub fn into_command(self) -> Command {
+    pub(crate) fn into_command(self) -> Command {
         let mut command = Command::new(&self.program);
         if let Some(current_dir) = self.current_dir {
             command.current_dir(current_dir);
