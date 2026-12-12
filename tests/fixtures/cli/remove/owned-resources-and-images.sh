@@ -36,6 +36,7 @@ fi
 
 if [ "${1:-}" = volume ] && [ "${2:-}" = ls ]; then
   case "$*" in
+    *"label=decune.workspace_id=bbbbbbbbbbbb"*) exit 0 ;;
     *"label=decune.managed=true"*)
       printf 'standalone-volume\n'
       exit 0

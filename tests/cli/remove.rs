@@ -114,6 +114,175 @@ fn down_and_remove_manage_image_container() {
     }
 }
 
+fn isolated_decune(temp: &support::TempWorkspace) -> TestCommand {
+    let mut command = decune();
+    command
+        .env("XDG_STATE_HOME", temp.path().join("state"))
+        .env("XDG_RUNTIME_DIR", temp.path().join("runtime"))
+        .env("XDG_CONFIG_HOME", temp.path().join("config"))
+        .env("XDG_CACHE_HOME", temp.path().join("cache"));
+    command
+}
+
+#[test]
+fn down_and_rm_by_workspace_id_after_deleting_the_workspace() {
+    let workspace = support::TempWorkspace::new().unwrap();
+    workspace
+        .write_file(
+            ".devcontainer/devcontainer.json",
+            r#"{"image":"alpine:3.20"}"#,
+        )
+        .unwrap();
+    let root = workspace.path().canonicalize().unwrap();
+    let temp = support::TempWorkspace::new().unwrap();
+    temp.write_file(
+        "config/decune/config.toml",
+        "version = 1\n[credentials.github]\nenabled = false\n",
+    )
+    .unwrap();
+    with_clean_workspace_containers_and_images(&root, || {
+        isolated_decune(&temp)
+            .args(["up", "--detach"])
+            .env(
+                "DECUNE_CONTAINER_TOOLS_DIR",
+                fake_container_tools_bundle(&temp),
+            )
+            .arg(&root)
+            .assert()
+            .success();
+        drop(workspace);
+        assert!(!root.exists());
+
+        let summary = isolated_decune(&temp).arg("status").assert().success();
+        let output = std::str::from_utf8(&summary.get_output().stdout).unwrap();
+        let id = output
+            .lines()
+            .find(|row| row.contains(root.to_str().unwrap()))
+            .and_then(|row| row.split_whitespace().next())
+            .unwrap();
+        assert_eq!(id, workspace_id(&root));
+        let state_dir = temp.path().join("state/decune").join(id);
+        let runtime_dir = temp.path().join("runtime/decune").join(id);
+        fs::create_dir_all(&runtime_dir).unwrap();
+
+        isolated_decune(&temp)
+            .args(["down", "--workspace-id", id])
+            .assert()
+            .success();
+        let containers = workspace_containers(&root).unwrap();
+        assert_eq!(containers.len(), 1);
+        assert_container_is_not_running(containers[0].id.as_deref().unwrap());
+        assert!(state_dir.join("state.toml").exists());
+
+        isolated_decune(&temp)
+            .args(["remove", "--workspace-id", id])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("--no-confirm"));
+        assert_eq!(workspace_containers(&root).unwrap().len(), 1);
+        assert!(state_dir.exists());
+
+        isolated_decune(&temp)
+            .args(["rm", "--workspace-id", id, "--no-confirm"])
+            .assert()
+            .success();
+        assert!(workspace_containers(&root).unwrap().is_empty());
+        assert!(!state_dir.exists());
+        assert!(!runtime_dir.exists());
+        assert!(!root.exists());
+    });
+}
+
+#[test]
+fn workspace_id_targets_only_the_matching_compose_project_without_state() {
+    let temp = support::TempWorkspace::new().unwrap();
+    let fake_path = fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh");
+    let log = temp.path().join("docker.log");
+    let other = temp
+        .write_file("runtime/decune/aaaaaaaaaaaa/marker", "keep")
+        .unwrap();
+    let run = |args: &[&str]| {
+        isolated_decune(&temp)
+            .env("PATH", &fake_path)
+            .env("DECUNE_FAKE_COMMAND_LOG", &log)
+            .args(args)
+            .args(["--workspace-id", "bbbbbbbbbbbb"])
+            .assert()
+            .success();
+        fs::read_to_string(&log).unwrap()
+    };
+
+    let stopped = run(&["down", "--timeout", "7"]);
+    assert!(stopped.contains("stop --time 7 compose-primary-id"));
+    assert!(!stopped.contains("rm "));
+
+    let removed = run(&["rm", "--images", "--no-confirm"]);
+    for action in [
+        "rm --force --volumes compose-primary-id",
+        "rm --force --volumes compose-sidecar-id",
+        "volume rm --force compose-volume",
+        "network rm compose-network",
+        "image rm --no-prune --force decune/compose-one-bbbbbbbbbbbb:hash2",
+    ] {
+        assert!(removed.contains(action), "{removed}");
+    }
+    for action in removed
+        .lines()
+        .filter(|line| line.starts_with("stop ") || line.contains("rm "))
+    {
+        assert!(!action.contains("standalone"), "{action}");
+    }
+    assert!(other.exists());
+}
+
+#[test]
+fn workspace_id_matches_a_volume_without_state_or_containers() {
+    let temp = support::TempWorkspace::new().unwrap();
+    let root = temp.path().join("deleted");
+    let id = workspace_id(&root);
+    let volume = format!("decune-remove-volume-{id}");
+    let run = |args: &[&str]| {
+        isolated_decune(&temp)
+            .args(args)
+            .args(["--workspace-id", &id])
+            .assert()
+            .success();
+    };
+
+    create_managed_volume(&root, &volume).unwrap();
+    let result = std::panic::catch_unwind(|| {
+        run(&["down"]);
+        assert_eq!(workspace_volumes(&root).unwrap(), [volume]);
+        run(&["rm", "--no-confirm"]);
+        assert_eq!(workspace_volumes(&root).unwrap(), Vec::<String>::new());
+    });
+    cleanup_workspace_volumes(&root).unwrap();
+    if let Err(payload) = result {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+#[test]
+fn unknown_workspace_id_leaves_runtime_data_alone() {
+    let temp = support::TempWorkspace::new().unwrap();
+    let id = "123456abcdef";
+    let token = temp
+        .write_file(format!("runtime/decune/{id}/secrets/github-token"), "keep")
+        .unwrap();
+    let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-status.sh");
+
+    for args in [vec!["down"], vec!["rm", "--no-confirm"]] {
+        isolated_decune(&temp)
+            .args(args)
+            .args(["--workspace-id", id])
+            .env("PATH", &fake_path)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(id));
+        assert!(token.exists());
+    }
+}
+
 #[test]
 fn down_removes_github_token_file_and_keeps_secret_directory_without_container() {
     let workspace = support::TempWorkspace::new().unwrap();

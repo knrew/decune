@@ -77,7 +77,7 @@ Dockerfile-based / Docker Compose-based の例は [docs/usage.md](docs/usage.md#
 decune <COMMAND> [OPTIONS] [WORKSPACE]
 ```
 
-`WORKSPACE` の既定値はカレントディレクトリです。Git リポジトリ内ではリポジトリルートを workspace root として扱います。`decune exec` だけは、コンテナ内で実行するコマンドを `--` の後ろに置きます(`decune exec [WORKSPACE] -- <COMMAND>...`)。
+対象を指定しない場合はカレントディレクトリを使います。`decune status` は引数なしで一覧を表示します。Git リポジトリ内ではリポジトリルートを workspace root として扱います。`decune exec` だけは、コンテナ内で実行するコマンドを `--` の後ろに置きます(`decune exec [WORKSPACE] -- <COMMAND>...`)。
 
 - `decune up`: 開発コンテナを作成または起動し、シェルに接続
 - `decune rebuild`: 開発コンテナまたは Compose プロジェクトを再作成
@@ -87,6 +87,8 @@ decune <COMMAND> [OPTIONS] [WORKSPACE]
 - `decune ports`: 現在有効なホスト側ポートの利用状況を read-only で表示
 - `decune remove` / `decune rm`: decune が管理する Dev Container 環境を削除
 - `decune clean`: stale な decune-managed data を確認・削除
+
+リポジトリを削除した後も、[`decune status` の ID で環境を個別に停止・削除できます](docs/usage.md#リポジトリを削除した後に環境を停止削除する)。
 
 使い方と例は [docs/usage.md](docs/usage.md#コマンド)、各コマンドの正確な契約と全オプションは [docs/specification.md](docs/specification.md#3-cli) を参照してください。
 

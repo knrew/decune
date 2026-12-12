@@ -13,13 +13,14 @@ use crate::config::{
     ports::{PortSpecSegments, split_port_spec},
     types::{DEFAULT_PORT_HOST_IP, PortProtocol},
 };
-use crate::down::{DownOptions, RemoveOptions, RemoveTarget};
+use crate::down::{DownOptions, RemoveOptions, RemoveTarget, WorkspaceTarget};
 use crate::exec::ExecOptions;
 use crate::ports::PortsOptions;
 use crate::status::StatusOptions;
 use crate::up::{
     UpBuildOptions, UpConfigOptions, UpOptions, UpReuseOptions, run_attached_up, run_detached_up,
 };
+use crate::workspace::is_valid_workspace_id;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -161,9 +162,33 @@ struct DownArgs {
     /// Graceful stop timeout in seconds.
     #[arg(long, default_value_t = 10, value_name = "SECONDS")]
     timeout: u64,
+    #[command(flatten)]
+    selector: WorkspaceSelector,
+}
+
+#[derive(Debug, Args)]
+struct WorkspaceSelector {
     /// Workspace directory.
     #[arg(default_value = ".", value_name = "WORKSPACE")]
     workspace: PathBuf,
+    /// Full workspace ID shown by `decune status`. Works even if the directory is gone.
+    #[arg(long, value_name = "ID", conflicts_with = "workspace", value_parser = parse_workspace_id)]
+    workspace_id: Option<String>,
+}
+
+fn parse_workspace_id(value: &str) -> std::result::Result<String, &'static str> {
+    if !is_valid_workspace_id(value) {
+        return Err("workspace ID must be exactly 12 lowercase hexadecimal characters");
+    }
+    Ok(value.to_owned())
+}
+
+impl From<WorkspaceSelector> for WorkspaceTarget {
+    fn from(selector: WorkspaceSelector) -> Self {
+        selector
+            .workspace_id
+            .map_or_else(|| Self::Path(selector.workspace), Self::Id)
+    }
 }
 
 #[derive(Debug, Args)]
@@ -195,11 +220,10 @@ struct RemoveArgs {
     #[arg(long)]
     no_confirm: bool,
     /// Remove all decune-managed workspace environments.
-    #[arg(long, conflicts_with = "workspace")]
+    #[arg(long, conflicts_with_all = ["workspace", "workspace_id"])]
     all_workspaces: bool,
-    /// Workspace directory. Defaults to the current directory unless --all-workspaces is used.
-    #[arg(value_name = "WORKSPACE")]
-    workspace: Option<PathBuf>,
+    #[command(flatten)]
+    selector: WorkspaceSelector,
 }
 
 #[derive(Debug, Args)]
@@ -392,11 +416,9 @@ async fn run_exec(args: ExecArgs) -> Result<i32> {
 }
 
 async fn run_down(args: DownArgs) -> Result<i32> {
-    let DownArgs { timeout, workspace } = args;
-
     crate::down::run_down(DownOptions {
-        workspace,
-        timeout_seconds: timeout,
+        target: args.selector.into(),
+        timeout_seconds: args.timeout,
     })
     .await?;
     Ok(0)
@@ -427,25 +449,23 @@ async fn run_status(args: StatusArgs) -> Result<i32> {
 }
 
 async fn run_remove(args: RemoveArgs) -> Result<i32> {
-    let RemoveArgs {
-        images,
-        no_confirm,
-        all_workspaces,
-        workspace,
-    } = args;
-    let target = if all_workspaces {
-        RemoveTarget::AllWorkspaces
-    } else {
-        RemoveTarget::Workspace(workspace.unwrap_or_else(|| PathBuf::from(".")))
-    };
-
-    crate::down::run_remove(RemoveOptions {
-        target,
-        images,
-        no_confirm,
-    })
-    .await?;
+    crate::down::run_remove(args.into()).await?;
     Ok(0)
+}
+
+impl From<RemoveArgs> for RemoveOptions {
+    fn from(args: RemoveArgs) -> Self {
+        let target = if args.all_workspaces {
+            RemoveTarget::AllWorkspaces
+        } else {
+            RemoveTarget::Workspace(args.selector.into())
+        };
+        Self {
+            target,
+            images: args.images,
+            no_confirm: args.no_confirm,
+        }
+    }
 }
 
 async fn run_clean(args: CleanArgs) -> Result<i32> {
@@ -629,12 +649,13 @@ where
 mod tests {
     use std::path::PathBuf;
 
-    use clap::{CommandFactory, Parser};
+    use clap::{CommandFactory, Parser, error::ErrorKind};
 
     use super::Cli;
     use super::{
-        Commands, PortProtocol, cli_config_layer, is_standalone_version_request, parse_cli,
-        rebuild_up_options_from_args, reject_detached_cli_ports,
+        Commands, PortProtocol, RemoveOptions, RemoveTarget, WorkspaceTarget, cli_config_layer,
+        is_standalone_version_request, parse_cli, rebuild_up_options_from_args,
+        reject_detached_cli_ports,
     };
 
     #[test]
@@ -1038,6 +1059,13 @@ mod tests {
         assert!(error.to_string().contains("use appPort"));
     }
 
+    fn parse_remove_options(args: &[&str]) -> RemoveOptions {
+        let Commands::Remove(args) = Cli::parse_from(args).command else {
+            panic!("expected remove command");
+        };
+        args.into()
+    }
+
     #[test]
     fn parses_down_and_remove_options() {
         let down = Cli::parse_from(["decune", "down", "--timeout", "20", "workspace"]);
@@ -1045,42 +1073,109 @@ mod tests {
             panic!("expected down command");
         };
 
-        assert_eq!(down_args.workspace, PathBuf::from("workspace"));
+        assert_eq!(
+            WorkspaceTarget::from(down_args.selector),
+            WorkspaceTarget::Path(PathBuf::from("workspace"))
+        );
         assert_eq!(down_args.timeout, 20);
 
-        let remove = Cli::parse_from(["decune", "remove", "--images", "--no-confirm", "workspace"]);
-        let Commands::Remove(remove_args) = remove.command else {
-            panic!("expected remove command");
-        };
-
-        assert_eq!(remove_args.workspace, Some(PathBuf::from("workspace")));
-        assert!(remove_args.images);
-        assert!(remove_args.no_confirm);
-        assert!(!remove_args.all_workspaces);
+        let options =
+            parse_remove_options(&["decune", "remove", "--images", "--no-confirm", "workspace"]);
+        assert_eq!(
+            options.target,
+            RemoveTarget::Workspace(WorkspaceTarget::Path(PathBuf::from("workspace")))
+        );
+        assert!(options.images);
+        assert!(options.no_confirm);
     }
 
     #[test]
-    fn parses_rm_as_remove_alias() {
-        let cli = Cli::parse_from(["decune", "rm", "--no-confirm", "workspace"]);
-        let Commands::Remove(args) = cli.command else {
-            panic!("expected remove command");
-        };
+    fn rm_treats_a_positional_workspace_id_as_a_path() {
+        let options = parse_remove_options(&["decune", "rm", "--no-confirm", "123456abcdef"]);
+        assert_eq!(
+            options.target,
+            RemoveTarget::Workspace(WorkspaceTarget::Path(PathBuf::from("123456abcdef")))
+        );
+        assert!(options.no_confirm);
+    }
 
-        assert_eq!(args.workspace, Some(PathBuf::from("workspace")));
-        assert!(args.no_confirm);
+    #[test]
+    fn parses_workspace_id_for_down_remove_and_rm() {
+        let id = "123456abcdef";
+        let cli = Cli::parse_from(["decune", "down", "--workspace-id", id, "--timeout", "20"]);
+        let Commands::Down(args) = cli.command else {
+            panic!("expected down command");
+        };
+        assert_eq!(
+            WorkspaceTarget::from(args.selector),
+            WorkspaceTarget::Id(id.to_owned())
+        );
+        assert_eq!(args.timeout, 20);
+
+        for command in ["remove", "rm"] {
+            let options = parse_remove_options(&[
+                "decune",
+                command,
+                "--workspace-id",
+                id,
+                "--images",
+                "--no-confirm",
+            ]);
+            assert_eq!(
+                options.target,
+                RemoveTarget::Workspace(WorkspaceTarget::Id(id.to_owned()))
+            );
+            assert!(options.images);
+            assert!(options.no_confirm);
+        }
+    }
+
+    #[test]
+    fn workspace_id_conflicts_with_path_and_all_workspaces() {
+        for command in ["down", "remove", "rm"] {
+            let error =
+                Cli::try_parse_from(["decune", command, "--workspace-id", "123456abcdef", "."])
+                    .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+        }
+        for command in ["remove", "rm"] {
+            let error = Cli::try_parse_from([
+                "decune",
+                command,
+                "--all-workspaces",
+                "--workspace-id",
+                "123456abcdef",
+            ])
+            .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_workspace_ids() {
+        for command in ["down", "remove", "rm"] {
+            for id in [
+                "",
+                "123456abcde",
+                "123456abcdef0",
+                "123456ABCDEF",
+                "123456abcdeg",
+                "../123456789",
+            ] {
+                let error =
+                    Cli::try_parse_from(["decune", command, "--workspace-id", id]).unwrap_err();
+                assert_eq!(error.kind(), ErrorKind::ValueValidation, "{command} {id:?}");
+            }
+        }
     }
 
     #[test]
     fn parses_remove_all_workspaces_for_remove_and_rm() {
         for command in ["remove", "rm"] {
-            let cli = Cli::parse_from(["decune", command, "--all-workspaces", "--no-confirm"]);
-            let Commands::Remove(args) = cli.command else {
-                panic!("expected remove command");
-            };
-
-            assert!(args.all_workspaces);
-            assert_eq!(args.workspace, None);
-            assert!(args.no_confirm);
+            let options =
+                parse_remove_options(&["decune", command, "--all-workspaces", "--no-confirm"]);
+            assert_eq!(options.target, RemoveTarget::AllWorkspaces);
+            assert!(options.no_confirm);
         }
     }
 
@@ -1129,13 +1224,22 @@ mod tests {
     }
 
     #[test]
-    fn down_timeout_defaults_to_ten_seconds() {
+    fn down_and_remove_default_to_current_directory() {
         let cli = Cli::parse_from(["decune", "down"]);
         let Commands::Down(args) = cli.command else {
             panic!("expected down command");
         };
 
         assert_eq!(args.timeout, 10);
+        assert_eq!(
+            WorkspaceTarget::from(args.selector),
+            WorkspaceTarget::Path(PathBuf::from("."))
+        );
+
+        assert_eq!(
+            parse_remove_options(&["decune", "remove"]).target,
+            RemoveTarget::Workspace(WorkspaceTarget::Path(PathBuf::from(".")))
+        );
     }
 
     #[test]
