@@ -96,6 +96,10 @@ CLI のテストで fake のホストコマンドを `PATH` に置く場合は�
 
 Docker を使うテストを含む全体検証には、Docker デーモンと Docker Compose v2 プラグインへ接続できる環境が必要です。
 
+`tests/cli` の `decune()` と `decune_process()` は、テストスレッドごとに `XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`XDG_CACHE_HOME`、`XDG_RUNTIME_DIR` を一時ディレクトリに向けます。同じテストの `up` や `down` は状態を共有します。別のスレッドで実行する場合は、コマンドをテスト側で作ってから渡してください。Docker の接続設定を使えるように、既定では `HOME` を引き継ぎます。
+
+ホストの global decune config や `gh` の認証状態を変更する必要はありません。既定では `gh auth token` に失敗する fake の `gh` を `PATH` の先頭に置き、GitHub のトークン環境変数と `SSH_AUTH_SOCK` を子プロセスから除きます。GitHub の認証を試すテストでは `fake_gh_path` で用意した `PATH` を指定してください。SSH agent の転送を試すテストでは `SSH_AUTH_SOCK` にテスト用のソケットを指定してください。
+
 ```sh
 cargo run --locked -p xtask -- workspace-test
 cargo run --locked -p xtask -- compose-integration

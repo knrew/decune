@@ -2,10 +2,10 @@ use std::{
     ffi::OsString,
     fmt::{Debug, Display, Write as _},
     net::TcpListener,
-    ops::{Deref, DerefMut},
+    process::Command as ProcessCommand,
 };
 
-use assert_cmd::Command;
+use assert_cmd::{Command, cargo::CommandCargoExt as _};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -59,24 +59,7 @@ struct FakeContainerToolsManifestEntry {
     sha256: String,
 }
 
-pub(crate) struct TestCommand {
-    command: Command,
-    gh_config: support::TempWorkspace,
-}
-
-impl Deref for TestCommand {
-    type Target = Command;
-
-    fn deref(&self) -> &Self::Target {
-        &self.command
-    }
-}
-
-impl DerefMut for TestCommand {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.command
-    }
-}
+pub type TestCommand = Command;
 
 // Clippy's allow-*-in-tests settings do not apply to shared integration-test
 // helpers, so these keep setup failures as test failures without local allows.
@@ -139,11 +122,35 @@ pub fn available_localhost_port() -> u16 {
     port
 }
 
-pub(crate) fn decune() -> TestCommand {
-    let gh_config = support::TempWorkspace::new().must();
-    let mut command = Command::cargo_bin("decune").must();
+thread_local! {
+    static RUNTIME_DIR: tempfile::TempDir = tempfile::tempdir_in("/tmp").must();
+    static TEST_WORKSPACE: support::TempWorkspace = {
+        let workspace = support::TempWorkspace::new().must();
+        workspace
+            .write_executable("bin/gh", "#!/bin/sh\nexit 1\n")
+            .must();
+        workspace
+    };
+}
+
+fn default_path() -> OsString {
+    TEST_WORKSPACE.with(|temp| support::path_with_prepended(temp.path().join("bin")).must())
+}
+
+pub fn decune_process() -> ProcessCommand {
+    let mut command = ProcessCommand::cargo_bin("decune").must();
+    TEST_WORKSPACE.with(|workspace| {
+        command
+            .env("XDG_CONFIG_HOME", workspace.create_dir("config").must())
+            .env("XDG_STATE_HOME", workspace.create_dir("state").must())
+            .env("XDG_CACHE_HOME", workspace.create_dir("cache").must())
+            .env("GH_CONFIG_DIR", workspace.create_dir("gh").must());
+    });
+    RUNTIME_DIR.with(|dir| {
+        command.env("XDG_RUNTIME_DIR", dir.path());
+    });
     command
-        .env("GH_CONFIG_DIR", gh_config.path())
+        .env("PATH", default_path())
         .env(
             DECUNE_FAKE_COMPOSE_CAPABILITIES_ENV,
             fake_compose_capabilities_script_path(),
@@ -152,11 +159,16 @@ pub(crate) fn decune() -> TestCommand {
             DECUNE_DOCKER_RESOURCE_LOCK_ENV,
             locks::docker_resource_lock_path(),
         )
+        .env_remove("SSH_AUTH_SOCK")
         .env_remove("GH_TOKEN")
         .env_remove("GITHUB_TOKEN")
         .env_remove("GH_ENTERPRISE_TOKEN")
         .env_remove("GITHUB_ENTERPRISE_TOKEN");
-    TestCommand { command, gh_config }
+    command
+}
+
+pub fn decune() -> TestCommand {
+    Command::from_std(decune_process())
 }
 
 #[test]
@@ -195,17 +207,6 @@ pub fn write_multiple_dotfile_skeleton_sources(workspace: &support::TempWorkspac
     }
 }
 
-#[test]
-fn decune_command_removes_gh_config_directory_on_drop() {
-    let command = decune();
-    let gh_config_path = command.gh_config.path().to_path_buf();
-    assert!(gh_config_path.is_dir());
-
-    drop(command);
-
-    assert!(!gh_config_path.exists());
-}
-
 pub(crate) fn symlink_host_executable_into_path(name: &str, path_dir: &Path) -> PathBuf {
     let source = find_host_executable(name).must_msg(format_args!(
         "host executable was not found in PATH: {name}"
@@ -239,7 +240,7 @@ pub(crate) fn fake_git_path(workspace: &support::TempWorkspace, fixture: &str) -
     fake_command_path(workspace, "git", fixture)
 }
 
-pub(crate) fn fake_path_with_commands(
+pub fn fake_path_with_commands(
     workspace: &support::TempWorkspace,
     fixtures: &[(&str, &str)],
 ) -> OsString {
@@ -252,7 +253,8 @@ pub(crate) fn fake_path_with_commands(
             .must();
     }
 
-    support::path_with_prepended(bin_dir).must()
+    let path = default_path();
+    std::env::join_paths(std::iter::once(bin_dir).chain(std::env::split_paths(&path))).must()
 }
 
 pub(crate) fn fake_container_tools_bundle(workspace: &support::TempWorkspace) -> PathBuf {
@@ -310,25 +312,26 @@ mod tests {
 
     use super::*;
 
-    fn command_env(key: &str) -> OsString {
-        decune()
+    fn command_env<'a>(command: &'a TestCommand, key: &str) -> &'a std::ffi::OsStr {
+        command
             .get_envs()
             .find(|(name, _)| *name == key)
             .and_then(|(_, value)| value)
-            .map(OsString::from)
-            .unwrap_or_else(|| test_fail(format_args!("decune must set {key}")))
+            .must_msg(format_args!("decune must set {key}"))
     }
 
     #[test]
     fn decune_commands_share_temporary_roots_only_within_a_test() {
         let roots = || {
+            let command = decune();
             [
                 "XDG_CONFIG_HOME",
                 "XDG_STATE_HOME",
                 "XDG_CACHE_HOME",
                 "XDG_RUNTIME_DIR",
+                "GH_CONFIG_DIR",
             ]
-            .map(|key| PathBuf::from(command_env(key)))
+            .map(|key| PathBuf::from(command_env(&command, key)))
         };
         let current = roots();
         assert!(current.iter().all(|path| path.is_dir()));
@@ -353,7 +356,7 @@ mod tests {
             assert_ne!(Some(&executable), find_host_executable("gh").as_ref());
             Command::new(executable).args(["auth", "token"]).assert()
         };
-        gh(&command_env("PATH")).failure().stdout("");
+        gh(command_env(&decune(), "PATH")).failure().stdout("");
         gh(&docker_path).failure().stdout("");
 
         let path = fake_gh_path(&tools, "cli/fake-bin/gh-auth-token.sh");

@@ -236,22 +236,14 @@ impl ContainerCliWorkspace {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(assert_cmd::cargo::cargo_bin("decune"));
+        let mut command = decune_process();
         command
             .env("XDG_STATE_HOME", self.roots.state())
             .env("XDG_CACHE_HOME", self.roots.cache())
             .env("XDG_CONFIG_HOME", self.roots.config())
             .env("XDG_RUNTIME_DIR", self.roots.runtime())
             .env("GH_CONFIG_DIR", self.roots.gh())
-            .env(
-                "DECUNE_FAKE_COMPOSE_CAPABILITIES",
-                fake_compose_capabilities_script_path(),
-            )
-            .env_remove("DECUNE_CONTAINER_TOOLS_DIR")
-            .env_remove("GH_TOKEN")
-            .env_remove("GITHUB_TOKEN")
-            .env_remove("GH_ENTERPRISE_TOKEN")
-            .env_remove("GITHUB_ENTERPRISE_TOKEN");
+            .env_remove("DECUNE_CONTAINER_TOOLS_DIR");
         command
     }
 
