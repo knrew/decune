@@ -408,6 +408,8 @@ mod tests {
                 remote_user: "vscode".to_owned(),
                 remote_user_home: Some(forbidden[1].to_owned()),
                 remote_user_shell: Some(forbidden[2].to_owned()),
+                shell_override: None,
+                config_changed: false,
                 workspace_folder: "/workspaces/project".to_owned(),
                 user_env_probe: UserEnvProbeSnapshot::LoginInteractiveShell,
                 sensitive_container_env_keys: vec![forbidden[3].to_owned()],

@@ -402,7 +402,7 @@ pub(super) fn state_container_snapshot(
     }
 }
 
-const fn workspace_mode_snapshot(
+pub(super) const fn workspace_mode_snapshot(
     source: Option<&ResolvedDevcontainerSource>,
 ) -> WorkspaceModeSnapshot {
     match source {

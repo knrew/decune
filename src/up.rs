@@ -29,7 +29,7 @@ use lifecycle::{
     HostDaemonSessionMode, prepare_up_lifecycle, report_up_success, run_attach_lifecycle_for_up,
     run_container_start_lifecycle_for_up, start_host_daemon_for_up,
 };
-use start::ensure_container_started;
+use start::{Startup, ensure_container_started};
 
 pub(in crate::up) use mounts::{
     WorkspaceLocationValidation, resolve_workspace_location, static_mount_variable_context,
@@ -51,11 +51,15 @@ const SHUTDOWN_STOP_TIMEOUT_SECONDS: i32 = 10;
 
 pub(crate) async fn run_detached_up(options: UpOptions) -> Result<UpOutcome> {
     let start_time = std::time::Instant::now();
-    let started = Box::pin(ensure_container_started(
+    let started = match Box::pin(ensure_container_started(
         options,
         ForwardingResolution::IgnoreDetached,
     ))
-    .await?;
+    .await?
+    {
+        Startup::Current(started) => started,
+        Startup::Recorded(recorded) => return Ok(recorded.outcome),
+    };
     warn_about_detached_forwarding(&started.plan);
     let _host_daemon = start_host_daemon_for_up(&started, HostDaemonSessionMode::Detached).await?;
     reconcile_container_cli_symlink(
@@ -77,11 +81,15 @@ pub(crate) async fn run_detached_up(options: UpOptions) -> Result<UpOutcome> {
 
 pub(crate) async fn run_attached_up(options: UpOptions) -> Result<i32> {
     let start_time = std::time::Instant::now();
-    let started = Box::pin(ensure_container_started(
+    let started = match Box::pin(ensure_container_started(
         options,
         ForwardingResolution::Resolve,
     ))
-    .await?;
+    .await?
+    {
+        Startup::Current(started) => started,
+        Startup::Recorded(recorded) => return recorded.attach().await.map(clamp_exit_code),
+    };
     let _host_daemon = start_host_daemon_for_up(&started, HostDaemonSessionMode::Attached).await?;
     reconcile_container_cli_symlink(
         started.client.cli(),

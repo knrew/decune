@@ -92,6 +92,7 @@ mod container;
 mod credentials;
 mod feature_entrypoint;
 mod listing;
+mod recorded;
 mod reuse;
 mod state_sync;
 #[cfg(test)]
@@ -126,6 +127,7 @@ use listing::{
     list_compose_project_containers, list_existing_compose_project_published_ports,
     list_external_running_container_published_ports,
 };
+use recorded::recorded_startup;
 use reuse::{
     ExistingContainerReusePolicy, compose_service_forward_requires_recreate,
     recreate_existing_containers, should_reuse_existing_container,
@@ -137,10 +139,21 @@ use state_sync::{
     sync_started_compose_state, write_reused_started_state,
 };
 
+pub(in crate::up) enum Startup {
+    Current(Box<StartedUpContainer>),
+    Recorded(Box<recorded::RecordedUp>),
+}
+
+impl Startup {
+    fn current(started: StartedUpContainer) -> Self {
+        Self::Current(Box::new(started))
+    }
+}
+
 pub(in crate::up) async fn ensure_container_started(
     options: UpOptions,
     forwarding_resolution: ForwardingResolution,
-) -> Result<StartedUpContainer> {
+) -> Result<Startup> {
     let workspace = Workspace::resolve(&options.workspace)?;
     let preliminary_plan = build_preliminary_up_plan_with_forwarding_resolution(
         &workspace,
@@ -174,7 +187,7 @@ async fn ensure_compose_project_started(
     preliminary_plan: UpPlan,
     options: UpOptions,
     forwarding_resolution: ForwardingResolution,
-) -> Result<StartedUpContainer> {
+) -> Result<Startup> {
     validate_compose_canonical_model(&preliminary_plan).await?;
     Box::pin(start_compose_project(
         workspace,
@@ -193,7 +206,7 @@ async fn try_start_existing_image_container(
     forwarding_resolution: ForwardingResolution,
     plan_resolution: UpPlanResolution,
     containers: &[UpContainerSummary],
-) -> Result<Option<StartedUpContainer>> {
+) -> Result<Option<Startup>> {
     if options.reuse.rebuild || containers.is_empty() {
         return Ok(None);
     }
@@ -236,6 +249,11 @@ async fn try_start_existing_image_container(
     ))
     .await?;
     let existing_plan = finalized.plan;
+    if let Some(recorded) =
+        recorded_startup(client, workspace, &existing_plan, options, containers).await?
+    {
+        return Ok(Some(recorded));
+    }
     let platform =
         container_tool_platform_for_plan(client, &existing_plan, existing_container_image).await?;
     let (existing_plan, credentials) =
@@ -262,6 +280,7 @@ async fn try_start_existing_image_container(
                 LifecycleRunPath::Running,
                 credentials,
             )
+            .map(Startup::current)
             .map(Some)
         }
         ExistingContainerDecision::StartStopped { id, name } => {
@@ -269,7 +288,7 @@ async fn try_start_existing_image_container(
             let (outcome, state) =
                 start_stopped_existing_container(client, workspace, &existing_plan, id, name)
                     .await?;
-            Ok(Some(started_up_container_with_state(
+            let started = started_up_container_with_state(
                 client.clone(),
                 workspace.clone(),
                 existing_plan,
@@ -277,7 +296,8 @@ async fn try_start_existing_image_container(
                 LifecycleRunPath::Started,
                 credentials,
                 state,
-            )))
+            );
+            Ok(Some(Startup::current(started)))
         }
         ExistingContainerDecision::Create | ExistingContainerDecision::Recreate { .. } => Ok(None),
     }
@@ -288,7 +308,7 @@ async fn ensure_image_container_started(
     preliminary_plan: UpPlan,
     options: UpOptions,
     forwarding_resolution: ForwardingResolution,
-) -> Result<StartedUpContainer> {
+) -> Result<Startup> {
     let plan_resolution = UpPlanResolution::new(
         forwarding_resolution,
         options.build.update_features,
@@ -332,6 +352,7 @@ async fn ensure_image_container_started(
         finalized,
     ))
     .await
+    .map(Startup::current)
 }
 
 struct FinalizedImageStart {

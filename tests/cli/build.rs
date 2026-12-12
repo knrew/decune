@@ -264,7 +264,7 @@ fn dockerfile_up_pull_does_not_pass_pull_to_generated_feature_layer() {
 }
 
 #[test]
-fn up_detach_rejects_changed_dockerfile_build_context_before_reuse() {
+fn up_detach_warns_on_changed_dockerfile_build_context_before_reuse() {
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -334,11 +334,12 @@ fn up_detach_rejects_changed_dockerfile_build_context_before_reuse() {
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
-            .failure()
+            .success()
             .stdout(predicate::str::is_empty())
             .stderr(predicate::str::contains(
-                "Dev container configuration changed. Run decune rebuild to recreate it.",
-            ));
+                "Warning: Dev container configuration changed",
+            ))
+            .stderr(predicate::str::contains("Run decune rebuild"));
     });
 
     runtime.block_on(async {

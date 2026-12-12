@@ -8,9 +8,10 @@ use crate::{
         exec::{ExecCommandSpec, exec_capture_output, resolve_exec_env, run_attached_exec_stdio},
         user::resolve_remote_user,
     },
+    exec::ExecEnvironment,
     terminal::StdioTerminals,
     up::{
-        exec_target::resolve_up_exec_target,
+        exec_target::{UpExecTarget, resolve_up_exec_target},
         mounts::mount_variable_context,
         shell::{first_successful_shell_candidate, shell_command_candidates},
         types::UpPlan,
@@ -57,21 +58,42 @@ pub(in crate::up) async fn attach_shell(
         &probe_redactions,
     )
     .await?;
-    let command = if let Some(shell) = plan
-        .config
-        .shell
-        .as_deref()
+    run_shell(
+        client,
+        &target,
+        plan.config.shell.as_deref(),
+        remote_user.shell.as_deref(),
+        remote_user.user,
+        plan.workspace_folder.clone(),
+        ExecEnvironment {
+            env,
+            redactions: remote_env_redactions,
+        },
+    )
+    .await
+}
+
+pub(super) async fn run_shell(
+    client: &DockerClient,
+    target: &UpExecTarget,
+    config_shell: Option<&str>,
+    login_shell: Option<&str>,
+    user: String,
+    working_dir: String,
+    environment: ExecEnvironment,
+) -> Result<i64> {
+    let command = if let Some(shell) = config_shell
         .map(str::trim)
         .filter(|shell| !shell.is_empty())
     {
         shell.to_owned()
     } else {
-        let candidates = shell_command_candidates(None, remote_user.shell.as_deref());
+        let candidates = shell_command_candidates(None, login_shell);
         first_successful_shell_candidate(candidates, |command| {
             let container_id = target.id.clone();
-            let env = env.clone();
-            let redactions = remote_env_redactions.clone();
-            let user = remote_user.user.clone();
+            let env = environment.env.clone();
+            let redactions = environment.redactions.clone();
+            let user = user.clone();
 
             async move {
                 let output = exec_capture_output(
@@ -109,20 +131,13 @@ pub(in crate::up) async fn attach_shell(
             )
         })?
     };
-    let spec = {
-        let env = env.clone();
-        let redactions = remote_env_redactions.clone();
-        let user = remote_user.user.clone();
-        let working_dir = plan.workspace_folder.clone();
-
-        ExecCommandSpec {
-            command: vec![command],
-            user: Some(user),
-            working_dir: Some(working_dir),
-            env,
-            redactions,
-            tty: StdioTerminals::detect().allocates_shell_tty(),
-        }
+    let spec = ExecCommandSpec {
+        command: vec![command],
+        user: Some(user),
+        working_dir: Some(working_dir),
+        env: environment.env,
+        redactions: environment.redactions,
+        tty: StdioTerminals::detect().allocates_shell_tty(),
     };
 
     run_attached_exec_stdio(client, &target.id, &spec).await

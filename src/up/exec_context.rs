@@ -51,6 +51,13 @@ fn exec_context_state(
         remote_user: remote_user.user.clone(),
         remote_user_home: remote_user.home.clone(),
         remote_user_shell: remote_user.shell.clone(),
+        shell_override: plan
+            .config
+            .shell
+            .as_deref()
+            .and_then(crate::text::non_empty_trimmed)
+            .map(str::to_owned),
+        config_changed: false,
         workspace_folder: plan.workspace_folder.clone(),
         user_env_probe: effective_user_env_probe(plan.config.devcontainer.user_env_probe).into(),
         sensitive_container_env_keys: plan
@@ -93,6 +100,7 @@ mod tests {
     fn exec_context_records_the_shell_context_of_the_up() {
         let mut plan = test_up_plan_with_image_source("alpine:3.20");
         plan.workspace_folder = "/workspaces/app".to_owned();
+        plan.config.shell = Some(" /opt/bin/project-shell ".to_owned());
         plan.config.devcontainer.user_env_probe = Some(ResolvedUserEnvProbe::LoginShell);
         plan.config.devcontainer.remote_env =
             BTreeMap::from([("HOME_BIN".to_owned(), "${remoteUserHome}/bin".to_owned())]);
@@ -110,6 +118,10 @@ mod tests {
         assert_eq!(context.remote_user, "1000:1000");
         assert_eq!(context.remote_user_home.as_deref(), Some("/home/vscode"));
         assert_eq!(context.remote_user_shell.as_deref(), Some("/bin/zsh"));
+        assert_eq!(
+            context.shell_override.as_deref(),
+            Some("/opt/bin/project-shell")
+        );
         assert_eq!(context.workspace_folder, "/workspaces/app");
         assert_eq!(context.user_env_probe, UserEnvProbeSnapshot::LoginShell);
         assert_eq!(

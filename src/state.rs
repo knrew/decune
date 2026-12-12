@@ -62,6 +62,10 @@ pub(crate) struct ExecContextState {
     pub(crate) remote_user_home: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) remote_user_shell: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) shell_override: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) config_changed: bool,
     pub(crate) workspace_folder: String,
     pub(crate) user_env_probe: UserEnvProbeSnapshot,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1197,6 +1201,8 @@ last_started_at = "unix:2"
             remote_user: "1000:1000".to_owned(),
             remote_user_home: Some("/home/vscode".to_owned()),
             remote_user_shell: None,
+            shell_override: None,
+            config_changed: false,
             workspace_folder: "/workspaces/project".to_owned(),
             user_env_probe: UserEnvProbeSnapshot::LoginInteractiveShell,
             sensitive_container_env_keys: vec!["NPM_TOKEN".to_owned()],

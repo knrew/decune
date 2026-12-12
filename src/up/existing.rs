@@ -55,6 +55,13 @@ impl CredentialRuntimeMountPolicy {
     }
 }
 
+pub(super) const CONFIG_CHANGED_ERROR: &str =
+    "Dev container configuration changed. Run decune rebuild to recreate it.";
+
+pub(super) fn config_changed(container: &UpContainerSummary, expected_hash: &str) -> bool {
+    existing_container_config_hash(container) != Some(expected_hash)
+}
+
 pub(crate) fn decide_existing_container(
     containers: &[UpContainerSummary],
     expected_config_hash: &str,
@@ -75,8 +82,8 @@ pub(crate) fn decide_existing_container(
         return Ok(ExistingContainerDecision::Create);
     };
 
-    if container.config_hash.as_deref() != Some(expected_config_hash) {
-        bail!("Dev container configuration changed. Run decune rebuild to recreate it.");
+    if config_changed(container, expected_config_hash) {
+        bail!(CONFIG_CHANGED_ERROR);
     }
 
     if !container_matches_credential_mount_policy(container, mount_policy) {
