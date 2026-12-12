@@ -352,16 +352,16 @@ where
 {
     let (name, default) = split_env_expression(expression, "localEnv")?;
 
-    Ok(match local_env(name)? {
-        Some(value) => ExpandedString {
-            value: value.clone(),
-            redactions: vec![value],
-        },
-        None => ExpandedString {
+    Ok(local_env(name)?.map_or_else(
+        || ExpandedString {
             value: default.unwrap_or("").to_owned(),
             redactions: Vec::new(),
         },
-    })
+        |value| ExpandedString {
+            value: value.clone(),
+            redactions: vec![value],
+        },
+    ))
 }
 
 fn resolve_local_env<F>(expression: &str, local_env: &mut F) -> Result<String>
