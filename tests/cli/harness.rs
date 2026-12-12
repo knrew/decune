@@ -310,6 +310,56 @@ mod tests {
 
     use super::*;
 
+    fn command_env(key: &str) -> OsString {
+        decune()
+            .get_envs()
+            .find(|(name, _)| *name == key)
+            .and_then(|(_, value)| value)
+            .map(OsString::from)
+            .unwrap_or_else(|| test_fail(format_args!("decune must set {key}")))
+    }
+
+    #[test]
+    fn decune_commands_share_temporary_roots_only_within_a_test() {
+        let roots = || {
+            [
+                "XDG_CONFIG_HOME",
+                "XDG_STATE_HOME",
+                "XDG_CACHE_HOME",
+                "XDG_RUNTIME_DIR",
+            ]
+            .map(|key| PathBuf::from(command_env(key)))
+        };
+        let current = roots();
+        assert!(current.iter().all(|path| path.is_dir()));
+        assert_eq!(current, roots());
+
+        let other = std::thread::spawn(roots).join().unwrap();
+        for path in other {
+            assert!(!current.contains(&path));
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn only_an_explicit_gh_fixture_can_supply_a_token() {
+        let tools = support::TempWorkspace::new().unwrap();
+        let docker_path = fake_docker_path(&tools, "cli/fake-bin/docker-empty-status.sh");
+        let gh = |path: &std::ffi::OsStr| {
+            let executable = std::env::split_paths(path)
+                .map(|dir| dir.join("gh"))
+                .find(|candidate| candidate.is_file())
+                .expect("test PATH must provide gh");
+            assert_ne!(Some(&executable), find_host_executable("gh").as_ref());
+            Command::new(executable).args(["auth", "token"]).assert()
+        };
+        gh(&command_env("PATH")).failure().stdout("");
+        gh(&docker_path).failure().stdout("");
+
+        let path = fake_gh_path(&tools, "cli/fake-bin/gh-auth-token.sh");
+        gh(&path).success().stdout("github-test-secret\n");
+    }
+
     #[test]
     fn fake_container_tools_bundle_matches_complete_external_contract() {
         let workspace = support::TempWorkspace::new().must();
