@@ -219,10 +219,6 @@ impl ExecWorkspace {
             .must()
     }
 
-    fn container_path_exists(&self, path: &str) -> bool {
-        docker_status(["exec", &self.container_id(), "test", "-e", path]).is_ok()
-    }
-
     fn run(&self, body: impl FnOnce(&Self) + std::panic::UnwindSafe) {
         with_clean_workspace_containers_and_images(&self.root, || body(self));
     }
@@ -299,23 +295,42 @@ fn exec_returns_the_exit_code_of_the_command() {
     });
 }
 
-// A remoteEnv reference to a local variable that is unset when `exec` runs is an error, and
-// the command does not run.
+// Alpine's printenv prints a newline for an empty value and exits with 1 for a missing key.
 #[test]
-fn exec_fails_without_running_when_remote_env_reference_is_unset() {
+fn exec_sets_remote_env_to_empty_when_local_env_is_unset_after_up() {
     let workspace = ExecWorkspace::from_fixture(RECORDED_CONTEXT_FIXTURE);
     workspace.run(|workspace| {
         workspace.up_detach();
 
         workspace
-            .exec(&["touch", "/tmp/decune-exec-ran"])
+            .exec(&["printenv", "DECUNE_LOCAL"])
             .env_remove("DECUNE_TEST_EXEC_LOCAL")
+            .assert()
+            .success()
+            .stdout("\n");
+    });
+}
+
+// Docker fixes the container environment at creation, so change the recorded reference after up.
+#[test]
+fn exec_rejects_an_unset_container_env_reference_without_running_the_command() {
+    let workspace = ExecWorkspace::from_fixture(RECORDED_CONTEXT_FIXTURE);
+    workspace.run(|workspace| {
+        workspace.up_detach();
+        let state_file = workspace.roots.state_file(&workspace.root);
+        let mut state: toml::Value = toml::from_str(&fs::read_to_string(&state_file).must()).must();
+        state["exec_context"]["remote_env"]["DECUNE_LOCAL"] =
+            toml::Value::String("${containerEnv:DECUNE_TEST_EXEC_MISSING}".to_owned());
+        fs::write(state_file, toml::to_string(&state).must()).must();
+
+        let marker = "/tmp/decune-exec-ran";
+        workspace
+            .exec(&["touch", marker])
             .assert()
             .code(1)
             .stdout(predicate::str::is_empty())
-            .stderr(predicate::str::contains("DECUNE_TEST_EXEC_LOCAL"));
-
-        assert!(!workspace.container_path_exists("/tmp/decune-exec-ran"));
+            .stderr(predicate::str::contains("DECUNE_TEST_EXEC_MISSING"));
+        docker_status(["exec", &workspace.container_id(), "test", "!", "-e", marker]).must();
     });
 }
 

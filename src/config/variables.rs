@@ -352,22 +352,16 @@ where
 {
     let (name, default) = split_env_expression(expression, "localEnv")?;
 
-    local_env(name)?.map_or_else(
-        || {
-            default
-                .map(|value| ExpandedString {
-                    value: value.to_owned(),
-                    redactions: Vec::new(),
-                })
-                .ok_or_else(|| anyhow!("Local environment variable is not set: {name}"))
+    Ok(local_env(name)?.map_or_else(
+        || ExpandedString {
+            value: default.unwrap_or("").to_owned(),
+            redactions: Vec::new(),
         },
-        |value| {
-            Ok(ExpandedString {
-                value: value.clone(),
-                redactions: vec![value],
-            })
+        |value| ExpandedString {
+            value: value.clone(),
+            redactions: vec![value],
         },
-    )
+    ))
 }
 
 fn resolve_local_env<F>(expression: &str, local_env: &mut F) -> Result<String>
@@ -376,14 +370,7 @@ where
 {
     let (name, default) = split_env_expression(expression, "localEnv")?;
 
-    local_env(name)?.map_or_else(
-        || {
-            default
-                .map(str::to_owned)
-                .ok_or_else(|| anyhow!("Local environment variable is not set: {name}"))
-        },
-        Ok,
-    )
+    Ok(local_env(name)?.unwrap_or_else(|| default.unwrap_or("").to_owned()))
 }
 
 fn split_env_expression<'a>(
@@ -667,6 +654,17 @@ ${devcontainerId}:${uid}:${gid}:${remoteUser}:${remoteUserHome}",
     }
 
     #[test]
+    fn empty_local_env_value_takes_precedence_over_default() {
+        let expression = "${localEnv:VAR:fallback}";
+        assert_eq!(expand_with_env(expression, &[("VAR", "")]).unwrap(), "");
+
+        let values = BTreeMap::from([("OPTIONAL".to_owned(), expression.to_owned())]);
+        let expanded =
+            expand_env_map_tracked_with(&values, &context(), |_| Ok(Some(String::new()))).unwrap();
+        assert_eq!(expanded.values["OPTIONAL"], "");
+    }
+
+    #[test]
     fn local_env_default_may_contain_colons() {
         let expanded =
             expand_with_env("${localEnv:DECUNE_MISSING:fallback:with:colon}", &[]).unwrap();
@@ -689,6 +687,22 @@ ${devcontainerId}:${uid}:${gid}:${remoteUser}:${remoteUserHome}",
             expand_variables("${containerEnv:MISSING:fallback:with:colon}", &context).unwrap();
 
         assert_eq!(expanded, "fallback:with:colon");
+    }
+
+    #[test]
+    fn empty_container_env_value_takes_precedence_over_default() {
+        let context = context_with_container_env(&[("VAR", "")]);
+        let expanded = expand_variables("${containerEnv:VAR:fallback}", &context).unwrap();
+
+        assert_eq!(expanded, "");
+    }
+
+    #[test]
+    fn missing_container_env_accepts_an_empty_default() {
+        let context = context_with_container_env(&[]);
+        let expanded = expand_variables("${containerEnv:MISSING:}", &context).unwrap();
+
+        assert_eq!(expanded, "");
     }
 
     #[test]
@@ -736,13 +750,25 @@ ${devcontainerId}:${uid}:${gid}:${remoteUser}:${remoteUserHome}",
     }
 
     #[test]
-    fn missing_local_env_without_default_is_rejected() {
-        let error = expand_with_env("${localEnv:DECUNE_MISSING}", &[]).unwrap_err();
+    fn missing_local_env_expands_to_an_empty_string() {
+        let expanded = expand_with_env("a${localEnv:DECUNE_MISSING}b", &[]).unwrap();
 
-        assert_eq!(
-            error.to_string(),
-            "Local environment variable is not set: DECUNE_MISSING"
-        );
+        assert_eq!(expanded, "ab");
+    }
+
+    #[test]
+    fn tracked_env_uses_defaults_for_missing_local_env() {
+        for (expression, expected) in [
+            ("${localEnv:VAR}", ""),
+            ("${localEnv:VAR:}", ""),
+            ("${localEnv:VAR:fallback}", "fallback"),
+        ] {
+            let values = BTreeMap::from([("OPTIONAL".to_owned(), expression.to_owned())]);
+            let expanded = expand_env_map_tracked_with(&values, &context(), |_| Ok(None)).unwrap();
+
+            assert_eq!(expanded.values["OPTIONAL"], expected, "{expression}");
+            assert!(!expanded.sensitive.contains_key("OPTIONAL"));
+        }
     }
 
     #[test]
