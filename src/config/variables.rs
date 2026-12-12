@@ -736,13 +736,25 @@ ${devcontainerId}:${uid}:${gid}:${remoteUser}:${remoteUserHome}",
     }
 
     #[test]
-    fn missing_local_env_without_default_is_rejected() {
-        let error = expand_with_env("${localEnv:DECUNE_MISSING}", &[]).unwrap_err();
+    fn missing_local_env_expands_to_an_empty_string() {
+        let expanded = expand_with_env("a${localEnv:DECUNE_MISSING}b", &[]).unwrap();
 
-        assert_eq!(
-            error.to_string(),
-            "Local environment variable is not set: DECUNE_MISSING"
-        );
+        assert_eq!(expanded, "ab");
+    }
+
+    #[test]
+    fn tracked_env_uses_defaults_for_missing_local_env() {
+        for (expression, expected) in [
+            ("${localEnv:VAR}", ""),
+            ("${localEnv:VAR:}", ""),
+            ("${localEnv:VAR:fallback}", "fallback"),
+        ] {
+            let values = BTreeMap::from([("OPTIONAL".to_owned(), expression.to_owned())]);
+            let expanded = expand_env_map_tracked_with(&values, &context(), |_| Ok(None)).unwrap();
+
+            assert_eq!(expanded.values["OPTIONAL"], expected, "{expression}");
+            assert!(!expanded.sensitive.contains_key("OPTIONAL"));
+        }
     }
 
     #[test]

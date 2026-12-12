@@ -219,10 +219,6 @@ impl ExecWorkspace {
             .must()
     }
 
-    fn container_path_exists(&self, path: &str) -> bool {
-        docker_status(["exec", &self.container_id(), "test", "-e", path]).is_ok()
-    }
-
     fn run(&self, body: impl FnOnce(&Self) + std::panic::UnwindSafe) {
         with_clean_workspace_containers_and_images(&self.root, || body(self));
     }
@@ -299,23 +295,18 @@ fn exec_returns_the_exit_code_of_the_command() {
     });
 }
 
-// A remoteEnv reference to a local variable that is unset when `exec` runs is an error, and
-// the command does not run.
 #[test]
-fn exec_fails_without_running_when_remote_env_reference_is_unset() {
+fn exec_sets_remote_env_to_empty_when_local_env_is_unset_after_up() {
     let workspace = ExecWorkspace::from_fixture(RECORDED_CONTEXT_FIXTURE);
     workspace.run(|workspace| {
         workspace.up_detach();
 
         workspace
-            .exec(&["touch", "/tmp/decune-exec-ran"])
+            .exec(&["printenv", "DECUNE_LOCAL"])
             .env_remove("DECUNE_TEST_EXEC_LOCAL")
             .assert()
-            .code(1)
-            .stdout(predicate::str::is_empty())
-            .stderr(predicate::str::contains("DECUNE_TEST_EXEC_LOCAL"));
-
-        assert!(!workspace.container_path_exists("/tmp/decune-exec-ran"));
+            .success()
+            .stdout("\n");
     });
 }
 
