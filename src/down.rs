@@ -31,8 +31,8 @@ use crate::{
     ui,
     up::{ForwardingResolution, build_up_plan_with_forwarding_resolution},
     workspace::{
-        Workspace, decune_state_root, is_valid_workspace_id, runtime_dir_for_workspace_id,
-        safe_workspace_slug_for_name, state_dir_for_workspace_id,
+        Workspace, WorkspaceId, decune_state_root, is_valid_workspace_id,
+        runtime_dir_for_workspace_id, safe_workspace_slug_for_name, state_dir_for_workspace_id,
     },
 };
 
@@ -41,7 +41,7 @@ const DEFAULT_STOP_TIMEOUT_SECONDS: i32 = 10;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceTarget {
     Path(PathBuf),
-    Id(String),
+    Id(WorkspaceId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,7 +184,10 @@ pub async fn run_remove(options: RemoveOptions) -> Result<()> {
             .await?;
             confirm_remove(
                 options.no_confirm,
-                &format!("decune-managed resources for workspace ID {id}"),
+                &format!(
+                    "decune-managed resources for workspace id {}",
+                    plan.workspace_id
+                ),
             )?;
             remove_workspace_plan(&client, plan).await
         }
@@ -303,9 +306,10 @@ async fn run_remove_all_workspaces(images: bool, no_confirm: bool) -> Result<()>
 
 async fn discover_workspace_plan(
     client: &DockerClient,
-    workspace_id: &str,
+    id: &WorkspaceId,
     command: LifecycleCommand,
 ) -> Result<WorkspaceRemovalPlan> {
+    let workspace_id = id.as_str();
     let mut plan = empty_removal_plan(workspace_id);
     plan.state_dir = state_dir_for_workspace_id(workspace_id)?;
     plan.runtime_dir = runtime_dir_for_workspace_id(workspace_id);
@@ -333,7 +337,7 @@ async fn discover_workspace_plan(
         plan.volumes = workspace_volumes(client, workspace_id).await?;
     }
     if !plan.has_workspace_evidence() {
-        bail!("No decune-managed workspace environment found for workspace ID {workspace_id}");
+        bail!("No decune-managed workspace environment found for workspace id {workspace_id}");
     }
     if include_images {
         append_workspace_images(client, &mut plan).await?;

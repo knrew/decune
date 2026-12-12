@@ -20,7 +20,7 @@ use crate::status::StatusOptions;
 use crate::up::{
     UpBuildOptions, UpConfigOptions, UpOptions, UpReuseOptions, run_attached_up, run_detached_up,
 };
-use crate::workspace::is_valid_workspace_id;
+use crate::workspace::WorkspaceId;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -168,26 +168,20 @@ struct DownArgs {
 
 #[derive(Debug, Args)]
 struct WorkspaceSelector {
-    /// Workspace directory.
-    #[arg(default_value = ".", value_name = "WORKSPACE")]
-    workspace: PathBuf,
-    /// Full workspace ID shown by `decune status`. Works even if the directory is gone.
-    #[arg(long, value_name = "ID", conflicts_with = "workspace", value_parser = parse_workspace_id)]
-    workspace_id: Option<String>,
-}
-
-fn parse_workspace_id(value: &str) -> std::result::Result<String, &'static str> {
-    if !is_valid_workspace_id(value) {
-        return Err("workspace ID must be exactly 12 lowercase hexadecimal characters");
-    }
-    Ok(value.to_owned())
+    /// Workspace directory. Defaults to the current directory if no other target is specified.
+    #[arg(value_name = "WORKSPACE")]
+    workspace: Option<PathBuf>,
+    /// Full workspace id shown by `decune status`. Works even if the directory is gone.
+    #[arg(long, value_name = "ID", conflicts_with = "workspace")]
+    workspace_id: Option<WorkspaceId>,
 }
 
 impl From<WorkspaceSelector> for WorkspaceTarget {
     fn from(selector: WorkspaceSelector) -> Self {
-        selector
-            .workspace_id
-            .map_or_else(|| Self::Path(selector.workspace), Self::Id)
+        match selector.workspace_id {
+            Some(id) => Self::Id(id),
+            None => Self::Path(selector.workspace.unwrap_or_else(|| PathBuf::from("."))),
+        }
     }
 }
 
@@ -1106,10 +1100,10 @@ mod tests {
         let Commands::Down(args) = cli.command else {
             panic!("expected down command");
         };
-        assert_eq!(
-            WorkspaceTarget::from(args.selector),
-            WorkspaceTarget::Id(id.to_owned())
-        );
+        let WorkspaceTarget::Id(parsed) = WorkspaceTarget::from(args.selector) else {
+            panic!("expected a workspace id");
+        };
+        assert_eq!(parsed.as_str(), id);
         assert_eq!(args.timeout, 20);
 
         for command in ["remove", "rm"] {
@@ -1121,10 +1115,10 @@ mod tests {
                 "--images",
                 "--no-confirm",
             ]);
-            assert_eq!(
-                options.target,
-                RemoveTarget::Workspace(WorkspaceTarget::Id(id.to_owned()))
-            );
+            let RemoveTarget::Workspace(WorkspaceTarget::Id(parsed)) = options.target else {
+                panic!("expected a workspace id");
+            };
+            assert_eq!(parsed.as_str(), id);
             assert!(options.images);
             assert!(options.no_confirm);
         }

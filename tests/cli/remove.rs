@@ -214,6 +214,7 @@ fn workspace_id_targets_only_the_matching_compose_project_without_state() {
 
     let stopped = run(&["down", "--timeout", "7"]);
     assert!(stopped.contains("stop --time 7 compose-primary-id"));
+    assert!(stopped.contains("stop --time 7 compose-sidecar-id"));
     assert!(!stopped.contains("rm "));
 
     let removed = run(&["rm", "--images", "--no-confirm"]);
@@ -260,6 +261,113 @@ fn workspace_id_matches_a_volume_without_state_or_containers() {
     if let Err(payload) = result {
         std::panic::resume_unwind(payload);
     }
+}
+
+#[test]
+fn workspace_id_preserves_invalid_state_and_runtime_without_managed_resources() {
+    let temp = support::TempWorkspace::new().unwrap();
+    let id = "123456abcdef";
+    let state = temp
+        .write_file(format!("state/decune/{id}/state.toml"), "invalid toml")
+        .unwrap();
+    let token = temp
+        .write_file(format!("runtime/decune/{id}/secrets/github-token"), "keep")
+        .unwrap();
+    let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-status.sh");
+
+    for args in [&["down"][..], &["rm", "--no-confirm"]] {
+        isolated_decune(&temp)
+            .args(args)
+            .args(["--workspace-id", id])
+            .env("PATH", &fake_path)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(
+                "Ignoring invalid decune state file",
+            ))
+            .stderr(predicate::str::contains(
+                "No decune-managed workspace environment found",
+            ));
+        assert_eq!(fs::read_to_string(&state).unwrap(), "invalid toml");
+        assert_eq!(fs::read_to_string(&token).unwrap(), "keep");
+    }
+}
+
+#[test]
+fn workspace_id_uses_managed_containers_when_state_is_invalid() {
+    let temp = support::TempWorkspace::new().unwrap();
+    let id = "aaaaaaaaaaaa";
+    let state = temp
+        .write_file(format!("state/decune/{id}/state.toml"), "invalid toml")
+        .unwrap();
+    let fake_path = fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh");
+    let log = temp.path().join("docker.log");
+    let run = |args: &[&str]| {
+        isolated_decune(&temp)
+            .args(args)
+            .args(["--workspace-id", id])
+            .env("PATH", &fake_path)
+            .env("DECUNE_FAKE_COMMAND_LOG", &log)
+            .assert()
+            .success()
+            .stderr(predicate::str::contains(
+                "Ignoring invalid decune state file",
+            ));
+        fs::read_to_string(&log).unwrap()
+    };
+
+    let stopped = run(&["down"]);
+    assert!(
+        stopped.contains("stop --time 10 standalone-id"),
+        "{stopped}"
+    );
+    assert!(!stopped.contains("rm "), "{stopped}");
+    assert!(state.exists());
+    let removed = run(&["rm", "--no-confirm"]);
+    assert!(
+        removed.contains("rm --force --volumes standalone-id"),
+        "{removed}"
+    );
+    assert!(!state.exists());
+}
+
+#[test]
+fn workspace_id_uses_state_without_managed_containers_or_volumes() {
+    let temp = support::TempWorkspace::new().unwrap();
+    let id = "123456abcdef";
+    let state = temp
+        .write_fixture_template(
+            format!("state/decune/{id}/state.toml"),
+            "cli/remove/state-only.toml",
+            &[("__WORKSPACE__", "/deleted/state-workspace")],
+        )
+        .unwrap();
+    let fake_path = fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh");
+    let log = temp.path().join("docker.log");
+    let run = |args: &[&str]| {
+        isolated_decune(&temp)
+            .args(args)
+            .args(["--workspace-id", id])
+            .env("PATH", &fake_path)
+            .env("DECUNE_FAKE_COMMAND_LOG", &log)
+            .assert()
+            .success();
+        fs::read_to_string(&log).unwrap()
+    };
+
+    let stopped = run(&["down"]);
+    assert!(state.exists());
+    assert!(!stopped.contains("stop "), "{stopped}");
+    assert!(!stopped.contains("rm "), "{stopped}");
+    let removed = run(&["rm", "--images", "--no-confirm"]);
+    for action in [
+        "volume rm --force state-volume",
+        "network rm state-network",
+        "image rm --no-prune --force decune/state-workspace-123456abcdef:statehash",
+    ] {
+        assert!(removed.contains(action), "{removed}");
+    }
+    assert!(!state.exists());
 }
 
 #[test]
@@ -792,23 +900,12 @@ fn remove_all_workspaces_no_confirm_removes_owned_resources_and_images() {
     let state_workspace_id = "123456abcdef";
     let state_dir = state_home.join("decune").join(state_workspace_id);
     let runtime_dir = runtime_home.join("decune").join(state_workspace_id);
-    fs::create_dir_all(&state_dir).unwrap();
     fs::create_dir_all(&runtime_dir).unwrap();
     fs::create_dir_all(&state_workspace).unwrap();
-    fs::write(
-        state_dir.join("state.toml"),
-        format!(
-            r#"version = 1
-workspace = "{}"
-container_id = "state-container"
-image = "decune/state-workspace-123456abcdef:statehash"
-config_hash = "statehash"
-compose_project_name = "state-owned"
-created_at = "unix:1"
-last_started_at = "unix:1"
-"#,
-            state_workspace.display()
-        ),
+    temp.write_fixture_template(
+        format!("state/decune/{state_workspace_id}/state.toml"),
+        "cli/remove/state-only.toml",
+        &[("__WORKSPACE__", state_workspace.to_str().unwrap())],
     )
     .unwrap();
     let fake_path = fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh");

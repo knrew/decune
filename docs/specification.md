@@ -116,7 +116,7 @@ decune <COMMAND> [OPTIONS] [WORKSPACE]
 - `down` と `remove` / `rm` は `WORKSPACE` の代わりに `--workspace-id <ID>` を受け付ける。`ID` は `decune status` の一覧にある 12 桁の小文字 16 進の workspace id とする(10.1 節)。ID の省略形や `WORKSPACE` との併用はエラーにする。
 - `--workspace-id` 指定時は、記録されたワークスペースパスの存在を求めず、現在の設定ファイルを読まない。指定した ID の状態ファイルと、`decune.managed=true` かつ `decune.workspace_id` が指定した ID と一致する Docker リソースから対象を特定する。読み込めない状態ファイルは警告を出して無視する。有効な状態ファイル、管理対象のコンテナ、管理対象のボリュームがいずれも見つからない場合は、何も変更せずエラーにする。
 - `--workspace-id` で操作する Compose プロジェクトは、状態の `compose_project_name` または対象コンテナの `com.docker.compose.project` ラベルで所有を確認できるものに限る。
-- `up` と `rebuild` は `devcontainer.json` を必須とする。`exec` は最後の `up` / `rebuild` が状態に記録した実行の文脈で動き、`devcontainer.json` と decune config を読まない(3.10 節)。decune config はオーバーレイであり、ベースイメージ / ビルド / Compose 定義の置き換えには使わない。
+- `up`、`rebuild`、`WORKSPACE` を指定した `status` は `devcontainer.json` を必須とする。`exec` は最後の `up` / `rebuild` が状態に記録した実行の文脈で動き、`devcontainer.json` と decune config を読まない(3.10 節)。decune config はオーバーレイであり、ベースイメージ / ビルド / Compose 定義の置き換えには使わない。
 - CLI の出力、ログ、エラーメッセージは英語にする。
 - 設定変更が既存のコンテナ / プロジェクトに反映できない場合、`up` は暗黙の再作成を行わず、`Run decune rebuild` を促して終了する。
 

@@ -1,0 +1,8 @@
+compose_project_name = "state-owned"
+config_hash          = "statehash"
+container_id         = "state-container"
+created_at           = "unix:1"
+image                = "decune/state-workspace-123456abcdef:statehash"
+last_started_at      = "unix:1"
+version              = 1
+workspace            = "__WORKSPACE__"
