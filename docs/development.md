@@ -105,6 +105,8 @@ cargo run --locked -p xtask -- workspace-test
 cargo run --locked -p xtask -- compose-integration
 ```
 
+`workspace-test` は、`decune` を別プロセスで起動しないテストのために、`cargo test` にも実行ごとの一時的な XDG ディレクトリと未認証の fake の `gh` を渡します。
+
 これらのコマンドは container-side tools のビルドと `cargo test --verbose` の進捗を逐次出力します。テスト本体の標準出力は Rust のテストハーネスの既定どおりキャプチャされ、失敗時に表示されます。
 
 Compose の統合テストだけを実行する場合:
