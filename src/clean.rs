@@ -379,7 +379,7 @@ async fn inspect_workspace_clean_target(
     let client = DockerClient::connect_from_env();
     target.reason = match client.cli().list_compose_project_volumes(&project).await {
         Ok(volumes) if volumes.is_empty() => {
-            return workspace_clean_target(workspace_id, false, managed_workspace_ids);
+            return workspace_clean_target(workspace_id, docker_unavailable, managed_workspace_ids);
         }
         Ok(_) => CleanReason::ManagedResource,
         Err(_error) if dry_run => CleanReason::DockerUnavailable,
@@ -414,9 +414,16 @@ fn saved_compose_project(state_dir: &Path) -> Result<Option<String>> {
     {
         return Ok(None);
     }
-    let content = io::read_to_string(file)
-        .with_context(|| format!("Failed to read decune state file: {}", path.display()))?;
-    match parse_state_file(&path, &content) {
+    let state = match io::read_to_string(file) {
+        Ok(content) => parse_state_file(&path, &content),
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => Err(error)
+            .with_context(|| format!("Invalid UTF-8 in decune state file: {}", path.display())),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("Failed to read decune state file: {}", path.display()));
+        }
+    };
+    match state {
         Ok(state) => Ok(state
             .compose_project_name
             .filter(|project| !project.trim().is_empty())),

@@ -327,7 +327,8 @@ fn remove_by_id_retries_in_use_volumes_without_state() {
             ])
             .must();
         }
-        docker_status(["start", &running]).must();
+        docker_status(["start", &running, &stopped]).must();
+        docker_status(["stop", "--time", "0", &stopped]).must();
         let result = remove();
         let warnings = String::from_utf8_lossy(&result.get_output().stderr);
         for name in [&running, &stopped] {

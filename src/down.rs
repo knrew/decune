@@ -1067,16 +1067,18 @@ impl ComposeVolumes {
             {
                 continue;
             }
+            let in_use = !matches!(declaration, VolumeDeclaration::External)
+                && client.cli().volume_in_use(name).await?;
+            if (in_use || matches!(declaration, VolumeDeclaration::Configured))
+                && let Some(project) = labeled.get(name)
+            {
+                retry_projects.insert(*project);
+            }
             let reason = match declaration {
                 VolumeDeclaration::External => {
                     "the current Compose configuration declares it external"
                 }
-                _ if client.cli().volume_in_use(name).await? => {
-                    if let Some(project) = labeled.get(name) {
-                        retry_projects.insert(*project);
-                    }
-                    "volume is in use"
-                }
+                _ if in_use => "volume is in use",
                 VolumeDeclaration::Configured => {
                     "Docker Compose left this configured volume in place"
                 }
