@@ -192,7 +192,7 @@ pub async fn run_remove(options: RemoveOptions) -> Result<()> {
                     plan.workspace_id
                 ),
             )?;
-            remove_workspace_plans(&client, vec![plan]).await
+            remove_workspace_plans(&client, vec![plan], false).await
         }
         RemoveTarget::AllWorkspaces => {
             run_remove_all_workspaces(options.images, options.no_confirm).await
@@ -224,7 +224,9 @@ async fn run_remove_workspace(workspace: PathBuf, images: bool, no_confirm: bool
         volumes.record_config(&compose, plan).await;
     }
     let mut containers = volumes.collect_projects(&client, &projects).await?;
-    volumes.protect_managed(workspace.id(), &managed)?;
+    volumes
+        .protect_single_workspace(&client, workspace.id(), &managed)
+        .await?;
 
     let mut remove_generated_images = images;
     if let Some(plan) = plan {
@@ -248,7 +250,9 @@ async fn run_remove_workspace(workspace: PathBuf, images: bool, no_confirm: bool
         // Even a failed down can have removed some containers and volumes.
         containers = volumes.collect_projects(&client, &projects).await?;
         managed = workspace_volumes(&client, workspace.id()).await?;
-        volumes.protect_managed(workspace.id(), &managed)?;
+        volumes
+            .protect_single_workspace(&client, workspace.id(), &managed)
+            .await?;
     }
 
     remove_compose_containers(&client, &containers).await?;
@@ -287,7 +291,7 @@ async fn run_remove_all_workspaces(images: bool, no_confirm: bool) -> Result<()>
     print_remove_all_summary(&plans, images);
     confirm_remove(no_confirm, "all decune-managed workspace environments")?;
 
-    remove_workspace_plans(&client, plans).await?;
+    remove_workspace_plans(&client, plans, true).await?;
     ui::done("Removed all decune-managed workspace environments");
     Ok(())
 }
@@ -411,6 +415,7 @@ async fn discover_all_workspace_removal_plans(
 async fn remove_workspace_plans(
     client: &DockerClient,
     plans: Vec<WorkspaceRemovalPlan>,
+    all_workspaces: bool,
 ) -> Result<()> {
     let mut projects = Vec::new();
     for plan in &plans {
@@ -421,7 +426,13 @@ async fn remove_workspace_plans(
     let mut volumes = ComposeVolumes::default();
     let containers = volumes.collect_projects(client, &projects).await?;
     for plan in &plans {
-        volumes.protect_managed(&plan.workspace_id, &plan.volumes)?;
+        if all_workspaces {
+            volumes.protect_managed(&plan.workspace_id, &plan.volumes)?;
+        } else {
+            volumes
+                .protect_single_workspace(client, &plan.workspace_id, &plan.volumes)
+                .await?;
+        }
     }
     for plan in &plans {
         cleanup_runtime_access(&plan.runtime_dir).await;
@@ -945,6 +956,46 @@ impl ComposeVolumes {
             }
         }
         Ok(containers)
+    }
+
+    async fn protect_single_workspace(
+        &mut self,
+        client: &DockerClient,
+        workspace_id: &str,
+        managed: &[String],
+    ) -> Result<()> {
+        self.protect_managed(workspace_id, managed)?;
+
+        let mut shared_by_owner = BTreeMap::<String, BTreeSet<String>>::new();
+        for name in self.candidates.keys() {
+            if managed.contains(name) {
+                continue;
+            }
+            let Some(volume) = client.cli().inspect_volume_if_present(name).await? else {
+                continue;
+            };
+            if let Some(owner) = volume
+                .labels
+                .as_ref()
+                .and_then(managed_workspace_id_from_labels)
+                && owner != workspace_id
+            {
+                shared_by_owner
+                    .entry(owner)
+                    .or_default()
+                    .insert(name.clone());
+            }
+        }
+
+        for (owner, shared_names) in shared_by_owner {
+            let id = owner.parse::<WorkspaceId>().map_err(anyhow::Error::msg)?;
+            let mut retained = load_retained_volumes(&id)?;
+            if !shared_names.is_subset(&retained) {
+                retained.extend(shared_names);
+                write_retained_volumes(&id, &retained)?;
+            }
+        }
+        Ok(())
     }
 
     fn protect_managed(&mut self, workspace_id: &str, managed: &[String]) -> Result<()> {
