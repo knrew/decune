@@ -2669,12 +2669,18 @@ fn compose_remove_removes_existing_project_when_config_files_are_missing() {
     let workspace_root = workspace.path().canonicalize().unwrap();
     let workspace_id = workspace_id(&workspace_root);
 
-    decune_with_fake_container_tools(&host_tools)
-        .env("PATH", &fake_path)
-        .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
-        .env("DECUNE_FAKE_REMOVED_MARKER", &removed_marker)
-        .env("DECUNE_FAKE_WORKSPACE_ID", &workspace_id)
-        .args(["remove", "--no-confirm"])
+    let remove = || {
+        let mut command = decune_with_fake_container_tools(&host_tools);
+        command
+            .env("PATH", &fake_path)
+            .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
+            .env("DECUNE_FAKE_REMOVED_MARKER", &removed_marker)
+            .env("DECUNE_FAKE_WORKSPACE_ID", &workspace_id)
+            .args(["remove", "--no-confirm"]);
+        command
+    };
+
+    remove()
         .arg(&workspace_root)
         .assert()
         .success()
@@ -2692,6 +2698,14 @@ fn compose_remove_removes_existing_project_when_config_files_are_missing() {
             "Removed Docker network: missing_project_default",
         ))
         .stderr(predicate::str::contains("Removed dev container resources"));
+
+    remove()
+        .args(["--workspace-id", "aaaaaaaaaaaa"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "Keeping Docker volume missing_project_data:",
+        ));
 
     let commands = fs::read_to_string(command_log).unwrap();
     assert!(commands.contains("docker rm --force --volumes compose-primary-id"));
