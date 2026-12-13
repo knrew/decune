@@ -260,16 +260,22 @@ fn compose_integration_remove_preserves_external_volumes(#[case] target: RemoveB
         !matches!(target, RemoveBy::Path)
     );
     let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+    let reason = match target {
+        RemoveBy::Path => "the current Compose configuration declares it external",
+        RemoveBy::WorkspaceId | RemoveBy::MissingComposeFile => {
+            "cannot verify whether it is external in the current Compose configuration"
+        }
+    };
     for name in &volumes.0 {
-        let warnings = stderr
-            .lines()
-            .filter(|line| line.contains(name) && line.contains("external"))
-            .count();
-        assert_eq!(
-            warnings,
-            usize::from(remaining.lines().any(|line| line == name)),
-            "{name}: {stderr}"
-        );
+        let prefix = format!("Keeping Docker volume {name}:");
+        let mut warnings = stderr.lines().filter(|line| line.contains(&prefix));
+        if remaining.lines().any(|line| line == name) {
+            assert!(
+                warnings.next().is_some_and(|line| line.contains(reason)),
+                "{name}: {stderr}"
+            );
+        }
+        assert!(warnings.next().is_none(), "{name}: {stderr}");
     }
 }
 

@@ -202,22 +202,29 @@ fn workspace_id_targets_only_the_matching_compose_project_without_state() {
         .write_file("runtime/decune/aaaaaaaaaaaa/marker", "keep")
         .unwrap();
     let run = |args: &[&str]| {
-        isolated_decune(&temp)
+        let result = isolated_decune(&temp)
             .env("PATH", &fake_path)
             .env("DECUNE_FAKE_COMMAND_LOG", &log)
             .args(args)
             .args(["--workspace-id", "bbbbbbbbbbbb"])
             .assert()
             .success();
-        fs::read_to_string(&log).unwrap()
+        (fs::read_to_string(&log).unwrap(), result)
     };
 
-    let stopped = run(&["down", "--timeout", "7"]);
+    let (stopped, _) = run(&["down", "--timeout", "7"]);
     assert!(stopped.contains("stop --time 7 compose-primary-id"));
     assert!(stopped.contains("stop --time 7 compose-sidecar-id"));
     assert!(!stopped.contains("rm "));
 
-    let removed = run(&["rm", "--images", "--no-confirm"]);
+    let (removed, result) = run(&["rm", "--images", "--no-confirm"]);
+    result
+        .stderr(predicate::str::contains(
+            "Keeping Docker volume compose-volume: cannot verify whether it is external",
+        ))
+        .stderr(predicate::str::contains(
+            "Keeping Docker volume shared-volume: cannot verify whether it is external",
+        ));
     assert!(!removed.contains("volume rm"), "{removed}");
     for action in [
         "rm --force --volumes compose-primary-id",
@@ -339,27 +346,33 @@ fn workspace_id_uses_state_without_managed_containers_or_volumes() {
         .write_fixture_template(
             format!("state/decune/{id}/state.toml"),
             "cli/remove/state-only.toml",
-            &[("__WORKSPACE__", "/deleted/state-workspace")],
+            &[
+                ("__WORKSPACE__", "/deleted/state-workspace"),
+                ("__PROJECT__", "state-owned"),
+            ],
         )
         .unwrap();
     let fake_path = fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh");
     let log = temp.path().join("docker.log");
     let run = |args: &[&str]| {
-        isolated_decune(&temp)
+        let result = isolated_decune(&temp)
             .args(args)
             .args(["--workspace-id", id])
             .env("PATH", &fake_path)
             .env("DECUNE_FAKE_COMMAND_LOG", &log)
             .assert()
             .success();
-        fs::read_to_string(&log).unwrap()
+        (fs::read_to_string(&log).unwrap(), result)
     };
 
-    let stopped = run(&["down"]);
+    let (stopped, _) = run(&["down"]);
     assert!(state.exists());
     assert!(!stopped.contains("stop "), "{stopped}");
     assert!(!stopped.contains("rm "), "{stopped}");
-    let removed = run(&["rm", "--images", "--no-confirm"]);
+    let (removed, result) = run(&["rm", "--images", "--no-confirm"]);
+    result.stderr(predicate::str::contains(
+        "Keeping Docker volume state-volume: cannot verify whether it is external",
+    ));
     assert!(!removed.contains("volume rm"), "{removed}");
     for action in [
         "network rm state-network",
@@ -905,7 +918,10 @@ fn remove_all_workspaces_no_confirm_removes_owned_resources_and_images() {
     temp.write_fixture_template(
         format!("state/decune/{state_workspace_id}/state.toml"),
         "cli/remove/state-only.toml",
-        &[("__WORKSPACE__", state_workspace.to_str().unwrap())],
+        &[
+            ("__WORKSPACE__", state_workspace.to_str().unwrap()),
+            ("__PROJECT__", "state-owned"),
+        ],
     )
     .unwrap();
     let fake_path = fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh");
@@ -913,6 +929,7 @@ fn remove_all_workspaces_no_confirm_removes_owned_resources_and_images() {
     decune()
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
+        .env("DECUNE_FAKE_SHARED_NETWORK", "1")
         .env("XDG_STATE_HOME", &state_home)
         .env("XDG_RUNTIME_DIR", &runtime_home)
         .args(["rm", "--all-workspaces", "--no-confirm", "--images"])
@@ -974,4 +991,62 @@ fn remove_all_workspaces_no_confirm_removes_owned_resources_and_images() {
     assert!(!commands.contains("--rmi"), "{commands}");
     assert!(!state_dir.exists());
     assert!(!runtime_dir.exists());
+}
+
+#[test]
+fn remove_all_workspaces_keeps_shared_volume_after_network_failure() {
+    let temp = support::TempWorkspace::new().unwrap();
+    let fake_path = fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh");
+    let log = temp.path().join("docker.log");
+    let state = temp
+        .write_fixture_template(
+            "state/decune/bbbbbbbbbbbb/state.toml",
+            "cli/remove/state-only.toml",
+            &[
+                ("__WORKSPACE__", "/work/compose-one"),
+                ("__PROJECT__", "compose-owned"),
+            ],
+        )
+        .unwrap();
+    let run = || {
+        let mut command = isolated_decune(&temp);
+        command
+            .env("PATH", &fake_path)
+            .env("DECUNE_FAKE_COMMAND_LOG", &log)
+            .args(["rm", "--all-workspaces", "--no-confirm"]);
+        command
+    };
+    run()
+        .env("DECUNE_FAKE_NETWORK_FAILURE", "1")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Failed to remove Docker network"));
+    assert!(state.exists());
+    assert!(
+        fs::read_to_string(&log)
+            .unwrap()
+            .contains("rm --force --volumes compose-sidecar-id")
+    );
+    let retry = run().assert().success();
+    let commands = fs::read_to_string(&log).unwrap();
+    assert!(
+        !commands.contains("volume rm --force shared-volume"),
+        "{commands}"
+    );
+    assert!(
+        commands.contains("volume rm --force standalone-volume"),
+        "{commands}"
+    );
+    assert_eq!(
+        commands
+            .lines()
+            .filter(|line| *line == "network rm compose-network")
+            .count(),
+        2,
+        "{commands}"
+    );
+    retry.stderr(predicate::str::contains(
+        "Keeping Docker volume shared-volume:",
+    ));
+    assert!(!state.exists());
 }

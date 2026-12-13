@@ -3,6 +3,9 @@ set -euo pipefail
 printf '%s\n' "$*" >>"$DECUNE_FAKE_COMMAND_LOG"
 
 if [ "${1:-}" = ps ]; then
+  if grep -q '^rm --force --volumes compose-sidecar-id$' "$DECUNE_FAKE_COMMAND_LOG"; then
+    exit 0
+  fi
   case "$*" in
     *"label=decune.workspace_id=123456abcdef"*) exit 0 ;;
     *"label=decune.managed=true"*)
@@ -100,6 +103,15 @@ if [ "${1:-}" = volume ] && [ "${2:-}" = rm ]; then
   exit 0
 fi
 if [ "${1:-}" = network ] && [ "${2:-}" = rm ]; then
+  if [ -n "${DECUNE_FAKE_NETWORK_FAILURE:-}" ] && [ "$3" = compose-network ]; then
+    echo 'network removal failed' >&2
+    exit 1
+  fi
+  if [ -n "${DECUNE_FAKE_SHARED_NETWORK:-}" ] && [ "$3" = compose-network ] &&
+    ! grep -q '^rm --force --volumes standalone-id$' "$DECUNE_FAKE_COMMAND_LOG"; then
+    echo 'network has active endpoints' >&2
+    exit 1
+  fi
   exit 0
 fi
 if [ "${1:-}" = image ] && [ "${2:-}" = rm ]; then

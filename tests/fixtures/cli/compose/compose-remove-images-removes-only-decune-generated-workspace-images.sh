@@ -28,6 +28,10 @@ fi
 if [ "${1:-}" = volume ] && [ "${2:-}" = ls ]; then
   exit 0
 fi
+if [ "$*" = "volume inspect -- fixed-cache-workspace" ]; then
+  echo "Error: No such volume: fixed-cache-workspace" >&2
+  exit 1
+fi
 if [ "${1:-}" = network ] && [ "${2:-}" = ls ]; then
   exit 0
 fi

@@ -7,11 +7,19 @@ fi
 if [ "${1:-}" = compose ]; then
   case " $* " in
     *" config --format json "*)
-      printf '{"volumes":{"shared":{"name":"external-data","external":true}}}\n'
+      if [ "$DECUNE_FAKE_COMPOSE_FAILURE" = config ]; then
+        echo 'cannot read compose config' >&2
+        exit 1
+      fi
+      printf '{"volumes":{"shared":{"name":"external-data","external":true},"cache":{"name":"existing-cache"}}}\n'
       exit 0
       ;;
     *" down "*)
       printf 'compose down\n' >>"$DECUNE_FAKE_COMMAND_LOG"
+      if [ "$DECUNE_FAKE_COMPOSE_FAILURE" = down ]; then
+        echo 'compose down failed' >&2
+        exit 1
+      fi
       exit 0
       ;;
   esac
@@ -46,12 +54,16 @@ if [ "${1:-}" = rm ]; then
 fi
 if [ "${1:-}" = volume ] && [ "${2:-}" = ls ]; then
   case "$*" in
-    *"label=decune.managed=true"*) printf 'external-data\n' ;;
+    *"label=decune.managed=true"*) printf 'external-data\nexisting-cache\n' ;;
   esac
   exit 0
 fi
-if [ "$*" = "volume inspect -- external-data" ]; then
-  printf '[{"Name":"external-data"}]\n'
+if [ "${1:-}" = volume ] && [ "${2:-}" = inspect ]; then
+  printf '[{"Name":"%s"}]\n' "$4"
+  exit 0
+fi
+if [ "${1:-}" = volume ] && [ "${2:-}" = rm ]; then
+  printf '%s\n' "$*" >>"$DECUNE_FAKE_COMMAND_LOG"
   exit 0
 fi
 if [ "${1:-}" = network ] && [ "${2:-}" = ls ]; then
