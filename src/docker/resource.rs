@@ -57,6 +57,13 @@ impl DockerResources {
         }
     }
 
+    pub(super) fn volume_labels(&self) -> BTreeMap<String, String> {
+        labels(
+            [MANAGED_LABEL, WORKSPACE_ID_LABEL, WORKSPACE_LABEL]
+                .map(|key| (key, self.labels[key].clone())),
+        )
+    }
+
     pub(crate) fn image_repository_for_workspace(workspace: &Workspace) -> String {
         docker_image_repository(workspace.safe_slug(), workspace.id())
     }

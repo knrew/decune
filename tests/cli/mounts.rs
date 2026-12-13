@@ -690,3 +690,213 @@ type = "bind"
         std::panic::resume_unwind(payload);
     }
 }
+
+struct VolumeCleanup<const N: usize>([String; N]);
+
+impl<const N: usize> Drop for VolumeCleanup<N> {
+    fn drop(&mut self) {
+        for name in &self.0 {
+            _ = docker_status(["volume", "rm", "--force", name]);
+        }
+    }
+}
+
+#[test]
+fn up_manages_new_named_volume_through_rebuild_and_remove() {
+    let workspace = support::TempWorkspace::new().must();
+    let project = r#"work,"quoted""#;
+    let root = workspace.create_dir(project).must().canonicalize().must();
+    let id = workspace_id(&root);
+    let volumes = VolumeCleanup([format!("decune-cache-{id}")]);
+    let [name] = &volumes.0;
+    workspace
+        .write_file(
+            format!("{project}/.devcontainer/devcontainer.json"),
+            serde_json::json!({
+                "image": "alpine:3.20",
+                "mounts": [format!("type=volume,source={name},target=/cache")],
+            })
+            .to_string(),
+        )
+        .must();
+
+    with_clean_workspace_containers(&root, || {
+        decune()
+            .args(["up", "--detach"])
+            .arg(&root)
+            .assert()
+            .success();
+        decune()
+            .arg("status")
+            .arg(&root)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("Volumes: 1"));
+        let labels =
+            docker_output(["volume", "inspect", "--format", "{{json .Labels}}", name]).must();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&labels).must(),
+            serde_json::json!({
+                "decune.managed": "true",
+                "decune.workspace_id": id,
+                "decune.workspace": root,
+            })
+        );
+
+        exec_single_workspace_container(&root, ["touch", "/cache/marker"]).must();
+        decune().arg("down").arg(&root).assert().success();
+        decune()
+            .args(["rebuild", "--detach"])
+            .arg(&root)
+            .assert()
+            .success();
+        exec_single_workspace_container(&root, ["test", "-f", "/cache/marker"]).must();
+        decune()
+            .args(["remove", "--no-confirm"])
+            .arg(&root)
+            .assert()
+            .success();
+        let remaining = docker_output([
+            "volume",
+            "ls",
+            "--quiet",
+            "--filter",
+            &format!("name=^{name}$"),
+        ])
+        .must();
+        assert_eq!(remaining, "");
+    });
+}
+
+#[test]
+fn up_manages_named_volumes_from_dockerfile_workspace_config_and_feature() {
+    let workspace = support::TempWorkspace::new().must();
+    let root = workspace.path().canonicalize().must();
+    let id = workspace_id(&root);
+    let volumes = VolumeCleanup(
+        ["config", "feature", "image", "workspace"].map(|key| format!("decune-{id}-{key}")),
+    );
+    for file in [
+        ".devcontainer/devcontainer.json",
+        ".devcontainer/Dockerfile",
+        ".devcontainer/features/cache/devcontainer-feature.json",
+        ".decune/config.toml",
+    ] {
+        workspace
+            .write_fixture_template(
+                file,
+                format!("cli/workspaces/mounts/named-volumes/{file}"),
+                &[("__ID__", &id)],
+            )
+            .must();
+    }
+    workspace
+        .write_file(".devcontainer/features/cache/install.sh", "exit 0\n")
+        .must();
+
+    with_clean_workspace_containers_and_images(&root, || {
+        decune()
+            .args(["up", "--detach"])
+            .arg(&root)
+            .assert()
+            .success();
+        let mut managed = workspace_volumes(&root).must();
+        managed.sort();
+        assert_eq!(managed, volumes.0);
+        exec_single_workspace_container(&root, ["test", "!", "-e", "/image/seed"]).must();
+        cleanup_workspace_containers(&root).must();
+        assert!(workspace_containers(&root).must().is_empty());
+
+        let cache = workspace
+            .write_file(format!("cache/decune/{id}/marker"), "")
+            .must();
+        let clean = decune()
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .args(["clean", "--json", "--no-confirm"])
+            .assert()
+            .success();
+        let report: serde_json::Value = serde_json::from_slice(&clean.get_output().stdout).must();
+        assert_eq!(report["targets"][0]["workspace_id"], id);
+        assert_eq!(report["targets"][0]["reason"], "managed_resource");
+        assert!(cache.exists());
+
+        decune()
+            .args(["remove", "--workspace-id", &id, "--no-confirm"])
+            .assert()
+            .success();
+        assert_eq!(workspace_volumes(&root).must(), Vec::<String>::new());
+    });
+}
+
+#[test]
+fn up_preserves_existing_volume_ownership_and_skips_anonymous_volumes() {
+    let workspace = support::TempWorkspace::new().must();
+    let root = workspace.path().canonicalize().must();
+    let other = workspace.create_dir("other").must().canonicalize().must();
+    let id = workspace_id(&root);
+    let volumes = VolumeCleanup([format!("external-{id}"), format!("other-{id}")]);
+    let [external, owned] = &volumes.0;
+    workspace
+        .write_file(
+            ".devcontainer/devcontainer.json",
+            serde_json::json!({
+                "image": "alpine:3.20",
+                "mounts": [
+                    format!("type=volume,source={external},target=/shared"),
+                    format!("type=volume,source={owned},target=/other"),
+                    "type=volume,target=/anon"
+                ]
+            })
+            .to_string(),
+        )
+        .must();
+
+    docker_status(["volume", "create", external]).must();
+    create_managed_volume(&other, owned).must();
+    let labels = || {
+        docker_output([
+            "volume",
+            "inspect",
+            "--format",
+            "{{json .Labels}}",
+            external,
+            owned,
+        ])
+        .must()
+    };
+    let original = labels();
+    with_clean_workspace_containers(&root, || {
+        decune()
+            .args(["up", "--detach"])
+            .arg(&root)
+            .assert()
+            .success();
+        assert_eq!(workspace_volumes(&root).must(), Vec::<String>::new());
+        decune()
+            .args(["remove", "--no-confirm"])
+            .arg(&root)
+            .assert()
+            .success();
+        assert_eq!(workspace_volumes(&other).must(), [owned.as_str()]);
+        assert_eq!(labels(), original);
+    });
+}
+
+#[test]
+fn up_rejects_user_volume_labels() {
+    let workspace = support::TempWorkspace::new().must();
+    workspace
+        .write_file(
+            ".devcontainer/devcontainer.json",
+            r#"{"image":"alpine:3.20","mounts":["type=volume,target=/cache,volume-label=decune.managed=true"]}"#,
+        )
+        .must();
+    decune()
+        .args(["up", "--detach"])
+        .arg(workspace.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "Unsupported mount option: volume-label",
+        ));
+}

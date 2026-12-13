@@ -4,7 +4,10 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use crate::{
-    config::resolved::{ResolvedConfig, ResolvedRunArg},
+    config::{
+        resolved::{ResolvedConfig, ResolvedRunArg},
+        types::MountType,
+    },
     docker::{
         client::DockerClient, mounts::DockerMountSpec, ports::DockerPublishPort,
         resource::DockerResources,
@@ -57,6 +60,17 @@ pub(crate) struct ContainerCreateInput<'a> {
 
 impl ContainerCreateSpec {
     pub(crate) fn from_resolved(input: ContainerCreateInput<'_>) -> Self {
+        let mut mounts = input.mounts;
+        for mount in &mut mounts {
+            if mount.mount_type == MountType::Volume
+                && let Some(name) = &mount.source
+                && !name.is_empty()
+            {
+                mount.volume_options.get_or_insert_default().labels =
+                    Some(input.resources.volume_labels());
+            }
+        }
+
         Self {
             image: input.image.to_owned(),
             name: input.resources.container_name.clone(),
@@ -66,7 +80,7 @@ impl ContainerCreateSpec {
             env: input.config.devcontainer.container_env.clone(),
             working_dir: input.working_dir,
             user: input.config.devcontainer.container_user.clone(),
-            mounts: input.mounts,
+            mounts,
             publish_ports: input
                 .config
                 .devcontainer
