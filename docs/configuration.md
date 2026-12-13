@@ -112,7 +112,7 @@ type = "bind"
 - `resolve_symlink`(既定 true)は bind の source の symlink を正規化します。
 - `target` に `/opt/decune` と `/run/decune` の配下、およびワークスペースのマウント先と同一のパスは使えません。decune の内部パスとして予約されています。
 
-image/Dockerfile モードで共有するボリュームは、最初の `decune up` の前に作成してください。`up` に作成を任せると、作成元の [`decune remove`](usage.md#decune-remove--decune-rm) でデータごと削除されることがあります([specification.md 10.2 節](specification.md#102-ラベルと再利用))。
+image/Dockerfile モードで共有するボリュームは、最初の `decune up` の前に作成してください。global decune config で指定しても、`up` が作成したボリュームは[作成元のワークスペースに属します](specification.md#102-ラベルと再利用)。所有元の [`decune remove`](usage.md#decune-remove--decune-rm) でデータごと削除されることがあります。
 
 ```sh
 docker volume create shared-cache
