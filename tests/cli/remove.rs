@@ -243,6 +243,53 @@ fn workspace_id_targets_only_the_matching_compose_project_without_state() {
     assert!(other.exists());
 }
 
+#[rstest::rstest]
+#[case::missing_compose_file(r#"{"dockerComposeFile":"compose.yaml","service":"app"}"#, true)]
+#[case::invalid_devcontainer("{", true)]
+#[case::no_compose_project("{", false)]
+fn remove_keeps_managed_volume_only_for_known_project_when_planning_fails(
+    #[case] config: &str,
+    #[case] has_project: bool,
+) {
+    let temp = support::TempWorkspace::new().unwrap();
+    temp.write_file(".devcontainer/devcontainer.json", config)
+        .unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let id = workspace_id(&root);
+    if has_project {
+        temp.write_fixture_template(
+            format!("state/decune/{id}/state.toml"),
+            "cli/remove/state-only.toml",
+            &[
+                ("__WORKSPACE__", root.to_str().unwrap()),
+                ("__PROJECT__", &format!("decune-test-{id}")),
+            ],
+        )
+        .unwrap();
+    }
+
+    let volume = format!("decune-remove-volume-{id}");
+    create_managed_volume(&root, &volume).unwrap();
+    let result = isolated_decune(&temp)
+        .args(["remove", "--no-confirm"])
+        .arg(&root)
+        .assert();
+    let remaining = workspace_volumes(&root).unwrap();
+    cleanup_workspace_volumes(&root).unwrap();
+
+    let result = result.success().stderr(predicate::str::contains(
+        "Docker Compose lifecycle planning failed",
+    ));
+    if has_project {
+        assert_eq!(remaining, [volume.as_str()]);
+        result.stderr(predicate::str::contains(format!(
+            "Keeping Docker volume {volume}: cannot verify whether it is external"
+        )));
+    } else {
+        assert!(remaining.is_empty(), "{remaining:?}");
+    }
+}
+
 #[test]
 fn workspace_id_matches_a_volume_without_state_or_containers() {
     let temp = support::TempWorkspace::new().unwrap();
