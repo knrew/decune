@@ -160,6 +160,37 @@ fn status_workspace_detail_reports_issue_codes_severities_and_all_actions() {
 }
 
 #[test]
+fn status_volumes_only_show_workspace_path_when_available() {
+    let temp = support::TempWorkspace::new().must();
+    let roots = status_roots(&temp);
+    let output = decune()
+        .arg("status")
+        .env(
+            "PATH",
+            fake_docker_path(&temp, "cli/status/volumes-only.sh"),
+        )
+        .env("XDG_STATE_HOME", &roots.state)
+        .env("XDG_CACHE_HOME", &roots.cache)
+        .env("XDG_CONFIG_HOME", &roots.config)
+        .env("XDG_RUNTIME_DIR", &roots.runtime)
+        .assert()
+        .success()
+        .stderr(predicate::str::is_empty())
+        .get_output()
+        .stdout
+        .clone();
+    let output = String::from_utf8(output).must();
+    assert!(
+        status_row(&output, WORKSPACE_A_ID).contains("/deleted/workspace"),
+        "{output}"
+    );
+    assert!(
+        status_row(&output, WORKSPACE_B_ID).contains("<unknown>"),
+        "{output}"
+    );
+}
+
+#[test]
 fn status_summary_reports_state_workspaces_sorted_by_path() {
     let temp = support::TempWorkspace::new().unwrap();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-status.sh");

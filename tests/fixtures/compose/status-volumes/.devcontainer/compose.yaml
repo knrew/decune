@@ -1,0 +1,16 @@
+services:
+  app:
+    image: alpine:3.20
+    command: sleep infinity
+    volumes:
+      - ..:/workspace
+      - logs:/logs
+      - data:/data
+      - cache:/cache
+      - build:/build
+      - /scratch
+volumes:
+  logs: {}
+  data: __DATA__
+  cache: {}
+  build: {}

@@ -418,6 +418,57 @@ impl ContainerCommandOutput {
 
 #[test]
 #[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
+fn compose_integration_status_volumes_on_host_and_in_container() {
+    let workspace = ContainerCliWorkspace::from_fixture("minimal");
+    workspace
+        .workspace
+        .write_file(
+            ".decune/config.toml",
+            "version = 1\n[container.cli]\nenabled = true\n",
+        )
+        .must();
+    workspace.render_compose("status-volumes", &[("__DATA__", "{}")]);
+    let mut session = workspace.start_attached();
+    let container = session.wait_for_query(&workspace, "0");
+    session.wait_for_started();
+    let project = workspace.compose_project_name();
+    let host = workspace.run_host(&["status"]);
+    assert!(host.status.success(), "{host:?}");
+    let host = String::from_utf8(host.stdout).must();
+    let guest = exec_container_cli(&container, Some("0"), CONTAINER_CLI, &["status"]);
+    assert_eq!(guest.code, 0, "{guest:?}");
+    let guest = guest.stdout_text();
+    assert!(!guest.contains(workspace.path().to_str().must()));
+    assert!(!guest.contains("com.docker.compose"));
+    let expected = ["build", "cache", "data", "logs"]
+        .map(|key| format!("  Volume: {project}_{key} (compose)"));
+    for output in [&host, &guest] {
+        assert_eq!(
+            output.matches("  Volumes: 4\n").count(),
+            2,
+            "{host}\n{guest}"
+        );
+        assert_eq!(
+            output
+                .lines()
+                .filter(|line| line.starts_with("  Volume: "))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    let external = format!("{{external: true, name: {project}_data}}");
+    workspace.render_compose("status-volumes", &[("__DATA__", &external)]);
+    let changed = workspace.run_host(&["status"]);
+    workspace.render_compose("status-volumes", &[("__DATA__", "{}")]);
+    assert!(changed.status.success(), "{changed:?}");
+    let changed = String::from_utf8(changed.stdout).must();
+    assert_eq!(changed.matches("  Volumes: 3\n").count(), 2, "{changed}");
+    assert!(!changed.contains(&format!("{project}_data")));
+}
+
+#[test]
+#[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
 fn compose_integration_container_cli_supported_query_and_rejection_matrix() {
     for fixture in [
         SupportedFixture::Image,
