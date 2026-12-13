@@ -281,6 +281,8 @@ decune ports --json
 
 指定したワークスペースで decune が管理するコンテナまたは Compose プロジェクト、ボリューム、状態・ランタイムファイルを削除します。利用者が管理するイメージやボリュームは残ります。
 
+image/Dockerfile モードで `up` が新しく作った名前付きボリュームは、作成元の `remove` で**データごと削除されます**。使用中のものと Compose のために保持するものは残ります([specification.md 3.7 節](specification.md#37-remove--rm))。共有するボリュームは、最初の `up` の前に [`docker volume create` で作成](configuration.md#mounts)してください。
+
 ```sh
 decune remove
 decune remove --images                       # decune が生成したイメージも削除する

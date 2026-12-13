@@ -1,0 +1,6 @@
+{
+  "build": { "dockerfile": "Dockerfile" },
+  "workspaceMount": "type=volume,source=decune-__ID__-workspace,target=/workspace",
+  "workspaceFolder": "/workspace",
+  "features": { "./features/cache": {} }
+}

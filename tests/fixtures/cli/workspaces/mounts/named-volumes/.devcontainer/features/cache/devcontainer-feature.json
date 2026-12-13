@@ -1,0 +1,8 @@
+{
+  "id": "cache",
+  "version": "1.0.0",
+  "name": "Cache",
+  "mounts": [
+    { "type": "volume", "source": "decune-__ID__-feature", "target": "/feature" }
+  ]
+}

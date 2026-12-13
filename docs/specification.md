@@ -298,6 +298,7 @@ decune rm     [--no-confirm] [--images] --all-workspaces
 ```
 
 - image/Dockerfile モードでは、decune が管理するコンテナとボリューム、状態 / ランタイムデータを削除する。Compose のために保持するボリュームは除く。`--images` 指定時だけ生成イメージを削除する。
+- image/Dockerfile モードで新規作成した名前付きボリューム(10.2 節)は、所有元のワークスペースを削除するときに、使用中でも保持対象でもなければデータごと削除する。ほかのワークスペースで同じ名前を指定しても所有元は変わらない。
 - Compose モードでパスを使う場合は、現在の Compose 構成を使う。decune-generated Compose override があれば構成に含める。削除前に `docker compose config --format json` で名前付きボリュームの Docker 上の名前と `external` の指定を確認し、`docker compose down --volumes --remove-orphans` でプロジェクトを削除する。Compose が削除対象と判断したプロジェクトのボリュームは削除する。作成後に `external: true` に変更したものも含め、external なボリューム / ネットワークは削除しない。
 - `--workspace-id` と `--all-workspaces` では現在の設定を読まない。これらの指定時や、設定ファイルの欠落や不整合などで Compose による削除ができない場合は、状態または Docker ラベルから管理対象のプロジェクトを特定する。プロジェクトのコンテナとネットワークは削除するが、名前付きボリュームは保持する。`com.docker.compose.project` ラベルだけでは現在も削除対象かどうかを判断できないためである。
 - 現在の Compose 構成、プロジェクトのラベル、コンテナのマウントのいずれかから特定した名前付きボリュームは、`external` の指定や `docker compose down` の成否にかかわらず、残っていれば保持する。
@@ -1466,6 +1467,10 @@ Compose モードでは上記のラベルを primary service に追加する。�
 
 既存のコンテナ / プロジェクトの再利用は `decune.managed=true` と `decune.workspace_id` が一致するものに限る。他のツールのコンテナは拾わない。
 
+image/Dockerfile モードで開発コンテナを作成するとき、Docker が新規作成する名前付きボリュームには、コンテナと同じ `decune.managed=true`、`decune.workspace_id`、`decune.workspace` を付ける。`decune.workspace` は正規化したワークスペースルートとする。対象は `devcontainer.json` の `workspaceMount` と `mounts`、decune config の `[[mounts]]`、Feature の `mounts`、イメージの `devcontainer.metadata` に含まれる `mounts` である。
+
+既存のボリュームのラベルは変更しない。匿名ボリュームには管理ラベルを付けない。利用者のマウント指定に `volume-label` があればエラーにする。管理対象にせず共有するには、最初の `up` より前に `docker volume create <名前>` でボリュームを作成し、その名前を `source` に指定する。Compose モードの名前付きボリュームは 8.7 節に従う。
+
 ### 10.3 reuse hash
 
 reuse hash に含める入力:
@@ -1477,6 +1482,7 @@ reuse hash に含める入力:
 
 reuse hash に含めない入力:
 
+- image/Dockerfile モードで名前付きボリュームに自動付与する管理ラベル。
 - manual/automatic forwarding の現在値。
 - `container.cli.enabled`。
 - Compose published port relocation により生成されるサービス `ports` の上書き。
