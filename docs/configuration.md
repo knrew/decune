@@ -112,7 +112,7 @@ type = "bind"
 - `resolve_symlink`(既定 true)は bind の source の symlink を正規化します。
 - `target` に `/opt/decune` と `/run/decune` の配下、およびワークスペースのマウント先と同一のパスは使えません。decune の内部パスとして予約されています。
 
-image/Dockerfile モードで共有するボリュームは、最初の `decune up` の前に作成してください。global decune config で指定しても、`up` が作成したボリュームは[作成元のワークスペースに属します](specification.md#102-ラベルと再利用)。所有元の [`decune remove`](usage.md#decune-remove--decune-rm) でデータごと削除されることがあります。
+image/Dockerfile モードで名前付きボリュームを共有し、環境を削除した後もデータを残すには、最初の `decune up` より前にボリュームを作成してください。
 
 ```sh
 docker volume create shared-cache
@@ -126,6 +126,10 @@ type = "volume"
 source = "shared-cache"
 target = "/cache"
 ```
+
+global decune config で指定した名前でも、`up` が作成したボリュームは[作成元のワークスペースに属します](specification.md#102-ラベルと再利用)。後から同じ名前で `docker volume create` を実行しても所有元は変わりません。すでに管理対象なら、所有元で [`decune remove`](usage.md#decune-remove--decune-rm) を実行する前に、必要なデータをボリュームの外に退避してください。
+
+環境ごとにボリュームを分けるには、`source = "cache-${devcontainerId}"` のように名前に [`${devcontainerId}`](specification.md#6-変数展開とパス解決) を含めます。
 
 Docker Compose-based configuration では、`[[mounts]]` は primary service(`service` で指定した Compose サービス)に decune-generated Compose override として追加されます。名前付きの `volume` は既定で Compose プロジェクトに属し、ほかのワークスペースとは共有されません。事前作成したボリュームを共有するには、Compose ファイルのトップレベル `volumes` に `source` と同じキーで `external: true` として宣言してください。
 

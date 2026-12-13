@@ -48,6 +48,8 @@ enum Commands {
     /// List active host port usage.
     Ports(PortsArgs),
     /// Remove a managed dev environment.
+    ///
+    /// Removing a managed named volume deletes all its data.
     #[command(visible_alias = "rm")]
     Remove(RemoveArgs),
     /// Remove stale decune-managed data.

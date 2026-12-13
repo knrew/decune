@@ -1,5 +1,14 @@
 use crate::harness::*;
 
+const VOLUME_WARNING: &str =
+    "Removing a named volume deletes all its data, including any data written by other workspaces.";
+
+fn assert_volume_warning_after(preview: &str, last_entry: &str) {
+    let (list, rest) = preview.split_once(VOLUME_WARNING).must_msg(preview);
+    assert!(list.contains(last_entry), "{preview}");
+    assert!(!rest.contains(VOLUME_WARNING), "{preview}");
+}
+
 #[test]
 fn down_and_remove_manage_image_container() {
     let workspace = support::TempWorkspace::new().unwrap();
@@ -368,10 +377,8 @@ fn remove_reports_only_remaining_named_mounts(#[case] by_id: bool) {
                 .env("XDG_STATE_HOME", temp.path().join("state"))
                 .args(&args),
         );
-        assert!(
-            preview.contains(&candidate) && preview.contains(&id),
-            "{preview}"
-        );
+        assert_volume_warning_after(&preview, &candidate);
+        assert!(preview.contains(&id), "{preview}");
         assert_eq!(fs::read_to_string(token).must(), "secret");
         docker_status(["container", "inspect", &image]).must();
         docker_status(["volume", "inspect", &candidate]).must();
@@ -386,6 +393,7 @@ fn remove_reports_only_remaining_named_mounts(#[case] by_id: bool) {
             .assert()
             .success();
         let stderr = String::from_utf8_lossy(&output.get_output().stderr);
+        assert!(!stderr.contains(VOLUME_WARNING), "{stderr}");
         for (name, reason) in [(&user_volume, "not managed"), (&foreign, other_id.as_str())] {
             let prefix = format!("Keeping Docker volume {name}:");
             assert_eq!(stderr.matches(&prefix).count(), 1, "{stderr}");
@@ -1040,6 +1048,38 @@ fn remove_images_removes_workspace_images_only_when_requested() {
 }
 
 #[test]
+fn remove_all_workspaces_warns_once_for_multiple_volumes_and_skips_retained_volumes() {
+    let temp = support::TempWorkspace::new().must();
+    let docker = fake_docker_path(&temp, "cli/status/volumes-only.sh");
+    let preview = || {
+        cancel_remove(
+            decune_process()
+                .env("PATH", &docker)
+                .env("XDG_STATE_HOME", temp.path().join("state"))
+                .args(["remove", "--all-workspaces"]),
+        )
+    };
+    let both = preview();
+    assert!(both.contains("named volumes to remove: cache"), "{both}");
+    assert_volume_warning_after(&both, "named volumes to remove: data");
+
+    for (id, name) in [("aaaaaaaaaaaa", "cache"), ("bbbbbbbbbbbb", "data")] {
+        temp.write_file(
+            format!("state/decune/retained-volumes/{id}.json"),
+            format!(r#"["{name}"]"#),
+        )
+        .must();
+    }
+    let retained = preview();
+    assert_eq!(
+        retained.matches("named volumes to remove: none").count(),
+        2,
+        "{retained}"
+    );
+    assert!(!retained.contains(VOLUME_WARNING), "{retained}");
+}
+
+#[test]
 fn remove_all_workspaces_previews_only_candidates_before_cancellation() {
     let temp = support::TempWorkspace::new().must();
     let log = temp.path().join("docker.log");
@@ -1067,6 +1107,7 @@ fn remove_all_workspaces_previews_only_candidates_before_cancellation() {
             .args(["remove", "--all-workspaces"]),
     );
     let (first, second) = preview.split_once("bbbbbbbbbbbb").must_msg(&preview);
+    assert_volume_warning_after(&preview, "named volumes to remove: none");
     assert!(
         first.contains("aaaaaaaaaaaa") && first.contains("standalone-volume"),
         "{preview}"
@@ -1343,6 +1384,7 @@ fn remove_all_workspaces_no_confirm_removes_owned_resources_and_images() {
         .assert()
         .success()
         .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains(VOLUME_WARNING).not())
         .stderr(predicate::str::contains(
             "Keeping Docker volume compose-volume:",
         ))
