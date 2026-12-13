@@ -1098,8 +1098,68 @@ fn remove_all_workspaces_keeps_shared_volume_after_network_failure() {
     assert!(!state.exists());
 }
 
-#[test]
-fn remove_all_workspaces_rejects_invalid_retention_data_before_teardown() {
+#[rstest::rstest]
+#[case::success(false, false)]
+#[case::network_failure(true, false)]
+#[case::previously_retained(false, true)]
+fn remove_keeps_shared_volume_when_owner_is_removed_separately(
+    #[case] network_failure: bool,
+    #[case] previously_retained: bool,
+) {
+    let temp = support::TempWorkspace::new().unwrap();
+    if previously_retained {
+        temp.write_file(
+            "state/decune/retained-volumes/aaaaaaaaaaaa.json",
+            r#"["standalone-volume"]"#,
+        )
+        .unwrap();
+    }
+    let fake_path = fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh");
+    let log = temp.path().join("docker.log");
+    let remove = |id: &str| {
+        let mut command = isolated_decune(&temp);
+        command
+            .env("PATH", &fake_path)
+            .env("DECUNE_FAKE_COMMAND_LOG", &log)
+            .args(["remove", "--workspace-id", id, "--no-confirm"]);
+        command
+    };
+    let mut borrower = remove("bbbbbbbbbbbb");
+    if network_failure {
+        borrower
+            .env("DECUNE_FAKE_NETWORK_FAILURE", "1")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("Failed to remove Docker network"));
+    } else {
+        borrower.assert().success();
+    }
+    let commands = fs::read_to_string(&log).unwrap();
+    assert!(commands.contains("rm --force --volumes compose-sidecar-id"));
+    assert!(!commands.contains("volume rm"), "{commands}");
+
+    remove("aaaaaaaaaaaa")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "Keeping Docker volume shared-volume:",
+        ));
+    let commands = fs::read_to_string(log).unwrap();
+    assert!(
+        !commands.contains("volume rm --force shared-volume"),
+        "{commands}"
+    );
+    assert_eq!(
+        commands.contains("volume rm --force standalone-volume"),
+        !previously_retained,
+        "{commands}"
+    );
+}
+
+#[rstest::rstest]
+#[case::all(&["--all-workspaces"])]
+#[case::borrower(&["--workspace-id", "bbbbbbbbbbbb"])]
+fn remove_rejects_invalid_retention_data_before_teardown(#[case] target: &[&str]) {
     let temp = support::TempWorkspace::new().unwrap();
     let fake_path = fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh");
     let log = temp.path().join("docker.log");
@@ -1109,7 +1169,8 @@ fn remove_all_workspaces_rejects_invalid_retention_data_before_teardown() {
     isolated_decune(&temp)
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &log)
-        .args(["rm", "--all-workspaces", "--no-confirm"])
+        .args(["rm", "--no-confirm"])
+        .args(target)
         .assert()
         .failure()
         .stderr(predicate::str::contains("Invalid retained volumes file"))
