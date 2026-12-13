@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Deserializer, de};
@@ -50,6 +50,13 @@ impl ComposeConfigModel {
 
     pub(crate) fn volumes(&self) -> impl Iterator<Item = (&String, &ComposeConfigResource)> {
         self.volumes.iter()
+    }
+
+    pub(crate) fn external_volume_names(&self) -> BTreeSet<String> {
+        self.volumes()
+            .filter(|(_, volume)| volume.external.is_external())
+            .map(|(key, volume)| volume.name.as_ref().unwrap_or(key).clone())
+            .collect()
     }
 
     pub(crate) fn configs(&self) -> impl Iterator<Item = (&String, &ComposeConfigResource)> {

@@ -13,8 +13,7 @@ use super::{
     },
     types::{
         ConfigStatus, ContainerStatusSummary, EnvironmentStatus, HealthStatus, LifecycleStatus,
-        StatusInventory, StatusIssue, StatusIssueSeverity, VolumeStatusSummary, WorkspaceMode,
-        WorkspaceStatus,
+        StatusInventory, StatusIssue, StatusIssueSeverity, WorkspaceMode, WorkspaceStatus,
     },
 };
 
@@ -89,12 +88,20 @@ pub(super) fn workspace_status_with_config(
         .as_ref()
         .and_then(|state| state.as_ref().ok());
     let state_unreadable = evidence.state.as_ref().is_some_and(Result::is_err);
-    let workspace_path = state.map(|state| state.workspace.clone()).or_else(|| {
-        evidence
-            .containers
-            .iter()
-            .find_map(|container| container.workspace_path.clone())
-    });
+    let workspace_path = state
+        .map(|state| state.workspace.clone())
+        .or_else(|| {
+            evidence
+                .containers
+                .iter()
+                .find_map(|container| container.workspace_path.clone())
+        })
+        .or_else(|| {
+            evidence
+                .volumes
+                .iter()
+                .find_map(|volume| volume.workspace_path.clone())
+        });
     let environment_status =
         environment_status(evidence, state, docker_unavailable, current_config);
     let config_status = config_status(
@@ -137,7 +144,7 @@ pub(super) fn workspace_status_with_config(
         volumes: evidence
             .volumes
             .iter()
-            .map(VolumeStatusSummary::from)
+            .map(|volume| volume.summary.clone())
             .collect(),
         environment_status,
         config_status,
@@ -826,6 +833,7 @@ mod tests {
             config_hash: config_hash.to_owned(),
             config_file: None,
             compose_project_name: None,
+            external_volumes: BTreeSet::new(),
             published_ports: Vec::new(),
             clone_isolation: crate::state::CloneIsolationRuntimeState::default(),
             created_at: "unix:1".to_owned(),
@@ -838,6 +846,7 @@ mod tests {
     fn current_config(config_hash: &str) -> CurrentWorkspaceConfig {
         CurrentWorkspaceConfig {
             mode: WorkspaceMode::Image,
+            compose_project: None,
             config_file: Some("/workspace/.devcontainer/devcontainer.json".to_owned()),
             config_hash: Some(config_hash.to_owned()),
             error: None,
@@ -865,7 +874,11 @@ mod tests {
     fn volume(workspace_id: &str) -> VolumeEvidence {
         VolumeEvidence {
             workspace_id: workspace_id.to_owned(),
-            name: None,
+            workspace_path: None,
+            summary: crate::status::types::VolumeStatusSummary {
+                name: "cache".to_owned(),
+                source: crate::status::types::VolumeSource::Mounts,
+            },
         }
     }
 

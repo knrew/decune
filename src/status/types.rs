@@ -50,8 +50,16 @@ pub(crate) struct ContainerStatusSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct VolumeStatusSummary {
-    pub(crate) name: Option<String>,
+pub struct VolumeStatusSummary {
+    pub(crate) name: String,
+    pub(crate) source: VolumeSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VolumeSource {
+    Compose,
+    Mounts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

@@ -9,7 +9,8 @@ use crate::{
 };
 
 use super::types::{
-    EnvironmentStatus, LifecycleStatus, StatusInventory, WorkspaceMode, WorkspaceStatus,
+    EnvironmentStatus, LifecycleStatus, StatusInventory, VolumeSource, VolumeStatusSummary,
+    WorkspaceMode, WorkspaceStatus,
 };
 
 pub(super) fn render_status_summary(
@@ -89,7 +90,7 @@ pub(super) fn render_workspace_detail(
     write_workspace_services(&mut output, status);
     write_workspace_runtime(&mut output, status);
     write_workspace_ports(&mut output, ports);
-    write_workspace_resources(&mut output, status);
+    write_resources(&mut output, status.containers.len(), &status.volumes);
     write_workspace_lifecycle(&mut output, status);
     write_workspace_actions(&mut output, status);
     output
@@ -205,10 +206,21 @@ fn write_workspace_ports(output: &mut String, ports: &[PortInventoryEntry]) {
     output.push('\n');
 }
 
-fn write_workspace_resources(output: &mut String, status: &WorkspaceStatus) {
+pub(super) fn write_resources(
+    output: &mut String,
+    container_count: usize,
+    volumes: &[VolumeStatusSummary],
+) {
     output.push_str("Resources\n");
-    _ = writeln!(output, "  Containers: {}", status.containers.len());
-    _ = writeln!(output, "  Volumes: {}", status.volumes.len());
+    _ = writeln!(output, "  Containers: {container_count}");
+    _ = writeln!(output, "  Volumes: {}", volumes.len());
+    for volume in volumes {
+        let source = match volume.source {
+            VolumeSource::Compose => "compose",
+            VolumeSource::Mounts => "mounts",
+        };
+        _ = writeln!(output, "  Volume: {} ({source})", volume.name);
+    }
     output.push('\n');
 }
 

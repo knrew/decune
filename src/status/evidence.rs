@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::Path,
+};
 
 use anyhow::{Context, Result};
 
@@ -8,19 +12,26 @@ use crate::{
     docker::{
         container::ContainerInspect,
         resource::{
-            compose_project_name_from_labels, compose_service_name_from_labels,
+            WORKSPACE_LABEL, compose_project_name_from_labels, compose_service_name_from_labels,
             config_hash_from_labels, managed_workspace_id_from_container,
             managed_workspace_id_from_labels, workspace_path_from_labels,
         },
     },
-    runtime::docker_cli::{DockerCli, DockerVolumeInspect},
+    runtime::{
+        compose_cli::{ComposeProjectPlan, DockerComposeCli},
+        docker_cli::{DockerCli, DockerVolumeInspect},
+    },
     state::{WorkspaceState, container_ids_match, load_state_file},
     up::{ForwardingResolution, build_read_only_up_plan_with_forwarding_resolution},
     workspace::{Workspace, is_valid_workspace_id},
 };
 
-use super::types::{
-    ContainerStatusSummary, HealthStatus, RuntimeRunState, VolumeStatusSummary, WorkspaceMode,
+use super::{
+    types::{
+        ContainerStatusSummary, HealthStatus, RuntimeRunState, VolumeSource, VolumeStatusSummary,
+        WorkspaceMode,
+    },
+    volumes::{collect_workspace_volumes, workspace_compose_projects},
 };
 
 pub(super) struct StateEvidence {
@@ -55,7 +66,8 @@ pub(super) struct ContainerEvidence {
 #[derive(Debug, Clone)]
 pub(super) struct VolumeEvidence {
     pub(super) workspace_id: String,
-    pub(super) name: Option<String>,
+    pub(super) workspace_path: Option<String>,
+    pub(super) summary: VolumeStatusSummary,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +87,7 @@ pub(super) struct WorkspaceEvidence {
 #[derive(Debug, Clone)]
 pub(super) struct CurrentWorkspaceConfig {
     pub(super) mode: WorkspaceMode,
+    pub(super) compose_project: Option<ComposeProjectPlan>,
     pub(super) config_file: Option<String>,
     pub(super) config_hash: Option<String>,
     pub(super) error: Option<String>,
@@ -87,6 +100,7 @@ pub(super) fn current_workspace_config(workspace: &Workspace) -> Result<CurrentW
         Err(error) => {
             return Ok(CurrentWorkspaceConfig {
                 mode: WorkspaceMode::Unknown,
+                compose_project: None,
                 config_file: None,
                 config_hash: None,
                 error: Some(format!("{error:#}")),
@@ -104,12 +118,14 @@ pub(super) fn current_workspace_config(workspace: &Workspace) -> Result<CurrentW
     ) {
         Ok(plan) => Ok(CurrentWorkspaceConfig {
             mode: mode_from_source(plan.config.devcontainer.source.as_ref()),
+            compose_project: plan.compose_project,
             config_file,
             config_hash: Some(plan.resources.config_hash),
             error: None,
         }),
         Err(error) => Ok(CurrentWorkspaceConfig {
             mode: WorkspaceMode::Unknown,
+            compose_project: None,
             config_file,
             config_hash: None,
             error: Some(format!("{error:#}")),
@@ -121,49 +137,44 @@ pub(super) async fn collect_workspace_docker_evidence(
     cli: &DockerCli,
     workspace_id: &str,
     state: Option<&WorkspaceState>,
+    project: Option<&ComposeProjectPlan>,
 ) -> Result<DockerEvidence> {
     let context = ComposeProjectContext {
         workspace_id: workspace_id.to_owned(),
         workspace_path: state.map(|state| state.workspace.clone()),
     };
-    let mut compose_projects = BTreeMap::<String, ComposeProjectContext>::new();
-    add_compose_project_context(
-        &mut compose_projects,
+    let managed = cli.list_workspace_container_inspects(workspace_id).await?;
+    let compose_projects = workspace_compose_projects(
+        workspace_id,
         state.and_then(|state| state.compose_project_name.as_deref()),
-        &context,
+        &managed,
     );
-
-    let mut containers = Vec::new();
-    for container in cli.list_workspace_container_inspects(workspace_id).await? {
-        add_compose_project_context(
-            &mut compose_projects,
-            compose_project_name_from_container(&container).as_deref(),
-            &context,
-        );
-        if let Some(evidence) = container_evidence(&container) {
-            containers.push(evidence);
-        }
-    }
-
-    for (project_name, project_context) in compose_projects {
+    let mut containers = managed
+        .iter()
+        .filter_map(container_evidence)
+        .filter(|container| container.workspace_id == workspace_id)
+        .collect::<Vec<_>>();
+    for project_name in &compose_projects {
         let project_containers = cli
-            .list_compose_project_container_inspects_by_project(&project_name)
+            .list_compose_project_container_inspects_by_project(project_name)
             .await?;
         containers.extend(
-            project_containers.into_iter().filter_map(|container| {
-                container_evidence_with_context(&container, &project_context)
-            }),
+            project_containers
+                .iter()
+                .filter_map(|container| container_evidence_with_context(container, &context))
+                .filter(|container| container.workspace_id == workspace_id),
         );
     }
     containers = dedupe_container_evidence(containers);
 
-    let volumes = cli
-        .list_volumes(workspace_id)
+    let external = external_volume_names(project, state).await;
+    let volumes = collect_workspace_volumes(cli, workspace_id, &compose_projects, &external)
         .await?
         .into_iter()
-        .map(|name| VolumeEvidence {
+        .map(|summary| VolumeEvidence {
             workspace_id: workspace_id.to_owned(),
-            name: Some(name),
+            workspace_path: None,
+            summary,
         })
         .collect();
 
@@ -171,6 +182,25 @@ pub(super) async fn collect_workspace_docker_evidence(
         containers,
         volumes,
     })
+}
+
+async fn external_volume_names(
+    project: Option<&ComposeProjectPlan>,
+    state: Option<&WorkspaceState>,
+) -> BTreeSet<String> {
+    if let Some(project) = project {
+        match DockerComposeCli::default()
+            .config_output(&project.command_plan_without_generated_override())
+            .await
+        {
+            Ok(config) => return config.model.external_volume_names(),
+            Err(_) => crate::ui::warn(&format!(
+                "Could not check external volumes for Compose project {}. Using recorded volume information.",
+                project.project_name()
+            )),
+        }
+    }
+    state.map_or_default(|state| state.external_volumes.clone())
 }
 
 pub(super) fn load_status_states(root: &Path) -> Result<Vec<StateEvidence>> {
@@ -380,7 +410,14 @@ fn volume_evidence(volume: DockerVolumeInspect) -> Option<VolumeEvidence> {
     let workspace_id = managed_workspace_id_from_labels(labels)?;
     Some(VolumeEvidence {
         workspace_id,
-        name: volume.name,
+        workspace_path: labels
+            .get(WORKSPACE_LABEL)
+            .filter(|path| !path.trim().is_empty())
+            .cloned(),
+        summary: VolumeStatusSummary {
+            name: volume.name.filter(|name| !name.trim().is_empty())?,
+            source: VolumeSource::Mounts,
+        },
     })
 }
 
@@ -402,14 +439,6 @@ impl From<ContainerRunState> for RuntimeRunState {
             ContainerRunState::Running => Self::Running,
             ContainerRunState::Stopped => Self::Stopped,
             ContainerRunState::Unknown => Self::Unknown,
-        }
-    }
-}
-
-impl From<&VolumeEvidence> for VolumeStatusSummary {
-    fn from(value: &VolumeEvidence) -> Self {
-        Self {
-            name: value.name.clone(),
         }
     }
 }
@@ -586,6 +615,7 @@ mod tests {
     fn compose_sidecar_runtime() -> FakeRuntimeCommand {
         FakeRuntimeCommand::new(vec![
             Ok(output(b"")),
+            Ok(output(b"")),
             Ok(output(
                 br#"[{
                     "Id": "primary-id",
@@ -673,6 +703,7 @@ mod tests {
             false,
             Some(&CurrentWorkspaceConfig {
                 mode: WorkspaceMode::Compose,
+                compose_project: None,
                 config_file: Some("/workspace/.devcontainer/devcontainer.json".to_owned()),
                 config_hash: Some("hash".to_owned()),
                 error: None,
@@ -717,6 +748,7 @@ mod tests {
                 &cli,
                 WORKSPACE_ID,
                 Some(&state),
+                None,
             ))
             .unwrap();
 
@@ -905,6 +937,7 @@ mod tests {
             config_hash: config_hash.to_owned(),
             config_file: None,
             compose_project_name: None,
+            external_volumes: BTreeSet::new(),
             published_ports: Vec::new(),
             clone_isolation: crate::state::CloneIsolationRuntimeState::default(),
             created_at: "unix:1".to_owned(),
