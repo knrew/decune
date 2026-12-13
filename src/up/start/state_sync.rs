@@ -4,6 +4,7 @@ use crate::{
     config::resolved::ResolvedDevcontainerSource,
     devcontainer::lifecycle::LifecycleRunPath,
     docker::{client::DockerClient, container::ContainerInspect, resource::COMPOSE_SERVICE_LABEL},
+    runtime::compose_cli::ComposeConfigModel,
     runtime::compose_isolation::ComposeIsolationSubnetPlan,
     runtime::compose_ports::{
         ComposePublishedPortEndpoint, ComposePublishedPortHostIp, ComposePublishedPortPlan,
@@ -138,6 +139,7 @@ pub(super) fn write_reused_started_state(
 }
 
 pub(super) struct ComposeStateSyncInput<'a> {
+    pub(super) model: &'a ComposeConfigModel,
     pub(super) port_input: &'a ComposePublishedPortPlanningInput,
     pub(super) port_plan: &'a ComposePublishedPortPlan,
     pub(super) subnet_plan: &'a ComposeIsolationSubnetPlan,
@@ -157,6 +159,7 @@ pub(super) async fn sync_started_compose_state(
         compose_published_port_runtime_state(client, plan, runtime.port_input, runtime.port_plan)
             .await?;
     let compose_runtime = ComposeRuntimeState {
+        external_volumes: runtime.model.external_volume_names(),
         published_ports,
         clone_isolation: clone_isolation_runtime_state(runtime.subnet_plan),
     };

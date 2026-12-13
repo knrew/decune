@@ -230,6 +230,7 @@ GitHub トークンの旧形式のランタイムパス `gh-token/token`(コン�
 | `config_hash` | reuse hash(10 節) |
 | `config_file` | `--config` で指定した `devcontainer.json` のパス(省略可) |
 | `compose_project_name` | Compose のプロジェクト名(Compose モードのみ) |
+| `external_volumes` | 起動時の Compose 構成で `external: true` のボリュームの Docker 上の名前。空なら省略し、`status` の集計から除くために使う |
 | `created_at` | 作成時刻(`unix:<seconds>` 形式) |
 | `last_started_at` | 最終起動時刻(同上) |
 | `last_used_at` | 最終利用時刻(同上。ない状態もある) |

@@ -8,9 +8,13 @@ services:
       - data:/data
       - cache:/cache
       - build:/build
+      - shared:/shared
       - /scratch
 volumes:
   logs: {}
   data: __DATA__
   cache: {}
   build: {}
+  shared:
+    external: true
+    name: __SHARED__

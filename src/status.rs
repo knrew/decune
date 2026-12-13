@@ -14,6 +14,7 @@ mod evidence;
 mod inventory;
 mod render;
 mod types;
+pub mod volumes;
 
 pub(crate) use types::StatusOptions;
 
@@ -39,7 +40,7 @@ pub(crate) async fn run_status(options: StatusOptions) -> Result<()> {
     if let Some(path) = options.workspace {
         let workspace = Workspace::resolve(path)?;
         let current_config = current_workspace_config(&workspace)?;
-        let status = discover_workspace_status(&workspace, current_config.clone()).await?;
+        let status = discover_workspace_status(&workspace, &current_config).await?;
         let mut ports = collect_workspace_ports(&workspace, false).await?;
         for warning in &ports.warnings {
             ui::warn(warning);
@@ -64,7 +65,7 @@ pub(crate) async fn run_status(options: StatusOptions) -> Result<()> {
 
 async fn discover_workspace_status(
     workspace: &Workspace,
-    current_config: CurrentWorkspaceConfig,
+    current_config: &CurrentWorkspaceConfig,
 ) -> Result<WorkspaceStatus> {
     let state = match load_state_file(workspace.paths().state_dir()) {
         Ok(Some(state)) => Some(Ok(state)),
@@ -73,10 +74,14 @@ async fn discover_workspace_status(
     };
     let client = DockerClient::connect_from_env();
     let state_ref = state.as_ref().and_then(|state| state.as_ref().ok());
-    let docker_evidence =
-        collect_workspace_docker_evidence(client.cli(), workspace.id(), state_ref)
-            .await
-            .map_err(|error| format!("Failed to read decune-managed Docker resources: {error:#}"));
+    let docker_evidence = collect_workspace_docker_evidence(
+        client.cli(),
+        workspace.id(),
+        state_ref,
+        current_config.compose_project.as_ref(),
+    )
+    .await
+    .map_err(|error| format!("Failed to read decune-managed Docker resources: {error:#}"));
     let docker_unavailable = docker_evidence.is_err();
     let docker_evidence = docker_evidence.unwrap_or_default();
 
@@ -89,7 +94,7 @@ async fn discover_workspace_status(
         workspace.id().to_owned(),
         &evidence,
         docker_unavailable,
-        Some(&current_config),
+        Some(current_config),
     );
     status.workspace_path = Some(workspace.root().display().to_string());
 

@@ -34,6 +34,8 @@ pub(crate) struct WorkspaceState {
     pub(crate) config_file: Option<String>,
     #[serde(default)]
     pub(crate) compose_project_name: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) external_volumes: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) published_ports: Vec<PublishedPortRuntimeState>,
     #[serde(default, skip_serializing_if = "CloneIsolationRuntimeState::is_empty")]
@@ -160,6 +162,7 @@ pub(crate) struct CloneIsolationNetworkRuntimeState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct ComposeRuntimeState {
+    pub(crate) external_volumes: BTreeSet<String>,
     pub(crate) published_ports: Vec<PublishedPortRuntimeState>,
     pub(crate) clone_isolation: CloneIsolationRuntimeState,
 }
@@ -503,6 +506,7 @@ fn write_state_for_container_with_metadata(
         config_hash: container.config_hash,
         config_file: container.config_file,
         compose_project_name,
+        external_volumes: compose_runtime.external_volumes,
         published_ports: compose_runtime.published_ports,
         clone_isolation: compose_runtime.clone_isolation,
         created_at: metadata.created_at,
@@ -704,10 +708,10 @@ mod tests {
     use std::{collections::BTreeMap, fs, path::Path};
 
     use super::{
-        CloneIsolationRuntimeState, ComposeRuntimeState, ExecContextState, LifecycleState,
-        OnCreateLifecycleState, PostCreateLifecycleState, PublishedPortActualBinding,
-        PublishedPortEndpointState, PublishedPortHostIpKind, PublishedPortRuntimeState,
-        PublishedPortRuntimeType, PublishedPortSource, PublishedPortTarget, StateContainerSnapshot,
+        ComposeRuntimeState, ExecContextState, LifecycleState, OnCreateLifecycleState,
+        PostCreateLifecycleState, PublishedPortActualBinding, PublishedPortEndpointState,
+        PublishedPortHostIpKind, PublishedPortRuntimeState, PublishedPortRuntimeType,
+        PublishedPortSource, PublishedPortTarget, StateContainerSnapshot,
         UpdateContentLifecycleState, UserEnvProbeSnapshot, WorkspaceModeSnapshot, load_state_file,
         mark_state_used, reconcile_state_without_container, remove_state_runtime_dirs,
         state_file_path, sync_state_with_container, sync_state_with_container_and_compose_project,
@@ -854,6 +858,7 @@ mod tests {
 
         let legacy_state = load_state_file(&state_dir).unwrap().unwrap();
         assert_eq!(legacy_state.compose_project_name, None);
+        assert!(legacy_state.external_volumes.is_empty());
         assert_eq!(legacy_state.container_id, state.container_id);
     }
 
@@ -949,7 +954,7 @@ mod tests {
             Some("decune-project-abc123".to_owned()),
             ComposeRuntimeState {
                 published_ports: published_ports.clone(),
-                clone_isolation: CloneIsolationRuntimeState::default(),
+                ..ComposeRuntimeState::default()
             },
             LifecycleState::default(),
         )

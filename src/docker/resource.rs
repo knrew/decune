@@ -6,8 +6,8 @@ use crate::{
 };
 
 const MANAGED_LABEL: &str = "decune.managed";
-const WORKSPACE_LABEL: &str = "decune.workspace";
-const WORKSPACE_ID_LABEL: &str = "decune.workspace_id";
+pub const WORKSPACE_LABEL: &str = "decune.workspace";
+pub const WORKSPACE_ID_LABEL: &str = "decune.workspace_id";
 const CONFIG_HASH_LABEL: &str = "decune.config_hash";
 const VERSION_LABEL: &str = "decune.version";
 const DEVCONTAINER_LOCAL_FOLDER_LABEL: &str = "devcontainer.local_folder";

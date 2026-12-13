@@ -12,13 +12,10 @@ use decune_container_protocol::{
     HostDaemonResponse,
 };
 use serde::Serialize;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OnceCell, Semaphore, watch};
 
 use crate::{
-    docker::{
-        container::ContainerInspect,
-        resource::{compose_project_name_from_labels, managed_workspace_id_from_container},
-    },
+    docker::container::ContainerInspect,
     host::{
         forward::{ForwardStatusList, list_active_forward_status_ports},
         query_context::{ContainerCliQueryContext, HostDaemonCliQueryPolicy},
@@ -32,12 +29,15 @@ use crate::{
         docker_cli::DockerCli,
     },
     state::{PublishedPortRuntimeState, WorkspaceState, load_state_file},
-    status::container::{
-        ContainerQueryContainersEvidence, ContainerQueryDockerEvidence,
-        ContainerQueryRuntimeSnapshot, ContainerQuerySnapshot, ContainerQueryStateEvidence,
-        ContainerQueryStateSnapshot, ContainerQueryVolumeEvidence,
-        build_container_workspace_status, container_query_evidence_from_inspect,
-        container_query_inspect_matches_scope, render_container_workspace_status,
+    status::{
+        container::{
+            ContainerQueryContainersEvidence, ContainerQueryDockerEvidence,
+            ContainerQueryRuntimeSnapshot, ContainerQuerySnapshot, ContainerQueryStateEvidence,
+            ContainerQueryStateSnapshot, build_container_workspace_status,
+            container_query_evidence_from_inspect, container_query_inspect_matches_scope,
+            render_container_workspace_status,
+        },
+        volumes::{VolumeStatusSummary, collect_workspace_volumes, workspace_compose_projects},
     },
 };
 
@@ -87,7 +87,7 @@ impl QueryEvidenceKey {
 #[serde(rename_all = "kebab-case", tag = "kind", content = "evidence")]
 enum QueryEvidence {
     Containers(ContainerQueryContainersEvidence),
-    Volumes(Vec<ContainerQueryVolumeEvidence>),
+    Volumes(Vec<VolumeStatusSummary>),
 }
 
 impl QueryEvidence {
@@ -107,32 +107,54 @@ enum QueryEvidenceFailure {
     TimedOut,
 }
 
-#[derive(Clone)]
-struct DockerContainerLoadHint {
+#[derive(Default)]
+struct DockerLoadHint {
     compose_project_name: Option<String>,
     published_ports: Vec<PublishedPortRuntimeState>,
+    external_volumes: BTreeSet<String>,
+    // Both loads can inspect the same workspace. Share raw data only within this query.
+    workspace: OnceCell<Result<WorkspaceInspection, QueryEvidenceFailure>>,
 }
 
-impl DockerContainerLoadHint {
+struct WorkspaceInspection {
+    containers: Vec<ContainerInspect>,
+    projects: BTreeSet<String>,
+}
+
+impl DockerLoadHint {
     fn from_state(state: Option<&WorkspaceState>) -> Self {
         Self {
             compose_project_name: state.and_then(|state| state.compose_project_name.clone()),
-            published_ports: state.map_or_else(Vec::new, |state| state.published_ports.clone()),
+            published_ports: state.map_or_default(|state| state.published_ports.clone()),
+            external_volumes: state.map_or_default(|state| state.external_volumes.clone()),
+            workspace: OnceCell::new(),
         }
     }
-}
 
-enum QueryEvidenceLoad {
-    Containers(DockerContainerLoadHint),
-    Volumes,
-}
-
-impl QueryEvidenceLoad {
-    const fn kind(&self) -> QueryEvidenceKind {
-        match self {
-            Self::Containers(_) => QueryEvidenceKind::Containers,
-            Self::Volumes => QueryEvidenceKind::Volumes,
-        }
+    async fn inspect(
+        &self,
+        cli: &DockerCli,
+        workspace_id: &str,
+    ) -> Result<&WorkspaceInspection, QueryEvidenceFailure> {
+        self.workspace
+            .get_or_init(|| async {
+                let containers = cli
+                    .list_workspace_container_inspects(workspace_id)
+                    .await
+                    .map_err(|_error| QueryEvidenceFailure::Unavailable)?;
+                let projects = workspace_compose_projects(
+                    workspace_id,
+                    self.compose_project_name.as_deref(),
+                    &containers,
+                );
+                Ok(WorkspaceInspection {
+                    containers,
+                    projects,
+                })
+            })
+            .await
+            .as_ref()
+            .map_err(|error| *error)
     }
 }
 
@@ -153,13 +175,14 @@ trait ContainerQuerySource: Send + Sync {
     fn load_containers<'a>(
         &'a self,
         workspace_id: &'a str,
-        hint: DockerContainerLoadHint,
+        hint: &'a DockerLoadHint,
     ) -> QueryFuture<'a, std::result::Result<ContainerQueryContainersEvidence, QueryEvidenceFailure>>;
 
     fn load_volumes<'a>(
         &'a self,
         workspace_id: &'a str,
-    ) -> QueryFuture<'a, std::result::Result<Vec<ContainerQueryVolumeEvidence>, QueryEvidenceFailure>>;
+        hint: &'a DockerLoadHint,
+    ) -> QueryFuture<'a, std::result::Result<Vec<VolumeStatusSummary>, QueryEvidenceFailure>>;
 }
 
 #[derive(Clone)]
@@ -183,46 +206,23 @@ impl SystemContainerQuerySource {
     async fn collect_containers(
         &self,
         workspace_id: &str,
-        hint: DockerContainerLoadHint,
-    ) -> Result<ContainerQueryContainersEvidence> {
-        let mut containers = self
-            .docker
-            .list_workspace_container_inspects(workspace_id)
-            .await?;
-        let mut compose_projects = BTreeSet::new();
-        if let Some(project_name) = hint
-            .compose_project_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|project_name| !project_name.is_empty())
-        {
-            compose_projects.insert(project_name.to_owned());
-        }
-        for container in &containers {
-            let Some((managed_workspace_id, labels)) =
-                managed_workspace_id_from_container(container)
-            else {
-                continue;
-            };
-            if managed_workspace_id != workspace_id {
-                continue;
-            }
-            if let Some(project_name) = compose_project_name_from_labels(labels) {
-                compose_projects.insert(project_name);
-            }
-        }
-
-        for project_name in compose_projects.clone() {
+        hint: &DockerLoadHint,
+    ) -> Result<ContainerQueryContainersEvidence, QueryEvidenceFailure> {
+        let workspace = hint.inspect(&self.docker, workspace_id).await?;
+        let mut containers = workspace.containers.clone();
+        let compose_projects = &workspace.projects;
+        for project_name in compose_projects {
             containers.extend(
                 self.docker
-                    .list_compose_project_container_inspects_by_project(&project_name)
-                    .await?,
+                    .list_compose_project_container_inspects_by_project(project_name)
+                    .await
+                    .map_err(|_error| QueryEvidenceFailure::Unavailable)?,
             );
         }
         let containers = dedupe_container_inspects(containers)
             .into_iter()
             .filter(|container| {
-                container_query_inspect_matches_scope(container, workspace_id, &compose_projects)
+                container_query_inspect_matches_scope(container, workspace_id, compose_projects)
             })
             .collect::<Vec<_>>();
         let published_ports =
@@ -230,7 +230,7 @@ impl SystemContainerQuerySource {
         let containers = containers
             .iter()
             .filter_map(|container| {
-                container_query_evidence_from_inspect(container, workspace_id, &compose_projects)
+                container_query_evidence_from_inspect(container, workspace_id, compose_projects)
             })
             .collect();
 
@@ -238,19 +238,6 @@ impl SystemContainerQuerySource {
             containers,
             published_ports,
         })
-    }
-
-    async fn collect_volumes(
-        &self,
-        workspace_id: &str,
-    ) -> Result<Vec<ContainerQueryVolumeEvidence>> {
-        Ok(self
-            .docker
-            .list_volumes(workspace_id)
-            .await?
-            .into_iter()
-            .map(|name| ContainerQueryVolumeEvidence { name: Some(name) })
-            .collect())
     }
 }
 
@@ -278,25 +265,27 @@ impl ContainerQuerySource for SystemContainerQuerySource {
     fn load_containers<'a>(
         &'a self,
         workspace_id: &'a str,
-        hint: DockerContainerLoadHint,
+        hint: &'a DockerLoadHint,
     ) -> QueryFuture<'a, std::result::Result<ContainerQueryContainersEvidence, QueryEvidenceFailure>>
     {
-        Box::pin(async move {
-            self.collect_containers(workspace_id, hint)
-                .await
-                .map_err(|_error| QueryEvidenceFailure::Unavailable)
-        })
+        Box::pin(self.collect_containers(workspace_id, hint))
     }
 
     fn load_volumes<'a>(
         &'a self,
         workspace_id: &'a str,
-    ) -> QueryFuture<'a, std::result::Result<Vec<ContainerQueryVolumeEvidence>, QueryEvidenceFailure>>
-    {
+        hint: &'a DockerLoadHint,
+    ) -> QueryFuture<'a, std::result::Result<Vec<VolumeStatusSummary>, QueryEvidenceFailure>> {
         Box::pin(async move {
-            self.collect_volumes(workspace_id)
-                .await
-                .map_err(|_error| QueryEvidenceFailure::Unavailable)
+            let workspace = hint.inspect(&self.docker, workspace_id).await?;
+            collect_workspace_volumes(
+                &self.docker,
+                workspace_id,
+                &workspace.projects,
+                &hint.external_volumes,
+            )
+            .await
+            .map_err(|_error| QueryEvidenceFailure::Unavailable)
         })
     }
 }
@@ -392,10 +381,7 @@ impl QueryEvidenceCache {
         }
     }
 
-    async fn get(&self, key: QueryEvidenceKey, load: QueryEvidenceLoad) -> QueryEvidenceResult {
-        if key.kind != load.kind() {
-            return Err(QueryEvidenceFailure::Unavailable);
-        }
+    async fn get(&self, key: QueryEvidenceKey, load: Arc<DockerLoadHint>) -> QueryEvidenceResult {
         let (lookup, pending_load) = {
             let mut entries = self
                 .inner
@@ -442,13 +428,13 @@ impl QueryEvidenceCache {
     fn spawn_load(
         &self,
         key: QueryEvidenceKey,
-        load: QueryEvidenceLoad,
+        load: Arc<DockerLoadHint>,
         sender: watch::Sender<Option<QueryEvidenceResult>>,
     ) {
         let inner = Arc::clone(&self.inner);
         tokio::spawn(async move {
             let result =
-                tokio::time::timeout(inner.load_timeout, load_query_evidence(&inner, &key, load))
+                tokio::time::timeout(inner.load_timeout, load_query_evidence(&inner, &key, &load))
                     .await
                     .unwrap_or(Err(QueryEvidenceFailure::TimedOut));
             let result = match result {
@@ -476,22 +462,22 @@ impl QueryEvidenceCache {
 async fn load_query_evidence(
     inner: &QueryEvidenceCacheInner,
     key: &QueryEvidenceKey,
-    load: QueryEvidenceLoad,
+    load: &DockerLoadHint,
 ) -> QueryEvidenceResult {
     let permit = inner
         .docker_loads
         .acquire()
         .await
         .map_err(|_error| QueryEvidenceFailure::Unavailable)?;
-    let result = match load {
-        QueryEvidenceLoad::Containers(hint) => inner
+    let result = match key.kind {
+        QueryEvidenceKind::Containers => inner
             .source
-            .load_containers(&key.workspace_id, hint)
+            .load_containers(&key.workspace_id, load)
             .await
             .map(QueryEvidence::Containers),
-        QueryEvidenceLoad::Volumes => inner
+        QueryEvidenceKind::Volumes => inner
             .source
-            .load_volumes(&key.workspace_id)
+            .load_volumes(&key.workspace_id, load)
             .await
             .map(QueryEvidence::Volumes),
     };
@@ -584,22 +570,25 @@ impl ContainerQueryCoordinator {
             self.source.load_forwarding(&self.context),
         );
         let state_ref = state.as_ref().ok().and_then(Option::as_ref);
-        let hint = DockerContainerLoadHint::from_state(state_ref);
+        let hint = Arc::new(DockerLoadHint::from_state(state_ref));
         let container_key =
             QueryEvidenceKey::from_context(&self.context, QueryEvidenceKind::Containers);
         let volume_key = QueryEvidenceKey::from_context(&self.context, QueryEvidenceKind::Volumes);
-        let (containers, volumes) = futures_util::join!(
-            self.cache
-                .get(container_key, QueryEvidenceLoad::Containers(hint)),
-            self.cache.get(volume_key, QueryEvidenceLoad::Volumes),
+        let (containers, mut cached_volumes) = futures_util::join!(
+            self.cache.get(container_key, Arc::clone(&hint)),
+            self.cache.get(volume_key, hint),
         );
+        if let (Some(state), Ok(QueryEvidence::Volumes(volumes))) = (state_ref, &mut cached_volumes)
+        {
+            volumes.retain(|volume| !state.external_volumes.contains(&volume.name));
+        }
 
         build_query_collection(
             self.context.workspace_id(),
             state,
             forwarding,
             containers,
-            volumes,
+            cached_volumes,
         )
     }
 
@@ -897,7 +886,10 @@ mod tests {
         },
         runtime::command::{FakeRuntimeCommand, RuntimeOutput},
         state::{CloneIsolationRuntimeState, LifecycleState, WorkspaceModeSnapshot},
-        status::container::{ContainerQueryContainerEvidence, HealthStatus, RuntimeRunState},
+        status::{
+            container::{ContainerQueryContainerEvidence, HealthStatus, RuntimeRunState},
+            volumes::VolumeSource,
+        },
     };
 
     const WORKSPACE_ID: &str = "123456abcdef";
@@ -986,7 +978,7 @@ mod tests {
         fn load_containers<'a>(
             &'a self,
             _workspace_id: &'a str,
-            _hint: DockerContainerLoadHint,
+            _hint: &'a DockerLoadHint,
         ) -> QueryFuture<
             'a,
             std::result::Result<ContainerQueryContainersEvidence, QueryEvidenceFailure>,
@@ -1005,10 +997,9 @@ mod tests {
         fn load_volumes<'a>(
             &'a self,
             _workspace_id: &'a str,
-        ) -> QueryFuture<
-            'a,
-            std::result::Result<Vec<ContainerQueryVolumeEvidence>, QueryEvidenceFailure>,
-        > {
+            _hint: &'a DockerLoadHint,
+        ) -> QueryFuture<'a, std::result::Result<Vec<VolumeStatusSummary>, QueryEvidenceFailure>>
+        {
             Box::pin(async { Ok(Vec::new()) })
         }
     }
@@ -1066,7 +1057,7 @@ mod tests {
         fn load_containers<'a>(
             &'a self,
             _workspace_id: &'a str,
-            _hint: DockerContainerLoadHint,
+            _hint: &'a DockerLoadHint,
         ) -> QueryFuture<
             'a,
             std::result::Result<ContainerQueryContainersEvidence, QueryEvidenceFailure>,
@@ -1080,10 +1071,9 @@ mod tests {
         fn load_volumes<'a>(
             &'a self,
             _workspace_id: &'a str,
-        ) -> QueryFuture<
-            'a,
-            std::result::Result<Vec<ContainerQueryVolumeEvidence>, QueryEvidenceFailure>,
-        > {
+            _hint: &'a DockerLoadHint,
+        ) -> QueryFuture<'a, std::result::Result<Vec<VolumeStatusSummary>, QueryEvidenceFailure>>
+        {
             Box::pin(async move {
                 self.wait().await;
                 Ok(Vec::new())
@@ -1129,7 +1119,7 @@ mod tests {
         fn load_containers<'a>(
             &'a self,
             _workspace_id: &'a str,
-            _hint: DockerContainerLoadHint,
+            _hint: &'a DockerLoadHint,
         ) -> QueryFuture<
             'a,
             std::result::Result<ContainerQueryContainersEvidence, QueryEvidenceFailure>,
@@ -1148,10 +1138,9 @@ mod tests {
         fn load_volumes<'a>(
             &'a self,
             _workspace_id: &'a str,
-        ) -> QueryFuture<
-            'a,
-            std::result::Result<Vec<ContainerQueryVolumeEvidence>, QueryEvidenceFailure>,
-        > {
+            _hint: &'a DockerLoadHint,
+        ) -> QueryFuture<'a, std::result::Result<Vec<VolumeStatusSummary>, QueryEvidenceFailure>>
+        {
             Box::pin(async { Ok(Vec::new()) })
         }
     }
@@ -1211,7 +1200,7 @@ mod tests {
         fn load_containers<'a>(
             &'a self,
             _workspace_id: &'a str,
-            _hint: DockerContainerLoadHint,
+            _hint: &'a DockerLoadHint,
         ) -> QueryFuture<
             'a,
             std::result::Result<ContainerQueryContainersEvidence, QueryEvidenceFailure>,
@@ -1225,14 +1214,14 @@ mod tests {
         fn load_volumes<'a>(
             &'a self,
             _workspace_id: &'a str,
-        ) -> QueryFuture<
-            'a,
-            std::result::Result<Vec<ContainerQueryVolumeEvidence>, QueryEvidenceFailure>,
-        > {
+            _hint: &'a DockerLoadHint,
+        ) -> QueryFuture<'a, std::result::Result<Vec<VolumeStatusSummary>, QueryEvidenceFailure>>
+        {
             Box::pin(async move {
                 self.volume_loads.fetch_add(1, Ordering::SeqCst);
-                Ok(vec![ContainerQueryVolumeEvidence {
-                    name: Some("workspace-volume".to_owned()),
+                Ok(vec![VolumeStatusSummary {
+                    name: "workspace-volume".to_owned(),
+                    source: VolumeSource::Mounts,
                 }])
             })
         }
@@ -1247,12 +1236,12 @@ mod tests {
             let first = tokio::spawn({
                 let cache = cache.clone();
                 let key = key.clone();
-                async move { cache.get(key, container_load()).await }
+                async move { cache.get(key, docker_load()).await }
             });
             let second = tokio::spawn({
                 let cache = cache.clone();
                 let key = key.clone();
-                async move { cache.get(key, container_load()).await }
+                async move { cache.get(key, docker_load()).await }
             });
 
             source.started.acquire().await.unwrap().forget();
@@ -1278,8 +1267,7 @@ mod tests {
             .into_iter()
             .map(|key| {
                 let cache = cache.clone();
-                let load = load_for_kind(key.kind);
-                tokio::spawn(async move { cache.get(key, load).await })
+                tokio::spawn(async move { cache.get(key, docker_load()).await })
             })
             .collect::<Vec<_>>();
 
@@ -1313,33 +1301,30 @@ mod tests {
             let cache = test_cache(Arc::clone(&source), Arc::clone(&clock), 2);
             let key = key(WORKSPACE_ID, QueryEvidenceKind::Containers);
 
-            let first = cache.get(key.clone(), container_load()).await.unwrap();
+            let first = cache.get(key.clone(), docker_load()).await.unwrap();
             clock.advance(Duration::from_millis(1999));
-            assert_eq!(
-                cache.get(key.clone(), container_load()).await.unwrap(),
-                first
-            );
+            assert_eq!(cache.get(key.clone(), docker_load()).await.unwrap(), first);
             assert_eq!(source.container_calls.load(Ordering::SeqCst), 1);
 
             clock.advance(Duration::from_millis(1));
-            let second = cache.get(key.clone(), container_load()).await.unwrap();
+            let second = cache.get(key.clone(), docker_load()).await.unwrap();
             assert_ne!(second, first);
             assert_eq!(source.container_calls.load(Ordering::SeqCst), 2);
 
             clock.advance(SUCCESS_CACHE_TTL);
             assert_eq!(
-                cache.get(key.clone(), container_load()).await,
+                cache.get(key.clone(), docker_load()).await,
                 Err(QueryEvidenceFailure::Unavailable)
             );
             clock.advance(Duration::from_millis(499));
             assert_eq!(
-                cache.get(key.clone(), container_load()).await,
+                cache.get(key.clone(), docker_load()).await,
                 Err(QueryEvidenceFailure::Unavailable)
             );
             assert_eq!(source.container_calls.load(Ordering::SeqCst), 3);
 
             clock.advance(Duration::from_millis(1));
-            cache.get(key, container_load()).await.unwrap();
+            cache.get(key, docker_load()).await.unwrap();
             assert_eq!(source.container_calls.load(Ordering::SeqCst), 4);
         });
     }
@@ -1355,11 +1340,11 @@ mod tests {
             let cache = test_cache(source, Arc::clone(&clock), 2);
             let key = key(WORKSPACE_ID, QueryEvidenceKind::Containers);
 
-            cache.get(key.clone(), container_load()).await.unwrap();
+            cache.get(key.clone(), docker_load()).await.unwrap();
             clock.advance(SUCCESS_CACHE_TTL);
 
             assert_eq!(
-                cache.get(key, container_load()).await,
+                cache.get(key, docker_load()).await,
                 Err(QueryEvidenceFailure::Unavailable)
             );
         });
@@ -1374,13 +1359,13 @@ mod tests {
             let leader = tokio::spawn({
                 let cache = cache.clone();
                 let key = key.clone();
-                async move { cache.get(key, container_load()).await }
+                async move { cache.get(key, docker_load()).await }
             });
 
             source.started.acquire().await.unwrap().forget();
             let waiter = tokio::spawn({
                 let cache = cache.clone();
-                async move { cache.get(key, container_load()).await }
+                async move { cache.get(key, docker_load()).await }
             });
             tokio::task::yield_now().await;
             leader.abort();
@@ -1403,19 +1388,19 @@ mod tests {
             let key = key(WORKSPACE_ID, QueryEvidenceKind::Containers);
 
             assert_eq!(
-                cache.get(key.clone(), container_load()).await,
+                cache.get(key.clone(), docker_load()).await,
                 Err(QueryEvidenceFailure::Unavailable)
             );
             clock.advance(Duration::from_millis(499));
             assert_eq!(
-                cache.get(key.clone(), container_load()).await,
+                cache.get(key.clone(), docker_load()).await,
                 Err(QueryEvidenceFailure::Unavailable)
             );
             assert_eq!(source.container_calls.load(Ordering::SeqCst), 1);
 
             clock.advance(Duration::from_millis(1));
             assert_eq!(
-                cache.get(key, container_load()).await.unwrap(),
+                cache.get(key, docker_load()).await.unwrap(),
                 QueryEvidence::Containers(container_evidence("after-panic"))
             );
             assert_eq!(source.container_calls.load(Ordering::SeqCst), 2);
@@ -1458,12 +1443,12 @@ mod tests {
             let first = tokio::spawn({
                 let cache = cache.clone();
                 let key = key.clone();
-                async move { cache.get(key, container_load()).await }
+                async move { cache.get(key, docker_load()).await }
             });
             let second = tokio::spawn({
                 let cache = cache.clone();
                 let key = key.clone();
-                async move { cache.get(key, container_load()).await }
+                async move { cache.get(key, docker_load()).await }
             });
 
             source.started.acquire().await.unwrap().forget();
@@ -1473,7 +1458,7 @@ mod tests {
             assert_eq!(second.await.unwrap(), Err(QueryEvidenceFailure::TimedOut));
 
             clock.advance(FAILURE_CACHE_TTL);
-            cache.get(key, container_load()).await.unwrap();
+            cache.get(key, docker_load()).await.unwrap();
             assert_eq!(source.calls.load(Ordering::SeqCst), 2);
         });
     }
@@ -1537,6 +1522,8 @@ mod tests {
             let status_output = status.output.unwrap();
             assert!(status_output.contains("Workspace ID: 123456abcdef"));
             assert!(status_output.contains("Live workspace: not checked"));
+            assert_eq!(status_output.matches("  Volumes: 1\n").count(), 2);
+            assert!(status_output.contains("  Volume: workspace-volume (mounts)\n"));
             assert!(status_output.ends_with('\n'));
             assert!(!status_output.ends_with("\n\n"));
 
@@ -1762,10 +1749,7 @@ mod tests {
             let evidence = source
                 .collect_containers(
                     WORKSPACE_ID,
-                    DockerContainerLoadHint {
-                        compose_project_name: Some(RAW_PROJECT_LABEL.to_owned()),
-                        published_ports: Vec::new(),
-                    },
+                    &DockerLoadHint::from_state(Some(&workspace_state())),
                 )
                 .await
                 .unwrap();
@@ -1808,6 +1792,61 @@ mod tests {
                     "label=com.docker.compose.project={RAW_PROJECT_LABEL}"
                 ))
             }));
+        });
+    }
+
+    #[test]
+    fn query_shares_workspace_inspection_and_caches_only_managed_volume_details() {
+        run_async(async {
+            let runner = FakeRuntimeCommand::new(vec![
+                Ok(output(json!([
+                    {"Name": "data", "Labels": {
+                        "com.docker.compose.project": RAW_PROJECT_LABEL,
+                        "decune.workspace": HOST_PATH, "other": SECRET
+                    }},
+                    {"Name": "external", "Labels": {"com.docker.compose.project": RAW_PROJECT_LABEL}},
+                ]).to_string())),
+                Ok(output("external\ndata\n")),
+                Ok(output("")),
+                Ok(output("")),
+                Ok(output(primary_inspect_json())),
+                Ok(output("primary-id\n")),
+            ]);
+            let source = Arc::new(SystemContainerQuerySource {
+                docker: DockerCli::new(Arc::new(runner.clone())),
+            });
+            let cache = test_cache(source, Arc::new(FakeClock::default()), 2);
+            let mut state = workspace_state();
+            state.compose_project_name = None;
+            state.external_volumes.insert("external".to_owned());
+            let hint = Arc::new(DockerLoadHint::from_state(Some(&state)));
+            cache
+                .get(
+                    key(WORKSPACE_ID, QueryEvidenceKind::Containers),
+                    Arc::clone(&hint),
+                )
+                .await
+                .unwrap();
+            let volume_key = key(WORKSPACE_ID, QueryEvidenceKind::Volumes);
+            let evidence = cache.get(volume_key.clone(), hint).await.unwrap();
+            assert_eq!(
+                evidence,
+                QueryEvidence::Volumes(vec![VolumeStatusSummary {
+                    name: "data".to_owned(),
+                    source: VolumeSource::Compose,
+                }])
+            );
+            assert_eq!(
+                cache.get(volume_key, docker_load()).await.unwrap(),
+                evidence
+            );
+            let debug = format!("{evidence:?}");
+            let serialized = serde_json::to_string(&evidence).unwrap();
+            for forbidden in [RAW_PROJECT_LABEL, HOST_PATH, SECRET, RAW_STDERR, "external"] {
+                assert!(!debug.contains(forbidden));
+                assert!(!serialized.contains(forbidden));
+            }
+            assert_eq!(runner.commands().len(), 6);
         });
     }
 
@@ -1870,18 +1909,8 @@ mod tests {
         }
     }
 
-    fn load_for_kind(kind: QueryEvidenceKind) -> QueryEvidenceLoad {
-        match kind {
-            QueryEvidenceKind::Containers => container_load(),
-            QueryEvidenceKind::Volumes => QueryEvidenceLoad::Volumes,
-        }
-    }
-
-    fn container_load() -> QueryEvidenceLoad {
-        QueryEvidenceLoad::Containers(DockerContainerLoadHint {
-            compose_project_name: None,
-            published_ports: Vec::new(),
-        })
+    fn docker_load() -> Arc<DockerLoadHint> {
+        Arc::default()
     }
 
     fn container_evidence(name: &str) -> ContainerQueryContainersEvidence {
@@ -1908,6 +1937,7 @@ mod tests {
             config_hash: RAW_CONFIG_HASH.to_owned(),
             config_file: Some(format!("{HOST_PATH}/.devcontainer/devcontainer.json")),
             compose_project_name: Some(RAW_PROJECT_LABEL.to_owned()),
+            external_volumes: BTreeSet::new(),
             published_ports: Vec::new(),
             clone_isolation: CloneIsolationRuntimeState::default(),
             created_at: "2026-07-19T00:00:00Z".to_owned(),

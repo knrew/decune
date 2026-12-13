@@ -24,6 +24,7 @@ use super::aggregate::{
     aggregate_environment_status, aggregate_health_status, aggregate_lifecycle_status,
     should_report_unhealthy,
 };
+use super::render::write_resources;
 use super::types::{
     ContainerStatusSummary, EnvironmentStatus, LifecycleStatus, StatusIssueSeverity,
     VolumeStatusSummary, WorkspaceMode,
@@ -122,15 +123,10 @@ pub(crate) struct ContainerQueryContainersEvidence {
     pub(crate) published_ports: Vec<ContainerPortSnapshot>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct ContainerQueryVolumeEvidence {
-    pub(crate) name: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub(crate) struct ContainerQueryRuntimeSnapshot {
     pub(crate) containers: Vec<ContainerQueryContainerEvidence>,
-    pub(crate) volumes: Vec<ContainerQueryVolumeEvidence>,
+    pub(crate) volumes: Vec<VolumeStatusSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -327,15 +323,7 @@ pub(crate) fn build_container_workspace_status(
                 })
                 .collect()
         }),
-        volumes: runtime.map_or_else(Vec::new, |runtime| {
-            runtime
-                .volumes
-                .iter()
-                .map(|volume| VolumeStatusSummary {
-                    name: volume.name.clone(),
-                })
-                .collect()
-        }),
+        volumes: runtime.map_or_else(Vec::new, |runtime| runtime.volumes.clone()),
         ports: container_port_inventory(&snapshot.ports),
         issues,
     }
@@ -349,7 +337,7 @@ pub(crate) fn render_container_workspace_status(status: &ContainerWorkspaceStatu
     write_container_issues(&mut output, status);
     write_container_runtime(&mut output, status);
     write_container_ports(&mut output, status);
-    write_container_resources(&mut output, status);
+    write_resources(&mut output, status.containers.len(), &status.volumes);
     write_container_lifecycle(&mut output, status);
     write_host_actions(&mut output, status);
     finish_with_single_newline(output)
@@ -608,22 +596,6 @@ fn write_container_ports(output: &mut String, status: &ContainerWorkspaceStatus)
     output.push('\n');
 }
 
-fn write_container_resources(output: &mut String, status: &ContainerWorkspaceStatus) {
-    output.push_str("Resources\n");
-    _ = writeln!(output, "  Containers: {}", status.containers.len());
-    _ = writeln!(output, "  Volumes: {}", status.volumes.len());
-    let mut volume_names = status
-        .volumes
-        .iter()
-        .filter_map(|volume| volume.name.as_deref())
-        .collect::<Vec<_>>();
-    volume_names.sort_unstable();
-    for volume in volume_names {
-        _ = writeln!(output, "  Volume: {volume}");
-    }
-    output.push('\n');
-}
-
 fn write_container_lifecycle(output: &mut String, status: &ContainerWorkspaceStatus) {
     if status.lifecycle_status != LifecycleStatus::Incomplete {
         return;
@@ -697,6 +669,7 @@ mod tests {
             CloneIsolationNetworkRuntimeState, CloneIsolationRuntimeState, ExecContextState,
             UserEnvProbeSnapshot, WorkspaceModeSnapshot,
         },
+        status::types::VolumeSource,
     };
 
     use super::*;
@@ -1032,8 +1005,9 @@ mod tests {
                 HealthStatus::Healthy,
                 config_hash,
             )],
-            volumes: vec![ContainerQueryVolumeEvidence {
-                name: Some("managed-volume".to_owned()),
+            volumes: vec![VolumeStatusSummary {
+                name: "managed-volume".to_owned(),
+                source: VolumeSource::Mounts,
             }],
         }
     }
@@ -1072,6 +1046,7 @@ mod tests {
             config_hash: config_hash.to_owned(),
             config_file: None,
             compose_project_name: None,
+            external_volumes: BTreeSet::new(),
             published_ports: Vec::new(),
             clone_isolation: CloneIsolationRuntimeState::default(),
             created_at: "unix:1".to_owned(),

@@ -246,7 +246,17 @@ decune status                    # 全ワークスペースの summary
 decune status path/to/workspace  # 指定ワークスペースの detail
 ```
 
-summary 表示ではワークスペースごとの実行状態、設定状態、ヘルス、ポート数、問題の数を確認できます。detail 表示では問題の内訳と、必要な操作(`decune rebuild` の要否など)が `Action` として表示されます。表示内容の契約は [specification.md 3.5 節](specification.md#35-status) を参照してください。
+一覧でワークスペースごとの実行状態、設定状態、ヘルス、ポート数、問題の数を確認できます。管理対象の Docker ボリュームだけが残っている場合も、`ID` と、ラベルから分かれば `WORKSPACE` にパスが表示されます。
+
+詳細の `Action` で必要な操作を確認できます。ホストとコンテナ内の `Resources` には、管理対象の Docker ボリュームの名前と出どころが表示されます。
+
+```text
+  Volumes: 2
+  Volume: app_data (compose)
+  Volume: build-cache (mounts)
+```
+
+`compose` は Compose プロジェクト、`mounts` はワークスペースの管理ラベルから特定したボリュームです。`clean` が扱う XDG 配下の decune-managed data は件数に含まれません。表示の条件は [仕様 3.5 節](specification.md#35-status)、`remove` で削除する範囲は [仕様 3.7 節](specification.md#37-remove--rm) を参照してください。
 
 ### `decune ports`
 

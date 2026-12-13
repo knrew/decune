@@ -202,6 +202,7 @@ async fn try_reuse_running_compose_container_before_image_prepare(
                 reused: true,
             },
             ComposeStateSyncInput {
+                model: &input.user_config.model,
                 port_input: input.published_port_policy_input,
                 port_plan: &published_port_plan,
                 subnet_plan: input.subnet_plan,
@@ -1419,6 +1420,7 @@ async fn start_new_compose_container(
         &outcome,
         LifecycleRunPath::New,
         ComposeStateSyncInput {
+            model: &input.context.user_config.model,
             port_input: &input.context.published_port_policy_input,
             port_plan: input.published_port_plan,
             subnet_plan: &input.context.subnet_plan,
@@ -1495,6 +1497,7 @@ async fn try_start_reusable_compose_container(
                 &outcome,
                 LifecycleRunPath::Running,
                 ComposeStateSyncInput {
+                    model: &context.user_config.model,
                     port_input: &context.published_port_policy_input,
                     port_plan: published_port_plan,
                     subnet_plan: &context.subnet_plan,
@@ -1535,6 +1538,7 @@ async fn try_start_reusable_compose_container(
                 &outcome,
                 LifecycleRunPath::Started,
                 ComposeStateSyncInput {
+                    model: &context.user_config.model,
                     port_input: &context.published_port_policy_input,
                     port_plan: published_port_plan,
                     subnet_plan: &context.subnet_plan,

@@ -555,6 +555,20 @@ impl DockerCli {
         .await
     }
 
+    pub(crate) async fn inspect_volumes(
+        &self,
+        names: &[String],
+    ) -> Result<Vec<DockerVolumeInspect>> {
+        self.inspect_resources(
+            "inspect Docker volumes",
+            "workspace volumes",
+            "volume",
+            names,
+            docker_cmd(["volume", "inspect", "--"]).args(names.iter().map(String::as_str)),
+        )
+        .await
+    }
+
     pub(crate) async fn inspect_volume_if_present(
         &self,
         volume: &str,
@@ -674,14 +688,31 @@ impl DockerCli {
         let output = self.runner.run_capture(list_command.clone()).await?;
         ensure_success(list_action, target, &list_command, &output)?;
         let resource_refs = lines_from_output(&output.stdout_string()?);
+        self.inspect_resources(
+            inspect_action,
+            target,
+            resource_kind,
+            &resource_refs,
+            build_inspect_command(&resource_refs),
+        )
+        .await
+    }
+
+    async fn inspect_resources<T: for<'de> Deserialize<'de>>(
+        &self,
+        inspect_action: &str,
+        target: &str,
+        resource_kind: &str,
+        resource_refs: &[String],
+        inspect_command: RuntimeCommand,
+    ) -> Result<Vec<T>> {
         if resource_refs.is_empty() {
             return Ok(Vec::new());
         }
 
-        let inspect_command = build_inspect_command(&resource_refs);
         let output = self.runner.run_capture(inspect_command.clone()).await?;
         if output.exit_code != 0
-            && !is_no_such_docker_resource_only(&output, resource_kind, &resource_refs)
+            && !is_no_such_docker_resource_only(&output, resource_kind, resource_refs)
         {
             ensure_success(inspect_action, target, &inspect_command, &output)?;
         }

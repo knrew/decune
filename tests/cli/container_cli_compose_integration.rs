@@ -303,6 +303,7 @@ impl Drop for ContainerCliWorkspace {
             );
         }
         _ = cleanup_workspace_containers(&self.path());
+        _ = cleanup_workspace_volumes(&self.path());
         _ = cleanup_workspace_images(&self.path());
     }
 }
@@ -427,11 +428,20 @@ fn compose_integration_status_volumes_on_host_and_in_container() {
             "version = 1\n[container.cli]\nenabled = true\n",
         )
         .must();
-    workspace.render_compose("status-volumes", &[("__DATA__", "{}")]);
+    let shared = format!("decune-shared-{}", workspace.workspace_id());
+    create_managed_volume(&workspace.path(), &shared).must();
+    let write_compose = |data: &str| {
+        workspace.render_compose(
+            "status-volumes",
+            &[("__SHARED__", &shared), ("__DATA__", data)],
+        );
+    };
+    write_compose("{}");
     let mut session = workspace.start_attached();
     let container = session.wait_for_query(&workspace, "0");
     session.wait_for_started();
     let project = workspace.compose_project_name();
+    let state = fs::read(workspace.state_path()).must();
     let host = workspace.run_host(&["status"]);
     assert!(host.status.success(), "{host:?}");
     let host = String::from_utf8(host.stdout).must();
@@ -458,13 +468,14 @@ fn compose_integration_status_volumes_on_host_and_in_container() {
     }
 
     let external = format!("{{external: true, name: {project}_data}}");
-    workspace.render_compose("status-volumes", &[("__DATA__", &external)]);
+    write_compose(&external);
     let changed = workspace.run_host(&["status"]);
-    workspace.render_compose("status-volumes", &[("__DATA__", "{}")]);
+    write_compose("{}");
     assert!(changed.status.success(), "{changed:?}");
     let changed = String::from_utf8(changed.stdout).must();
     assert_eq!(changed.matches("  Volumes: 3\n").count(), 2, "{changed}");
     assert!(!changed.contains(&format!("{project}_data")));
+    assert_eq!(fs::read(workspace.state_path()).must(), state);
 }
 
 #[test]

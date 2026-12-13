@@ -230,6 +230,7 @@ decune status [WORKSPACE]
 summary:
 
 - 対象は `$XDG_STATE_HOME/decune/<workspace_id>/state.toml` の有効な状態ファイル、および `decune.managed=true` と有効な `decune.workspace_id` ラベルを持つ Docker のコンテナ / ボリュームである。
+- `WORKSPACE` 列には、状態ファイル、コンテナのラベル、管理対象ボリュームの `decune.workspace` ラベルの順に、取得できたパスを表示する。パスが不明な場合も ID を表示し、パスを `<unknown>` とする。ボリュームのラベルにあるパスは表示専用とし、設定の読み込みや操作対象の解決には使わない。
 - ランタイムディレクトリや port status ディレクトリだけが残っているワークスペースは summary の対象に含めない。
 - 対象が 0 件の場合も成功とし、`No decune-managed workspace environments found` を表示する。
 - 1 件以上の場合は集計行と表を表示する。表の列は `ID WORKSPACE RUNTIME CONFIG HEALTH FWD/PUB ISSUES LAST_USED` とする。
@@ -247,6 +248,12 @@ detail:
 - 現在の reuse hash は、ワークスペースパスと設定が読める場合に read-only で計算し、状態または Docker ラベル由来の reuse hash と比較して `current` / `needs-rebuild` を判定する。`[[mounts]].create = "directory"` および Dev Container bind mount の `bind-create-src` は、存在しないホスト側パスを作成せず、既存の祖先ディレクトリを正規化して存在しない末尾を合成したパスでハッシュを計算する。計算できない場合は `unreadable` または `unknown` の問題として表示し、状態、ホスト側パス、Docker リソースは変更しない。
 - 出力には秘密情報の値、生のラベル、生の Compose モデル、コンテナの環境変数、ビルド引数、マウント元の過剰な列挙、reuse hash の値を出してはならない。
 - JSON 出力、`--ports`、`--resources` などの status のオプションは提供しない。
+
+管理対象の Docker ボリューム:
+
+- `Summary` と `Resources` の `Volumes` は同じ件数を表示する。`Resources` には Docker 上の名前の辞書順で `Volume: <名前> (<出どころ>)` を表示する。XDG 配下の decune-managed data は含めない。
+- `mounts` は `decune.managed=true` と対象の `decune.workspace_id` が付いた名前付きボリュームを示す。`compose` は状態または対象の管理コンテナから特定した Compose プロジェクトの名前付きボリュームを示す。プロジェクト名はラベルで照合し、ボリューム名の前方一致では判定しない。両方に該当する同名のボリュームは `compose` として 1 回だけ表示する。
+- 利用者や他のワークスペースが管理するボリューム、匿名ボリューム、`external: true` と確認できたボリュームは除外する。ホストでは現在の Compose 構成を参照し、構成を確認できない場合は起動時の記録を使う。プロジェクトのラベルは過去の構成に由来することがある。表示されたボリュームが `remove` の削除対象になるかは 3.7 節の規則に従う。
 
 ### 3.6 `ports`
 
@@ -400,6 +407,7 @@ container-side tools bundle はコンテナ内 CLI を artifact 名 `decune` と
 出力契約:
 
 - コンテナ専用の status は、記録済みの状態とクエリ時点の Docker evidence の比較だけを表示する。`Config snapshot: consistent` は両者が整合することだけを表し、live なワークスペース設定は常に `Live workspace: not checked` と表示する。
+- ボリュームの件数、名前、出どころは 3.5 節と同じ形式で表示する。`external` の判定には起動時の記録を使う。起動後に Compose 構成だけを変更すると、ホスト側の表示と異なる場合がある。
 - 記録済みの primary container が Docker evidence に存在しない場合、または identity を持つ decune-managed コンテナのいずれかが記録済みの identity と一致しない場合は `runtime-mismatch` とする。既知の identity 不一致がなく、primary container の identity を取得できない場合、または状態 / Docker evidence 自体を取得できない場合は `unavailable` とし、ホスト側 status の `current` / `needs-rebuild` とは区別する。identity を持たない primary 以外のコンテナは比較から除外する。
 - ヘルスの集計が `mixed` でも、実際に `unhealthy` な decune-managed コンテナがなければ `unhealthy-container` の問題は表示しない。この問題の条件と重大度(`error`)はホスト側 status と同じにする。
 - ホストのワークスペース / 設定パス、生のハッシュ / ラベルは表示せず、ホストで実行する対処は `Action (run on host)` 節に表示する。
@@ -1511,6 +1519,7 @@ clone isolation の relocation の結果値:
 - lifecycle の完了マーカーと `devcontainer.json` のパスは状態に記録し、作成時 lifecycle の二重実行の防止や `up --config` 後の Compose プロジェクトの lifecycle 復元に使う。
 - 状態には起動時のモードを `image` / `dockerfile` / `compose` のスナップショットとして記録する。新規のコンテナと再利用したコンテナのどちらでも、その起動で解決したモードへ同期する。モードのフィールドがない既存の version 1 の状態は `unknown` として読み、状態の version は `1` を維持する。解決済みの設定全体や設定内容をモードのスナップショットのために保存しない。
 - 設定変更を警告して続行した `up` は、`last_used_at` と設定変更を検出したことだけを記録する。実行中のコンテナの reuse hash、lifecycle の完了マーカー、実行の文脈、Compose の実行時情報は保持する。
+- Compose モードでは、起動時に `external: true` と確認したボリュームの Docker 上の名前を状態に記録する。記録のない version 1 の状態も読み取れる。
 - Compose published port relocation では、requested endpoint、planned endpoint、`relocated`、起動時に Docker inspect で観測した actual binding を表示補助のメタデータとして状態に記録する。このメタデータは現在有効な Docker のバインディングの正本ではない。
 - Compose clone isolation の network relocation では、Compose のネットワークキーごとの要求されたサブネット、planned のサブネット、planned のゲートウェイ、`relocated` を表示補助のメタデータとして状態に記録する。現在有効なサブネットの正本は Docker の network inspect とする。
 - `last_used_at` は `decune up` / `decune rebuild` がワークスペースを利用可能にした成功時だけ `unix:<seconds>` 形式で更新し、`created_at` / `last_started_at` から推測しない。`last_used_at` がない状態の最終利用表示は不明 / `-` とする。`status`、`ports`、`exec`、`down`、`remove` / `rm`、`clean` は状態の最終利用情報を更新しない。
@@ -1628,7 +1637,7 @@ daemon の再利用とバージョン:
 
 クエリが扱う情報:
 
-- decune container CLI query 用のモデルは、検証済みの workspace id、起動時のモード、コンテナの ID / 名前 / サービス、実行状態 / ヘルス、decune-managed ボリューム名、lifecycle / タイムスタンプ、サニタイズ済みのポートだけを保持する。
+- decune container CLI query 用のモデルは、検証済みの workspace id、起動時のモード、コンテナの ID / 名前 / サービス、実行状態 / ヘルス、管理対象の Docker ボリュームの名前と出どころ、lifecycle / タイムスタンプ、サニタイズ済みのポートだけを保持する。
 - 生の `ContainerInspect`、Docker/Compose のラベルマップ、ワークスペース / 設定のパス、生の reuse hash、環境変数、ビルド引数、秘密情報、マウント元、外部コマンドの生の stderr、他のワークスペースのリソースはモデル、キャッシュ、renderer へ渡さない。
 - daemon query context は検証済みの workspace id とそこから導出する固定サーバーパスのコンテキストだけを保持し、live な設定やクライアント入力からホスト側パスを再解決しない。request のコマンド、format、パス、リソース名を Docker のフィルタやホスト側パスに使わない。
 - 成功時の出力 / 警告とエラーの response には、秘密情報、生の reuse hash / ラベル、ホスト側パス、他のワークスペースの情報、外部コマンドの生の stderr を含めない。縮退し得る状態、forwarding、Docker の診断は、プレフィックスと末尾の改行を持たないサニタイズ済みのメッセージとして成功 response の `warnings` に格納する。テキスト / JSON の完成済みの出力は `output` だけに格納し、特に `ports` の JSON へ警告を混在させない。
