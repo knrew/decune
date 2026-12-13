@@ -7,9 +7,10 @@ services:
       - shared:/shared
       - data:/data
       - cache:/cache
+      - /anonymous
 volumes:
   shared:
-    external: true
+    external: __EXTERNAL__
     name: __SHARED__
   data: __DATA__
   cache: {}

@@ -280,32 +280,76 @@ fn compose_integration_remove_preserves_external_volumes(#[case] target: RemoveB
         ComposeVolumeCleanup(["data", "shared", "cache"].map(|key| format!("{project}_{key}")));
     let [data, shared, cache] = &volumes.0;
     docker_status(["volume", "create", shared]).must();
-    let write_compose = |definition: &str| {
+    let write_compose = |definition: &str, external: &str| {
         workspace
             .workspace
             .write_fixture_template(
                 ".devcontainer/compose.yaml",
                 "compose/remove-volumes/compose.yaml",
-                &[("__SHARED__", shared), ("__DATA__", definition)],
+                &[
+                    ("__SHARED__", shared),
+                    ("__DATA__", definition),
+                    ("__EXTERNAL__", external),
+                ],
             )
             .must()
     };
-    write_compose("{}");
+    write_compose("{}", "true");
     run_decune_up_detach(workspace.path(), &[]);
     docker_status(["volume", "inspect", data, shared, cache]).must();
-    let file = write_compose(&format!("{{external: true, name: {data}}}"));
+    let external_data = format!("{{external: true, name: {data}}}");
+    let file = write_compose(&external_data, "true");
 
-    let mut command = decune();
-    command.args(["remove", "--no-confirm"]);
+    workspace
+        .workspace
+        .write_file(
+            ".decune/config.toml",
+            r#"version = 1
+[[mounts]]
+type = "bind"
+source = "generated/cache"
+target = "/test-cache"
+create = "directory"
+"#,
+        )
+        .must();
+    let id = workspace_id(workspace.path());
+    let mut args = vec!["remove"];
     match target {
-        RemoveBy::WorkspaceId => command.args(["--workspace-id", &workspace_id(workspace.path())]),
-        RemoveBy::Path => command.arg(workspace.path()),
+        RemoveBy::WorkspaceId => args.extend(["--workspace-id", &id]),
+        RemoveBy::Path => args.push(workspace.path().to_str().must()),
         RemoveBy::MissingComposeFile => {
             fs::remove_file(file).must();
-            command.arg(workspace.path())
+            args.push(workspace.path().to_str().must());
         }
-    };
-    let result = command.assert().success();
+    }
+    let app = &compose_project_containers(workspace.path()).must()[0].id;
+    let holder = AnonymousVolumeHolder::new(app, "/anonymous");
+    let anonymous = holder.name.as_str();
+    let preview = cancel_remove(decune_process().args(&args));
+    assert!(!workspace.path().join("generated/cache").exists());
+    assert_eq!(
+        preview.contains(cache),
+        matches!(target, RemoveBy::Path),
+        "{preview}"
+    );
+    for kept in [shared.as_str(), data, anonymous] {
+        assert!(!preview.contains(kept), "{preview}");
+    }
+    if matches!(target, RemoveBy::Path) {
+        write_compose(&external_data, "false");
+        let preview = cancel_remove(decune_process().args(&args));
+        assert!(preview.contains(cache), "{preview}");
+        assert!(!preview.contains(shared), "{preview}");
+        write_compose(&external_data, "true");
+    }
+    docker_status(["container", "inspect", app]).must();
+    docker_status(["volume", "inspect", data, shared, cache, anonymous]).must();
+
+    let result = decune().args(args).arg("--no-confirm").assert().success();
+    docker_status(["volume", "inspect", anonymous]).must();
+    let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+    assert!(!stderr.contains(anonymous), "{stderr}");
     assert!(
         compose_project_containers(workspace.path())
             .must()
@@ -329,7 +373,6 @@ fn compose_integration_remove_preserves_external_volumes(#[case] target: RemoveB
         remaining.lines().any(|line| line == cache),
         !matches!(target, RemoveBy::Path)
     );
-    let stderr = String::from_utf8_lossy(&result.get_output().stderr);
     let reason = match target {
         RemoveBy::Path => "the current Compose configuration declares it external",
         RemoveBy::WorkspaceId | RemoveBy::MissingComposeFile => {

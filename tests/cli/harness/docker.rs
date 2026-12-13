@@ -78,6 +78,7 @@ pub(crate) struct MountSpec {
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct MountPoint {
+    pub(crate) name: Option<String>,
     pub(crate) destination: Option<String>,
 }
 
@@ -278,6 +279,45 @@ pub(crate) fn cleanup_workspace_images(workspace_root: &Path) -> anyhow::Result<
     }
 
     Ok(())
+}
+
+pub struct AnonymousVolumeHolder {
+    container: String,
+    pub(crate) name: String,
+}
+
+impl AnonymousVolumeHolder {
+    pub(crate) fn new(container: &str, target: &str) -> Self {
+        let name = inspect_container(container)
+            .must()
+            .mounts
+            .must()
+            .into_iter()
+            .find(|mount| mount.destination.as_deref() == Some(target))
+            .must()
+            .name
+            .must();
+        assert_ne!(name, "");
+        let holder = docker_output([
+            "create",
+            "-v",
+            &format!("{name}:/data"),
+            "alpine:3.20",
+            "true",
+        ])
+        .must();
+        Self {
+            container: holder.trim().to_owned(),
+            name,
+        }
+    }
+}
+
+impl Drop for AnonymousVolumeHolder {
+    fn drop(&mut self) {
+        _ = docker_status(["rm", &self.container]);
+        _ = docker_status(["volume", "rm", &self.name]);
+    }
 }
 
 pub(crate) fn create_managed_volume(

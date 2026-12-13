@@ -290,6 +290,152 @@ fn remove_keeps_managed_volume_only_for_known_project_when_planning_fails(
     }
 }
 
+fn create_container_with_volume_mounts(
+    temp: &support::TempWorkspace,
+    image: &str,
+    user_volume: &str,
+    foreign: &str,
+) {
+    let root = temp.path().canonicalize().must();
+    let id = workspace_id(&root);
+    let source = temp.create_dir("private-bind-source").must();
+    temp.write_file("image/Dockerfile", "FROM alpine:3.20\nVOLUME /image\n")
+        .must();
+    docker_status(["build", "-t", image, root.join("image").to_str().must()]).must();
+    docker_status([
+        "create",
+        "--name",
+        image,
+        "--label",
+        "decune.managed=true",
+        "--label",
+        &format!("decune.workspace_id={id}"),
+        "--volume",
+        &format!("{user_volume}:/one"),
+        "--volume",
+        &format!("{user_volume}:/two"),
+        "--mount",
+        &format!("type=volume,source={foreign},target=/other"),
+        "--mount",
+        &format!(
+            "type=volume,target=/anonymous,volume-label=decune.managed=true,volume-label=decune.workspace_id={id},volume-label=decune.workspace={}",
+            root.display()
+        ),
+        "--mount",
+        &format!("type=bind,source={},target=/bind", source.display()),
+        image,
+        "true",
+    ])
+    .must();
+}
+
+#[rstest::rstest]
+#[case::path(false)]
+#[case::workspace_id(true)]
+fn remove_reports_only_remaining_named_mounts(#[case] by_id: bool) {
+    let temp = support::TempWorkspace::new().must();
+    let root = temp.path().canonicalize().must();
+    let id = workspace_id(&root);
+    let owner = temp.create_dir("owner").must();
+    let other_id = workspace_id(&owner);
+    let image = format!("decune-remove-{id}");
+    let candidate = format!("{image}-candidate");
+    let foreign = format!("{image}-other");
+    let unrelated = format!("{image}-unrelated");
+    let user_volume = format!("{id:0>64}");
+    let token = temp
+        .write_file(
+            format!("runtime/decune/{id}/secrets/github-token"),
+            "secret",
+        )
+        .must();
+    let mut args = vec!["remove"];
+    if by_id {
+        args.extend(["--workspace-id", &id]);
+    } else {
+        args.push(root.to_str().must());
+    }
+    let result = std::panic::catch_unwind(|| {
+        create_managed_volume(&root, &candidate).must();
+        create_managed_volume(&owner, &foreign).must();
+        docker_status(["volume", "create", &unrelated]).must();
+        create_container_with_volume_mounts(&temp, &image, &user_volume, &foreign);
+        let volume = AnonymousVolumeHolder::new(&image, "/image");
+        let mount = AnonymousVolumeHolder::new(&image, "/anonymous");
+        let preview = cancel_remove(
+            decune_process()
+                .env("XDG_RUNTIME_DIR", temp.path().join("runtime"))
+                .env("XDG_STATE_HOME", temp.path().join("state"))
+                .args(&args),
+        );
+        assert!(
+            preview.contains(&candidate) && preview.contains(&id),
+            "{preview}"
+        );
+        assert_eq!(fs::read_to_string(token).must(), "secret");
+        docker_status(["container", "inspect", &image]).must();
+        docker_status(["volume", "inspect", &candidate]).must();
+        assert!(!temp.path().join("state/decune/retained-volumes").exists());
+        for name in [&user_volume, &foreign] {
+            assert!(!preview.contains(name), "{preview}");
+        }
+
+        let output = isolated_decune(&temp)
+            .args(args)
+            .arg("--no-confirm")
+            .assert()
+            .success();
+        let stderr = String::from_utf8_lossy(&output.get_output().stderr);
+        for (name, reason) in [(&user_volume, "not managed"), (&foreign, other_id.as_str())] {
+            let prefix = format!("Keeping Docker volume {name}:");
+            assert_eq!(stderr.matches(&prefix).count(), 1, "{stderr}");
+            assert!(
+                stderr
+                    .lines()
+                    .any(|line| line.contains(&prefix) && line.contains(reason)),
+                "{stderr}"
+            );
+        }
+        assert_eq!(workspace_volumes(&root).must(), [mount.name.as_str()]);
+        docker_status([
+            "volume",
+            "inspect",
+            volume.name.as_str(),
+            mount.name.as_str(),
+            &user_volume,
+            &foreign,
+            &unrelated,
+        ])
+        .must();
+        for name in [
+            volume.name.as_str(),
+            mount.name.as_str(),
+            &unrelated,
+            "private-bind-source",
+            "/var/lib/docker/volumes/",
+        ] {
+            assert!(
+                !preview.contains(name) && !stderr.contains(name),
+                "{preview}\n{stderr}"
+            );
+        }
+    });
+    _ = docker_status(["rm", "--force", "--volumes", &image]);
+    _ = docker_status([
+        "volume",
+        "rm",
+        "--force",
+        &candidate,
+        &user_volume,
+        &foreign,
+        &unrelated,
+    ]);
+    _ = docker_status(["image", "rm", "--force", &image]);
+    if let Err(payload) = result {
+        std::panic::resume_unwind(payload);
+    }
+}
+
 #[test]
 fn remove_by_id_retries_in_use_volumes_without_state() {
     let temp = support::TempWorkspace::new().must();
@@ -894,6 +1040,59 @@ fn remove_images_removes_workspace_images_only_when_requested() {
 }
 
 #[test]
+fn remove_all_workspaces_previews_only_candidates_before_cancellation() {
+    let temp = support::TempWorkspace::new().must();
+    let log = temp.path().join("docker.log");
+    let docker = fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh");
+    let state = temp
+        .write_fixture_template(
+            "state/decune/bbbbbbbbbbbb/state.toml",
+            "cli/remove/state-only.toml",
+            &[
+                ("__WORKSPACE__", "/work/compose-one"),
+                ("__PROJECT__", "compose-owned"),
+            ],
+        )
+        .must();
+    let before = fs::read(&state).must();
+    let token = temp
+        .write_file("runtime/decune/aaaaaaaaaaaa/secrets/github-token", "secret")
+        .must();
+    let preview = cancel_remove(
+        decune_process()
+            .env("PATH", docker)
+            .env("DECUNE_FAKE_COMMAND_LOG", &log)
+            .env("XDG_STATE_HOME", temp.path().join("state"))
+            .env("XDG_RUNTIME_DIR", temp.path().join("runtime"))
+            .args(["remove", "--all-workspaces"]),
+    );
+    let (first, second) = preview.split_once("bbbbbbbbbbbb").must_msg(&preview);
+    assert!(
+        first.contains("aaaaaaaaaaaa") && first.contains("standalone-volume"),
+        "{preview}"
+    );
+    assert!(
+        first.contains("volumes=1") && second.contains("volumes=0"),
+        "{preview}"
+    );
+    assert!(
+        !preview.contains("shared-volume") && !preview.contains("compose-volume"),
+        "{preview}"
+    );
+    assert_eq!(fs::read(&state).must(), before);
+    assert_eq!(fs::read_to_string(token).must(), "secret");
+    assert!(!temp.path().join("state/decune/retained-volumes").exists());
+    let commands = fs::read_to_string(log).must();
+    assert!(
+        commands.lines().all(|line| line.starts_with("ps ")
+            || line.starts_with("container inspect ")
+            || line.starts_with("volume ls ")
+            || line.starts_with("volume inspect ")),
+        "{commands}"
+    );
+}
+
+#[test]
 fn remove_all_workspaces_no_targets_succeeds_without_confirmation() {
     let temp = support::TempWorkspace::new().unwrap();
     let state_home = temp.path().join("state");
@@ -1028,7 +1227,7 @@ fn remove_all_workspaces_releases_target_references_and_reports_volume_errors() 
             .args(["remove", "--all-workspaces", "--no-confirm"]);
         command
     };
-    run()
+    let success = run()
         .assert()
         .success()
         .stderr(
@@ -1036,6 +1235,21 @@ fn remove_all_workspaces_releases_target_references_and_reports_volume_errors() 
                 .and(predicate::str::contains("in use")),
         )
         .stderr(predicate::str::contains("Removed Docker volume: shared"));
+    let stderr = String::from_utf8_lossy(&success.get_output().stderr);
+    assert_eq!(
+        stderr.matches("Keeping Docker volume busy:").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("Keeping Docker volume shared:"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.find("Removed Docker volume: shared").must()
+            < stderr.find("Keeping Docker volume busy:").must(),
+        "{stderr}"
+    );
     let commands = fs::read_to_string(&log).must();
     assert!(commands.contains("volume rm --force shared"), "{commands}");
     for error in [
