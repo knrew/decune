@@ -118,12 +118,15 @@ fn clean_help_lists_cleanup_options_and_not_force_or_all() {
 }
 
 #[test]
-fn remove_help_lists_no_confirm_and_not_force() {
+fn remove_help_warns_about_data_loss_and_lists_options() {
     for command in ["remove", "rm"] {
         decune()
             .args([command, "--help"])
             .assert()
             .success()
+            .stdout(predicate::str::contains(
+                "Removing a managed named volume deletes all its data.",
+            ))
             .stdout(predicate::str::contains("--no-confirm"))
             .stdout(predicate::str::contains("--images"))
             .stdout(predicate::str::contains("--all-workspaces"))

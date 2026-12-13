@@ -626,18 +626,23 @@ fn ensure_remove_confirmed(
     Ok(())
 }
 
-fn confirm_remove(no_confirm: bool, target: &str) -> Result<()> {
+fn confirm_remove(no_confirm: bool, target: &str, has_volume_candidates: bool) -> Result<()> {
     ensure_remove_confirmed(
         RemoveConfirmation {
             no_confirm,
             stdin_is_terminal: io::stdin().is_terminal(),
             has_targets: true,
         },
-        || prompt_remove(target),
+        || prompt_remove(target, has_volume_candidates),
     )
 }
 
-fn prompt_remove(target: &str) -> Result<bool> {
+fn prompt_remove(target: &str, has_volume_candidates: bool) -> Result<bool> {
+    if has_volume_candidates {
+        ui::warn(
+            "Removing a named volume deletes all its data, including any data written by other workspaces.",
+        );
+    }
     let mut stderr = io::stderr();
     write!(stderr, "Remove {target}? [y/N] ")
         .context("Failed to write remove confirmation prompt")?;
@@ -843,6 +848,7 @@ fn confirm_workspace_plans(
             plans.len()
         ));
     }
+    let mut has_volume_candidates = false;
     for plan in plans {
         let candidates = volumes.removable(&plan.volumes);
         if id.is_none() {
@@ -861,6 +867,7 @@ fn confirm_workspace_plans(
             ));
         }
         if !no_confirm {
+            has_volume_candidates |= !candidates.is_empty();
             print_volume_candidates(&plan.workspace_id, &candidates);
         }
     }
@@ -868,7 +875,7 @@ fn confirm_workspace_plans(
         || "all decune-managed workspace environments".to_owned(),
         |id| format!("decune-managed resources for workspace id {}", id.as_str()),
     );
-    confirm_remove(no_confirm, &target)
+    confirm_remove(no_confirm, &target, has_volume_candidates)
 }
 
 fn stop_timeout_seconds(timeout_seconds: u64) -> Result<i32> {
@@ -1194,7 +1201,11 @@ impl ComposeVolumes {
         self.include_retained(workspace_id, managed)?;
         let confirmed = self.path_candidates(client, managed, plan).await?;
         print_volume_candidates(workspace_id, &confirmed);
-        confirm_remove(false, "decune-managed resources for this workspace")?;
+        confirm_remove(
+            false,
+            "decune-managed resources for this workspace",
+            !confirmed.is_empty(),
+        )?;
 
         let Some(plan) = plan.filter(|_| !self.config_failed) else {
             return Ok(());
