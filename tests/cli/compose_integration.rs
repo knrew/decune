@@ -181,6 +181,76 @@ fn compose_integration_declares_named_mount_volume() {
     assert_eq!(volumes.trim(), "");
 }
 
+#[test]
+#[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
+fn compose_integration_remove_retries_in_use_mount_after_clean() {
+    let workspace = compose_fixture_workspace("mount-volume");
+    let project = compose_project_name(workspace.path());
+    let volume = format!("{project}_mount-cache");
+    let id = workspace_id(workspace.path());
+    run_decune_up_detach(workspace.path(), &[]);
+    let holder = docker_output([
+        "create",
+        "--volume",
+        &format!("{volume}:/data"),
+        "alpine:3.20",
+        "true",
+    ])
+    .must();
+    let remove = || {
+        decune()
+            .args(["remove", "--no-confirm"])
+            .arg(workspace.path())
+            .assert()
+    };
+    let first = remove();
+    docker_status(["rm", holder.trim()]).must();
+    let result = first.success();
+    let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.contains(&volume) && line.contains("in use")),
+        "{stderr}"
+    );
+    assert!(
+        compose_project_containers(workspace.path())
+            .must()
+            .is_empty()
+    );
+    docker_status(["volume", "inspect", &volume]).must();
+
+    let clean = |mode: &str| {
+        let result = decune().args(["clean", mode, "--json"]).assert().success();
+        let report: Value = serde_json::from_slice(&result.get_output().stdout).must();
+        let target = report["targets"]
+            .as_array()
+            .must()
+            .iter()
+            .find(|target| target["workspace_id"] == id)
+            .must();
+        assert_eq!(target["reason"], "managed_resource");
+        assert_eq!(target["action"], "skip");
+        assert!(!Path::new(target["paths"]["runtime"].as_str().must()).exists());
+        Path::new(target["paths"]["state"].as_str().must()).to_owned()
+    };
+    let state = clean("--dry-run");
+    clean("--no-confirm");
+    assert!(state.join("state.toml").exists());
+    assert!(state.join("compose.override.yaml").exists());
+    remove().success();
+    let remaining = docker_output([
+        "volume",
+        "ls",
+        "--quiet",
+        "--filter",
+        &format!("label=com.docker.compose.project={project}"),
+    ])
+    .must();
+    assert!(remaining.trim().is_empty(), "{remaining}");
+    assert!(!state.exists());
+}
+
 struct ComposeVolumeCleanup([String; 3]);
 
 impl Drop for ComposeVolumeCleanup {
