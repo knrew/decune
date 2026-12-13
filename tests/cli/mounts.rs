@@ -690,3 +690,68 @@ type = "bind"
         std::panic::resume_unwind(payload);
     }
 }
+
+struct VolumeCleanup<const N: usize>([String; N]);
+
+impl<const N: usize> Drop for VolumeCleanup<N> {
+    fn drop(&mut self) {
+        for name in &self.0 {
+            _ = docker_status(["volume", "rm", "--force", name]);
+        }
+    }
+}
+
+#[test]
+fn up_manages_new_named_volume_through_rebuild_and_remove() {
+    let workspace = support::TempWorkspace::new().must();
+    let project = r#"work,"quoted""#;
+    let root = workspace.create_dir(project).must().canonicalize().must();
+    let id = workspace_id(&root);
+    let volumes = VolumeCleanup([format!("decune-cache-{id}")]);
+    let [name] = &volumes.0;
+    workspace
+        .write_file(
+            format!("{project}/.devcontainer/devcontainer.json"),
+            format!(r#"{{"image":"alpine:3.20","mounts":["type=volume,source={name},target=/cache,volume-nocopy"]}}"#),
+        )
+        .must();
+
+    with_clean_workspace_containers(&root, || {
+        decune()
+            .args(["up", "--detach"])
+            .arg(&root)
+            .assert()
+            .success();
+        decune()
+            .arg("status")
+            .arg(&root)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("Volumes: 1"));
+        let labels =
+            docker_output(["volume", "inspect", "--format", "{{json .Labels}}", name]).must();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&labels).must(),
+            serde_json::json!({
+                "decune.managed": "true",
+                "decune.workspace_id": id,
+                "decune.workspace": root,
+            })
+        );
+
+        exec_single_workspace_container(&root, ["touch", "/cache/marker"]).must();
+        decune().arg("down").arg(&root).assert().success();
+        decune()
+            .args(["rebuild", "--detach"])
+            .arg(&root)
+            .assert()
+            .success();
+        exec_single_workspace_container(&root, ["test", "-f", "/cache/marker"]).must();
+        decune()
+            .args(["remove", "--no-confirm"])
+            .arg(&root)
+            .assert()
+            .success();
+        assert!(docker_status(["volume", "inspect", name]).is_err());
+    });
+}
