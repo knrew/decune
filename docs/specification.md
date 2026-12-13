@@ -298,8 +298,10 @@ decune rm     [--no-confirm] [--images] --all-workspaces
 ```
 
 - image/Dockerfile モード: decune が管理するコンテナ、decune が管理するボリューム、状態 / ランタイムデータを削除する。`--images` 指定時だけ生成イメージを削除する。
-- Compose モード: decune が管理する Compose プロジェクトを `docker compose down --volumes --remove-orphans` 相当で削除し、状態 / ランタイムデータを削除する。external なボリューム / ネットワークは Compose の標準挙動に従い削除しない。`--images` 指定時だけ decune が生成したイメージを削除する。利用者が Compose ファイルで指定したイメージを `--rmi all` で削除してはならない。
-- Compose モードで現在の `devcontainer.json` / `dockerComposeFile` が削除、移動、またはサービス名の変更等で既存のリソースと一致しない場合も、状態または Docker ラベルから decune が管理する Compose プロジェクトを特定して削除する。
+- Compose モードでパスを使う場合は、現在の Compose 構成と、存在すれば decune-generated Compose override を使い、`docker compose down --volumes --remove-orphans` でプロジェクトを削除する。Compose が削除対象と判断したプロジェクトのボリュームは削除する。作成後に `external: true` に変更したものも含め、external なボリューム / ネットワークは削除しない。
+- `--workspace-id` と `--all-workspaces` では現在の設定を読まない。これらの指定時や、設定ファイルの欠落や不整合などで Compose による削除ができない場合は、状態または Docker ラベルから管理対象のプロジェクトを特定する。プロジェクトのコンテナとネットワークは削除するが、名前付きボリュームは保持する。`com.docker.compose.project` ラベルだけでは現在も削除対象かどうかを判断できないためである。
+- 現在の Compose 構成、プロジェクトのラベル、コンテナのマウントのいずれかから特定できた名前付きボリュームを保持した場合は、Docker 上の名前と理由を標準エラーに出力する。保持したボリュームは、decune が管理するボリュームの削除対象からも除外する。
+- Compose モードでも状態 / ランタイムデータを削除する。`--images` 指定時だけ decune が生成したイメージを削除する。利用者が Compose ファイルで指定したイメージを `--rmi all` で削除してはならない。
 - 現在の設定が Compose モードでも、同じワークスペースに過去の image/Dockerfile モード由来で decune が管理するコンテナやボリュームが残っている場合は削除する。
 - `--workspace-id` は、指定した ID の環境だけを削除する(3.1 節)。
 - `--all-workspaces` は、すべてのワークスペースで decune が管理する Dev Container 環境を削除する。`WORKSPACE`、`--workspace-id` とは排他である。

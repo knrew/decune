@@ -189,7 +189,7 @@ pub async fn run_remove(options: RemoveOptions) -> Result<()> {
                     plan.workspace_id
                 ),
             )?;
-            remove_workspace_plan(&client, plan).await
+            remove_workspace_plans(&client, vec![plan]).await
         }
         RemoveTarget::AllWorkspaces => {
             run_remove_all_workspaces(options.images, options.no_confirm).await
@@ -204,6 +204,7 @@ async fn run_remove_workspace(workspace: PathBuf, images: bool, no_confirm: bool
     cleanup_runtime_access(workspace.paths().runtime_dir()).await;
     let client = DockerClient::connect_from_env();
     let mut compose_project_names = compose_fallback_project_names(&workspace, &client).await?;
+    let mut compose_volumes = ComposeVolumes::default();
     let mut remove_generated_images = images;
     let mut compose_projects_removed_by_compose = Vec::new();
     match compose_lifecycle_plan(&workspace, LifecycleCommand::Remove { images }, &client).await {
@@ -212,7 +213,11 @@ async fn run_remove_workspace(workspace: PathBuf, images: bool, no_confirm: bool
                 &mut compose_project_names,
                 plan.project.project_name.clone(),
             );
-            let compose_remove_result = DockerComposeCli::default()
+            let containers =
+                compose_project_containers(&client, &plan.project.project_name).await?;
+            compose_volumes.record_mounts(&containers);
+            let compose = DockerComposeCli::default();
+            let compose_remove_result = compose
                 .down(
                     &plan.project,
                     ComposeDownOptions {
@@ -227,6 +232,10 @@ async fn run_remove_workspace(workspace: PathBuf, images: bool, no_confirm: bool
                         "Removed Docker Compose project: {}",
                         plan.project.project_name
                     ));
+                    compose_volumes.record_external(&compose, &plan).await;
+                    compose_volumes
+                        .record_project_volumes(&client, &plan.project.project_name)
+                        .await?;
                     push_unique(
                         &mut compose_projects_removed_by_compose,
                         plan.project.project_name.clone(),
@@ -253,7 +262,8 @@ async fn run_remove_workspace(workspace: PathBuf, images: bool, no_confirm: bool
         &mut compose_project_names,
         &compose_projects_removed_by_compose,
     );
-    remove_compose_project_resources(&client, &compose_project_names).await?;
+    remove_compose_project_resources(&client, &compose_project_names, &mut compose_volumes).await?;
+    let retained = compose_volumes.retained_names(&client).await?;
 
     let containers = list_managed_containers(&client, workspace.id()).await?;
 
@@ -263,10 +273,8 @@ async fn run_remove_workspace(workspace: PathBuf, images: bool, no_confirm: bool
         ui::done(&format!("Removed dev container: {}", container.name));
     }
 
-    for volume in workspace_volumes(&client, workspace.id()).await? {
-        remove_volume(&client, &volume, true).await?;
-        ui::done(&format!("Removed Docker volume: {volume}"));
-    }
+    let volumes = workspace_volumes(&client, workspace.id()).await?;
+    remove_workspace_volumes(&client, volumes, &retained).await?;
 
     if remove_generated_images {
         let image_repository = DockerResources::image_repository_for_workspace(&workspace);
@@ -297,9 +305,7 @@ async fn run_remove_all_workspaces(images: bool, no_confirm: bool) -> Result<()>
     print_remove_all_summary(&plans, images);
     confirm_remove(no_confirm, "all decune-managed workspace environments")?;
 
-    for plan in plans {
-        remove_workspace_plan(&client, plan).await?;
-    }
+    remove_workspace_plans(&client, plans).await?;
     ui::done("Removed all decune-managed workspace environments");
     Ok(())
 }
@@ -420,20 +426,35 @@ async fn discover_all_workspace_removal_plans(
         .collect())
 }
 
-async fn remove_workspace_plan(client: &DockerClient, plan: WorkspaceRemovalPlan) -> Result<()> {
-    cleanup_runtime_access(&plan.runtime_dir).await;
-    remove_compose_project_resources(client, &plan.compose_projects).await?;
+async fn remove_workspace_plans(
+    client: &DockerClient,
+    plans: Vec<WorkspaceRemovalPlan>,
+) -> Result<()> {
+    // A volume managed by one workspace can be external to another.
+    let mut volumes = ComposeVolumes::default();
+    for plan in &plans {
+        cleanup_runtime_access(&plan.runtime_dir).await;
+        remove_compose_project_resources(client, &plan.compose_projects, &mut volumes).await?;
+    }
+    let retained = volumes.retained_names(client).await?;
+    for plan in plans {
+        remove_workspace_plan(client, plan, &retained).await?;
+    }
+    Ok(())
+}
 
+async fn remove_workspace_plan(
+    client: &DockerClient,
+    plan: WorkspaceRemovalPlan,
+    retained: &BTreeSet<String>,
+) -> Result<()> {
     for container in plan.containers {
         stop_container(client, &container.id, DEFAULT_STOP_TIMEOUT_SECONDS).await?;
         remove_container(client, &container.id, true, true).await?;
         ui::done(&format!("Removed dev container: {}", container.name));
     }
 
-    for volume in plan.volumes {
-        remove_volume(client, &volume, true).await?;
-        ui::done(&format!("Removed Docker volume: {volume}"));
-    }
+    remove_workspace_volumes(client, plan.volumes, retained).await?;
 
     for image in plan.images {
         remove_image(client, &image, true).await?;
@@ -447,6 +468,20 @@ async fn remove_workspace_plan(client: &DockerClient, plan: WorkspaceRemovalPlan
         "Removed dev container resources for workspace id: {}",
         plan.workspace_id
     ));
+    Ok(())
+}
+
+async fn remove_workspace_volumes(
+    client: &DockerClient,
+    volumes: Vec<String>,
+    retained: &BTreeSet<String>,
+) -> Result<()> {
+    for volume in volumes {
+        if !retained.contains(&volume) {
+            remove_volume(client, &volume, true).await?;
+            ui::done(&format!("Removed Docker volume: {volume}"));
+        }
+    }
     Ok(())
 }
 
@@ -787,37 +822,29 @@ async fn stop_compose_project_containers(
 async fn remove_compose_project_resources(
     client: &DockerClient,
     project_names: &[String],
+    volumes: &mut ComposeVolumes,
 ) -> Result<()> {
     for project_name in project_names {
-        let containers = client
-            .cli()
-            .list_containers_for_compose_project(project_name)
-            .await
-            .with_context(|| {
-                format!("Failed to list Docker Compose containers for project: {project_name}")
-            })?;
+        let containers = compose_project_containers(client, project_name).await?;
+        volumes.record_mounts(&containers);
         for container in containers {
-            if container.running {
-                stop_container(client, &container.id, DEFAULT_STOP_TIMEOUT_SECONDS).await?;
+            let id = container
+                .id
+                .as_deref()
+                .context("Docker container inspect output was missing Id")?;
+            if container.state.as_ref().and_then(|state| state.running) == Some(true) {
+                stop_container(client, id, DEFAULT_STOP_TIMEOUT_SECONDS).await?;
             }
-            remove_container(client, &container.id, true, true).await?;
-            ui::done(&format!(
-                "Removed Docker Compose container: {}",
-                container.name
-            ));
+            remove_container(client, id, true, true).await?;
+            let name = container
+                .name
+                .as_deref()
+                .unwrap_or(id)
+                .trim_start_matches('/');
+            ui::done(&format!("Removed Docker Compose container: {name}"));
         }
 
-        for volume in client
-            .cli()
-            .list_compose_project_volumes(project_name)
-            .await
-            .with_context(|| {
-                format!("Failed to list Docker Compose volumes for project: {project_name}")
-            })?
-        {
-            remove_volume(client, &volume, true).await?;
-            ui::done(&format!("Removed Docker volume: {volume}"));
-        }
+        volumes.record_project_volumes(client, project_name).await?;
 
         for network in client
             .cli()
@@ -837,6 +864,92 @@ async fn remove_compose_project_resources(
     }
 
     Ok(())
+}
+
+async fn compose_project_containers(
+    client: &DockerClient,
+    project_name: &str,
+) -> Result<Vec<ContainerInspect>> {
+    client
+        .cli()
+        .list_compose_project_container_inspects_by_project(project_name)
+        .await
+        .with_context(|| {
+            format!("Failed to list Docker Compose containers for project: {project_name}")
+        })
+}
+
+#[derive(Default)]
+struct ComposeVolumes {
+    mounted: BTreeSet<String>,
+    external: BTreeSet<String>,
+    retained: BTreeSet<String>,
+}
+
+impl ComposeVolumes {
+    fn record_mounts(&mut self, containers: &[ContainerInspect]) {
+        self.mounted.extend(
+            containers
+                .iter()
+                .flat_map(|container| container.mounts.iter().flatten())
+                .filter(|mount| mount.typ.as_deref() == Some("volume"))
+                .filter_map(|mount| mount.name.as_ref())
+                .filter(|name| !name.is_empty())
+                .cloned(),
+        );
+    }
+
+    async fn record_external(&mut self, compose: &DockerComposeCli, plan: &ComposeLifecyclePlan) {
+        match compose.config_output(&plan.project).await {
+            Ok(config) => self.external.extend(
+                config
+                    .model
+                    .volumes()
+                    .filter(|(_, volume)| volume.external.is_external())
+                    .map(|(key, volume)| volume.name.as_ref().unwrap_or(key).clone()),
+            ),
+            Err(error) => ui::warn(&format!(
+                "Could not identify external Docker Compose volumes for project {}: {error:#}",
+                plan.project.project_name
+            )),
+        }
+    }
+
+    async fn record_project_volumes(&mut self, client: &DockerClient, project: &str) -> Result<()> {
+        // Project labels survive a change to external and cannot establish ownership.
+        let names = client
+            .cli()
+            .list_compose_project_volumes(project)
+            .await
+            .with_context(|| {
+                format!("Failed to list Docker Compose volumes for project: {project}")
+            })?;
+        self.retained.extend(names);
+        Ok(())
+    }
+
+    async fn retained_names(mut self, client: &DockerClient) -> Result<BTreeSet<String>> {
+        for name in self.mounted.union(&self.external) {
+            if !self.retained.contains(name)
+                && client
+                    .cli()
+                    .inspect_volume_if_present(name)
+                    .await?
+                    .is_some()
+            {
+                self.retained.insert(name.clone());
+            }
+        }
+        for name in &self.retained {
+            let reason = if self.external.contains(name) {
+                "the current Compose configuration declares it external"
+            } else {
+                "cannot verify whether it is external in the current Compose configuration"
+            };
+            ui::warn(&format!("Keeping Docker volume {name}: {reason}"));
+        }
+        Ok(self.retained)
+    }
 }
 
 fn push_unique(values: &mut Vec<String>, value: String) {

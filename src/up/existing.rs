@@ -599,12 +599,14 @@ mod tests {
             mounts: Some(vec![
                 ContainerMount {
                     typ: Some("bind".to_owned()),
+                    name: None,
                     source: Some("/tmp/secrets/github-token".to_owned()),
                     destination: Some(GITHUB_CLI_TOKEN_TARGET.to_owned()),
                     rw: Some(false),
                 },
                 ContainerMount {
                     typ: Some("bind".to_owned()),
+                    name: None,
                     source: Some("/tmp/agent.sock".to_owned()),
                     destination: Some(SSH_AGENT_SOCKET_TARGET.to_owned()),
                     rw: Some(true),

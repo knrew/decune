@@ -2559,6 +2559,11 @@ fn compose_remove_also_removes_leftover_image_mode_container() {
             services:
               app:
                 image: "alpine:3.20"
+                volumes: [shared:/data]
+            volumes:
+              shared:
+                name: external-data
+                external: true
             "#,
         )
         .unwrap();
@@ -2580,6 +2585,9 @@ fn compose_remove_also_removes_leftover_image_mode_container() {
         .success()
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains("Removed Docker Compose project"))
+        .stderr(predicate::str::contains(
+            "Keeping Docker volume external-data: the current Compose configuration declares it external",
+        ))
         .stderr(predicate::str::contains("Removed dev container: old-image"))
         .stderr(predicate::str::contains("Removed dev container resources"));
 

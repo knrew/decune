@@ -7,6 +7,10 @@ fi
 printf '%s\n' "$*" >>"$DECUNE_FAKE_COMMAND_LOG"
 if [ "${1:-}" = compose ]; then
   case " $* " in
+    *" config --format json "*)
+      printf '{"volumes":{"cache":{"name":"fixed-cache-workspace"}}}\n'
+      exit 0
+      ;;
     *" down "*)
       case " $* " in
         *" --rmi "*)
