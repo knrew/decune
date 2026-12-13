@@ -88,6 +88,7 @@ jobs:
         with:
           subject-path: |
             target/dist/decune-v${{ needs.preflight.outputs.version }}-*.tar.gz
+            target/dist/install.sh
             target/dist/SHA256SUMS
             target/dist/release-manifest.json
       - name: Create GitHub Release
@@ -96,10 +97,12 @@ jobs:
         run: |
           gh release create "${{ needs.preflight.outputs.tag }}" \
             target/dist/decune-v${{ needs.preflight.outputs.version }}-*.tar.gz \
+            target/dist/install.sh \
             target/dist/SHA256SUMS \
             target/dist/release-manifest.json \
             --verify-tag \
             --title "${{ needs.preflight.outputs.tag }}" \
             --generate-notes \
             --draft
-          gh release edit "${{ needs.preflight.outputs.tag }}" --draft=false
+          gh release edit "${{ needs.preflight.outputs.tag }}" --draft=false \
+            --prerelease="${{ contains(needs.preflight.outputs.version, '-') }}"

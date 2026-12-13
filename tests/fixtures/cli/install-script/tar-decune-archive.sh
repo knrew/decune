@@ -1,4 +1,5 @@
 #!/bin/sh
+: >"$HOME/extracted"
 archive=
 while [ "$#" -gt 0 ]; do
   case "$1" in

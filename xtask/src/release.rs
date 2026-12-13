@@ -8,15 +8,11 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-pub(crate) fn release_preflight(workspace: &Path, tag: &str, version: &str) -> Result<()> {
+pub fn release_preflight(workspace: &Path, tag: &str, version: &str) -> Result<()> {
     if tag != format!("v{version}") {
         bail!("Release tag and version mismatch: tag {tag}, version {version}");
     }
-    if !is_release_version(version) {
-        bail!(
-            "Release version must be numeric semver core with optional prerelease suffix: {version}"
-        );
-    }
+    validate_release_version(version)?;
     for package in workspace_package_versions(workspace)? {
         if package.version != version {
             bail!(
@@ -26,7 +22,7 @@ pub(crate) fn release_preflight(workspace: &Path, tag: &str, version: &str) -> R
             );
         }
     }
-    require_release_doc_refs(workspace, version)?;
+    require_release_doc_refs(workspace)?;
     if !workspace.join("LICENSE").is_file() {
         bail!("LICENSE is required for release archives");
     }
@@ -34,16 +30,15 @@ pub(crate) fn release_preflight(workspace: &Path, tag: &str, version: &str) -> R
     Ok(())
 }
 
-fn require_release_doc_refs(workspace: &Path, version: &str) -> Result<()> {
+fn require_release_doc_refs(workspace: &Path) -> Result<()> {
+    const INSTALL_URL: &str = "https://github.com/knrew/decune/releases/latest/download/install.sh";
     for path in ["README.md", "docs/usage.md"] {
         let path = workspace.join(path);
         let text = fs::read_to_string(&path)
             .with_context(|| format!("Failed to read release documentation: {}", path.display()))?;
-        let install_ref = format!("/v{version}/scripts/install.sh");
-        let version_ref = format!("--version {version}");
-        if !text.contains(&install_ref) || !text.contains(&version_ref) {
+        if !text.contains(INSTALL_URL) {
             bail!(
-                "{} must reference release v{version} in the install command",
+                "{} must reference {INSTALL_URL} in the install command",
                 path.display()
             );
         }
@@ -105,15 +100,18 @@ fn workspace_package_versions_from_metadata(bytes: &[u8]) -> Result<Vec<PackageV
         .collect()
 }
 
-fn is_release_version(version: &str) -> bool {
+pub fn validate_release_version(version: &str) -> Result<()> {
     let (core, prerelease) = match version.split_once('-') {
         Some((core, prerelease)) => (core, Some(prerelease)),
         None => (version, None),
     };
-    if !is_semver_core(core) {
-        return false;
+    if is_semver_core(core) && prerelease.is_none_or(is_prerelease_suffix) {
+        Ok(())
+    } else {
+        bail!(
+            "Release version must be numeric semver core with optional prerelease suffix: {version}"
+        );
     }
-    prerelease.is_none_or(is_prerelease_suffix)
 }
 
 fn is_semver_core(core: &str) -> bool {
@@ -177,6 +175,31 @@ struct PackageVersion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_docs_must_both_reference_the_latest_installer_url() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        let command =
+            "curl -fsSL https://github.com/knrew/decune/releases/latest/download/install.sh";
+        let readme = root.join("README.md");
+        let usage = root.join("docs/usage.md");
+        fs::write(&readme, command).unwrap();
+        fs::write(&usage, command).unwrap();
+        require_release_doc_refs(root).unwrap();
+
+        for path in [readme, usage] {
+            fs::write(
+                &path,
+                "https://example.org/releases/latest/download/install.sh",
+            )
+            .unwrap();
+            let error = require_release_doc_refs(root).unwrap_err();
+            assert!(error.to_string().contains(&path.display().to_string()));
+            fs::write(&path, command).unwrap();
+        }
+    }
 
     #[test]
     fn workspace_package_versions_from_metadata_reads_workspace_members() {
@@ -248,7 +271,7 @@ mod tests {
             "1.2.3-alpha.1",
             "1.2.3-rc-1",
         ] {
-            assert!(is_release_version(version), "{version}");
+            assert!(validate_release_version(version).is_ok(), "{version}");
         }
     }
 
@@ -267,7 +290,7 @@ mod tests {
             "1.2.3--alpha",
             "1.2.3+build",
         ] {
-            assert!(!is_release_version(version), "{version}");
+            assert!(validate_release_version(version).is_err(), "{version}");
         }
     }
 }

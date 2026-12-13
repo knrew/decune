@@ -1,9 +1,4 @@
-use std::{
-    fmt::Write as _,
-    fs,
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
-};
+use std::{fmt::Write as _, fs, os::unix::fs::PermissionsExt, path::Path};
 
 use anyhow::{Context, Result, bail};
 use flate2::{Compression, write::GzEncoder};
@@ -18,9 +13,10 @@ use crate::{
     },
     hash::sha256_file,
     paths::{resolve_dist_dir, target_dir, workspace_relative},
+    release::validate_release_version,
 };
 
-pub(crate) fn dist(
+pub fn dist(
     workspace: &Path,
     target: &str,
     version: &str,
@@ -93,54 +89,30 @@ pub(crate) fn dist(
     Ok(())
 }
 
-pub(crate) fn checksum(dist_dir: &Path, version: Option<&str>) -> Result<()> {
-    let mut archives = dist_archives_for_version(dist_dir, version)?;
-    archives.sort();
-    let mut sums = String::new();
-    for archive in archives {
-        let file_name = archive
-            .file_name()
-            .and_then(|name| name.to_str())
-            .context("Dist archive file name is not UTF-8")?;
-        writeln!(sums, "{}  {}", sha256_file(&archive)?, file_name)?;
-    }
-    fs::write(dist_dir.join("SHA256SUMS"), sums)
-        .with_context(|| format!("Failed to write {}", dist_dir.join("SHA256SUMS").display()))
-}
-
-pub(crate) fn release_manifest(dist_dir: &Path, version: &str) -> Result<()> {
-    let mut archives = dist_archives_for_version(dist_dir, Some(version))?;
-    archives.sort();
-    let mut artifacts = Vec::new();
-    for archive in archives {
-        let file_name = archive
-            .file_name()
-            .and_then(|name| name.to_str())
-            .context("Dist archive file name is not UTF-8")?
-            .to_owned();
-        let target = file_name
-            .strip_prefix(&format!("decune-v{version}-"))
-            .and_then(|value| value.strip_suffix(".tar.gz"))
-            .context("Dist archive name does not match requested version")?
-            .to_owned();
-        artifacts.push(ReleaseArtifact {
-            file: file_name,
-            target,
-            sha256: sha256_file(&archive)?,
-        });
-    }
+pub fn assemble_dist(dist_dir: &Path, version: &str) -> Result<()> {
+    validate_release_version(version)?;
     let manifest = ReleaseManifest {
         schema_version: 1,
         version: version.to_owned(),
-        artifacts,
+        artifacts: dist_archives_for_version(dist_dir, version)?,
     };
+    let installer = include_str!("../../scripts/install.sh").replace("__DECUNE_VERSION__", version);
     let json = serde_json::to_string_pretty(&manifest)?;
-    fs::write(dist_dir.join("release-manifest.json"), format!("{json}\n")).with_context(|| {
-        format!(
-            "Failed to write {}",
-            dist_dir.join("release-manifest.json").display()
-        )
-    })
+    let mut sums = String::new();
+    for archive in &manifest.artifacts {
+        writeln!(sums, "{}  {}", archive.sha256, archive.file)?;
+    }
+    for (name, contents) in [
+        ("install.sh", installer),
+        ("release-manifest.json", format!("{json}\n")),
+    ] {
+        let path = dist_dir.join(name);
+        fs::write(&path, contents)
+            .with_context(|| format!("Failed to write {}", path.display()))?;
+        writeln!(sums, "{}  {name}", sha256_file(&path)?)?;
+    }
+    fs::write(dist_dir.join("SHA256SUMS"), sums)
+        .with_context(|| format!("Failed to write {}", dist_dir.join("SHA256SUMS").display()))
 }
 
 fn dist_build_command(
@@ -198,32 +170,26 @@ fn validate_archive_paths(archive: &Path, archive_root: &str) -> Result<()> {
     Ok(())
 }
 
-fn dist_archives_for_version(dist_dir: &Path, version: Option<&str>) -> Result<Vec<PathBuf>> {
-    let expected_prefix = version.map(|version| format!("decune-v{version}-"));
+fn dist_archives_for_version(dist_dir: &Path, version: &str) -> Result<Vec<ReleaseArtifact>> {
     let mut archives = Vec::new();
-    for entry in fs::read_dir(dist_dir)
-        .with_context(|| format!("Failed to read dist directory: {}", dist_dir.display()))?
-    {
-        let entry = entry.with_context(|| {
-            format!(
-                "Failed to read dist directory entry: {}",
-                dist_dir.display()
-            )
-        })?;
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if !name.ends_with(".tar.gz") {
-            continue;
-        }
-        if expected_prefix
-            .as_deref()
-            .is_some_and(|prefix| !name.starts_with(prefix))
+    for target in [
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-musl",
+        "x86_64-apple-darwin",
+        "x86_64-unknown-linux-musl",
+    ] {
+        let file = format!("decune-v{version}-{target}.tar.gz");
+        let path = dist_dir.join(&file);
+        if path
+            .try_exists()
+            .with_context(|| format!("Failed to check {}", path.display()))?
         {
-            continue;
+            archives.push(ReleaseArtifact {
+                file,
+                target: target.to_owned(),
+                sha256: sha256_file(&path)?,
+            });
         }
-        archives.push(path);
     }
     if archives.is_empty() {
         bail!(
@@ -303,22 +269,68 @@ mod tests {
     }
 
     #[test]
-    fn dist_archives_filters_by_version() {
+    fn assemble_dist_lists_only_matching_archives_and_checksums_all_assets() {
         let temp = TempDir::new().unwrap();
+        let dir = temp.path();
+        let linux = "decune-v1.2.3-x86_64-unknown-linux-musl.tar.gz";
+        let mac = "decune-v1.2.3-aarch64-apple-darwin.tar.gz";
+        fs::write(dir.join(linux), b"linux").unwrap();
+        fs::write(dir.join(mac), b"mac").unwrap();
         for name in [
-            "decune-v1.2.3-x86_64-unknown-linux-musl.tar.gz",
+            "decune-v1.2.3-rc.1-x86_64-unknown-linux-musl.tar.gz",
             "decune-v2.0.0-x86_64-unknown-linux-musl.tar.gz",
             "notes.txt",
         ] {
-            fs::write(temp.path().join(name), b"archive").unwrap();
+            fs::write(dir.join(name), b"unrelated").unwrap();
         }
 
-        let archives = dist_archives_for_version(temp.path(), Some("1.2.3")).unwrap();
+        assemble_dist(dir, "1.2.3").unwrap();
 
-        assert_eq!(archives.len(), 1);
+        let mac_hash = sha256_file(&dir.join(mac)).unwrap();
+        let linux_hash = sha256_file(&dir.join(linux)).unwrap();
+        let manifest = dir.join("release-manifest.json");
+        let json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
         assert_eq!(
-            archives[0].file_name().and_then(|name| name.to_str()),
-            Some("decune-v1.2.3-x86_64-unknown-linux-musl.tar.gz")
+            json,
+            serde_json::json!({
+                "schemaVersion": 1,
+                "version": "1.2.3",
+                "artifacts": [
+                    {"file": mac, "target": "aarch64-apple-darwin", "sha256": mac_hash},
+                    {"file": linux, "target": "x86_64-unknown-linux-musl", "sha256": linux_hash},
+                ]
+            })
         );
+        let installer = dir.join("install.sh");
+        assert_eq!(
+            fs::read_to_string(dir.join("SHA256SUMS")).unwrap(),
+            format!(
+                "{mac_hash}  {mac}\n{linux_hash}  {linux}\n{}  install.sh\n{}  release-manifest.json\n",
+                sha256_file(&installer).unwrap(),
+                sha256_file(&manifest).unwrap(),
+            )
+        );
+        let help = std::process::Command::new("sh")
+            .arg(installer)
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(help.status.success());
+        let stdout = String::from_utf8(help.stdout).unwrap();
+        assert!(stdout.contains("decune 1.2.3"));
+        assert!(!stdout.contains("--version"));
+    }
+
+    #[test]
+    fn assemble_dist_rejects_invalid_versions_before_rendering_the_installer() {
+        let temp = TempDir::new().unwrap();
+        let version = "1.2.3-$(false)";
+        let archive = format!("decune-v{version}-x86_64-unknown-linux-musl.tar.gz");
+        fs::write(temp.path().join(archive), b"archive").unwrap();
+
+        let error = assemble_dist(temp.path(), version).unwrap_err();
+        assert!(error.to_string().contains("Release version"));
+        assert!(!temp.path().join("install.sh").exists());
     }
 }

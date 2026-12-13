@@ -17,7 +17,7 @@ use crate::{
         BuildOutputMode, build_container_tools, check_container_tools,
         resolve_container_tools_bundle_arg,
     },
-    dist::{checksum, dist, release_manifest},
+    dist::{assemble_dist, dist},
     install::install,
     paths::{resolve_dist_dir, workspace_root},
     release::release_preflight,
@@ -58,12 +58,8 @@ fn main() -> Result<()> {
             dist_dir.as_deref(),
             container_tools_dir.as_deref(),
         ),
-        XtaskCommand::Checksum { dist_dir, version } => checksum(
-            &resolve_dist_dir(&workspace, dist_dir.as_deref()),
-            version.as_deref(),
-        ),
-        XtaskCommand::ReleaseManifest { dist_dir, version } => {
-            release_manifest(&resolve_dist_dir(&workspace, dist_dir.as_deref()), &version)
+        XtaskCommand::AssembleDist { dist_dir, version } => {
+            assemble_dist(&resolve_dist_dir(&workspace, dist_dir.as_deref()), &version)
         }
         XtaskCommand::ReleasePreflight { tag, version } => {
             release_preflight(&workspace, &tag, &version)

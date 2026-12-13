@@ -1518,10 +1518,15 @@ clone isolation の relocation の結果値:
 release asset:
 
 - `decune-v{version}-{host_triple}.tar.gz`
+- `install.sh`
 - `SHA256SUMS`
 - `release-manifest.json`
 
-`scripts/install.sh` はリリースアーカイブのインストール補助として提供する。`latest` の自動解決は行わず、利用者が指定したバージョンの OS/arch 対応 asset を取得し、`SHA256SUMS` で検証してからインストールする。
+インストールするバージョンは `install.sh` の取得 URL で選ぶ。最新安定版は `releases/latest/download/install.sh`、特定のバージョンは `releases/download/v{version}/install.sh` を使う。プレリリースは GitHub Releases で pre-release として公開する。
+
+`install.sh` にはリリースのバージョンを埋め込む。スクリプトはこのバージョンのタグからホストの OS と CPU に合うアーカイブと `SHA256SUMS` を取得する。アーカイブの SHA-256 を検証してから展開し、`decune` をインストールする。検証に失敗した場合は既存の `decune` を変更せずにエラーを返す。
+
+インストール先は `--dir`、環境変数 `DECUNE_INSTALL_DIR`、`$HOME/.local/bin` の優先順で決め、必要に応じて作成する。インストールは非対話で行い、シェルの設定ファイルは変更しない。
 
 初期のターゲット:
 
@@ -1530,7 +1535,7 @@ release asset:
 - `x86_64-apple-darwin`
 - `aarch64-apple-darwin`
 
-release asset は `SHA256SUMS` で検証できる。GitHub Actions のリリースワークフローは build provenance attestation を作成し、リリース公開前に全 asset を draft release に添付する。
+`SHA256SUMS` は全アーカイブ、`install.sh`、`release-manifest.json` の SHA-256 を記録する。`release-manifest.json` の `artifacts` にはホストごとのアーカイブを列挙する。GitHub Actions のリリースワークフローは全 asset の build provenance attestation を作成し、リリース公開前に全 asset を draft release に添付する。
 
 container-side tools:
 

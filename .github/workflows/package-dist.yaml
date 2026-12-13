@@ -11,6 +11,7 @@ on:
       - rust-toolchain.toml
       - src/**
       - crates/**
+      - scripts/install.sh
       - xtask/**
       - README.md
       - LICENSE
@@ -29,6 +30,7 @@ on:
       - rust-toolchain.toml
       - src/**
       - crates/**
+      - scripts/install.sh
       - xtask/**
       - README.md
       - LICENSE

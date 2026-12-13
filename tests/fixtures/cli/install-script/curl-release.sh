@@ -1,10 +1,21 @@
 #!/bin/sh
+set -eu
 out=
 url=
+proto=
+redirect=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -o)
       out="$2"
+      shift 2
+      ;;
+    --proto)
+      proto="$2"
+      shift 2
+      ;;
+    --proto-redir)
+      redirect="$2"
       shift 2
       ;;
     -*)
@@ -16,15 +27,13 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
-if [ -z "$out" ] || [ -z "$url" ]; then
-  echo "curl fake requires -o and url" >&2
+if [ "$proto" != '=https' ] || [ "$redirect" != '=https' ]; then
+  echo "curl must restrict downloads and redirects to HTTPS" >&2
   exit 64
 fi
+printf '%s\n' "$url" >>"$HOME/downloads"
 case "$url" in
-  */SHA256SUMS)
-    printf '%s\n' "0000000000000000000000000000000000000000000000000000000000000000  decune-v1.2.3-aarch64-apple-darwin.tar.gz" >"$out"
-    ;;
-  *)
-    printf '%s\n' archive >"$out"
-    ;;
+  */SHA256SUMS) printf '%s\n' "$DECUNE_TEST_SUMS" >"$out" ;;
+  *.tar.gz) printf '%s\n' archive >"$out" ;;
+  *) exit 64 ;;
 esac
