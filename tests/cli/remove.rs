@@ -1050,3 +1050,24 @@ fn remove_all_workspaces_keeps_shared_volume_after_network_failure() {
     ));
     assert!(!state.exists());
 }
+
+#[test]
+fn remove_all_workspaces_rejects_invalid_retention_data_before_teardown() {
+    let temp = support::TempWorkspace::new().unwrap();
+    let fake_path = fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh");
+    let log = temp.path().join("docker.log");
+    let record = temp
+        .write_file("state/decune/retained-volumes/aaaaaaaaaaaa.json", "[")
+        .unwrap();
+    isolated_decune(&temp)
+        .env("PATH", &fake_path)
+        .env("DECUNE_FAKE_COMMAND_LOG", &log)
+        .args(["rm", "--all-workspaces", "--no-confirm"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Invalid retained volumes file"))
+        .stderr(predicate::str::contains(record.to_string_lossy().as_ref()));
+    let commands = fs::read_to_string(log).unwrap();
+    assert!(!commands.contains("rm "), "{commands}");
+    assert!(!commands.contains("stop "), "{commands}");
+}

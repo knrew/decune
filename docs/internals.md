@@ -169,6 +169,8 @@ workspace id は、正規化した workspace root のパスの SHA-256 digest �
 
 `.decune/features.lock.toml` は状態ディレクトリではなくワークスペース側のファイルで、Feature archive cache はキャッシュ側の共有ディレクトリです。
 
+`remove` が保持する管理ボリュームの名前は、所有するワークスペースごとに `$XDG_STATE_HOME/decune/retained-volumes/<workspace_id>.json` に配列で保存します。ワークスペースの状態ディレクトリを削除した後も、次の `remove` で Docker 上の管理ボリュームと照合できます。
+
 ### 8.3 ランタイムディレクトリ
 
 ランタイムディレクトリは全体をコンテナの `/run/decune` へ bind mount します。配下のファイルと作り手は次のとおりです。
