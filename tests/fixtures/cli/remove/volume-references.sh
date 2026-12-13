@@ -28,7 +28,7 @@ case "$*" in
       exit 1
     fi
     if [[ -n ${DECUNE_FAKE_VOLUME_ERROR:-} ]]; then
-      echo 'Error response from daemon: remove shared: volume driver not found' >&2
+      printf '%s\n' "$DECUNE_FAKE_VOLUME_ERROR" >&2
       exit 1
     fi
     ;;

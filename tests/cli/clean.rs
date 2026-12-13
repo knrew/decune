@@ -232,11 +232,13 @@ fn clean_dry_run_skips_workspace_on_compose_volume_lookup_failure() {
     assert!(paths.state_dir.join("state.toml").exists());
 }
 
-#[test]
-fn clean_still_removes_stale_data_with_invalid_state() {
+#[rstest::rstest]
+#[case::malformed_toml(b"invalid toml")]
+#[case::invalid_utf8(b"\xff")]
+fn clean_still_removes_stale_data_with_invalid_state(#[case] invalid: &[u8]) {
     let temp = support::TempWorkspace::new().must();
     let (paths, mut command) = prepare_compose_clean(&temp);
-    fs::write(paths.state_dir.join("state.toml"), "invalid toml").must();
+    fs::write(paths.state_dir.join("state.toml"), invalid).must();
     let result = command.arg("--no-confirm").assert().success();
     let json: Value = serde_json::from_slice(&result.get_output().stdout).must();
     assert_eq!(json["targets"][0]["reason"], "stale_workspace_data");

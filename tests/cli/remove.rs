@@ -1037,15 +1037,21 @@ fn remove_all_workspaces_releases_target_references_and_reports_volume_errors() 
         .stderr(predicate::str::contains("Removed Docker volume: shared"));
     let commands = fs::read_to_string(&log).must();
     assert!(commands.contains("volume rm --force shared"), "{commands}");
-    fs::write(&log, "").must();
-    run()
-        .env("DECUNE_FAKE_VOLUME_ERROR", "1")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains(
-            "Failed to remove Docker volume: shared",
-        ))
-        .stderr(predicate::str::contains("volume driver not found"));
+    for error in [
+        "Error response from daemon: remove shared: volume driver not found",
+        "Error response from daemon: remove other: volume is in use - [outside]",
+        "Error response from daemon: remove shared: volume is in use - [outside]\npermission denied",
+    ] {
+        fs::write(&log, "").must();
+        run()
+            .env("DECUNE_FAKE_VOLUME_ERROR", error)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(
+                "Failed to remove Docker volume: shared",
+            ))
+            .stderr(predicate::str::contains(error));
+    }
 }
 
 #[test]

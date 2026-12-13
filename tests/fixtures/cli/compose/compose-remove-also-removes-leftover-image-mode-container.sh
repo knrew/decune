@@ -55,6 +55,7 @@ fi
 if [ "${1:-}" = volume ] && [ "${2:-}" = ls ]; then
   case "$*" in
     *"label=decune.managed=true"*) printf 'external-data\nexisting-cache\n' ;;
+    *"label=com.docker.compose.project="*) printf 'existing-cache\n' ;;
   esac
   exit 0
 fi
