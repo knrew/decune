@@ -218,10 +218,10 @@ fn workspace_id_targets_only_the_matching_compose_project_without_state() {
     assert!(!stopped.contains("rm "));
 
     let removed = run(&["rm", "--images", "--no-confirm"]);
+    assert!(!removed.contains("volume rm"), "{removed}");
     for action in [
         "rm --force --volumes compose-primary-id",
         "rm --force --volumes compose-sidecar-id",
-        "volume rm --force compose-volume",
         "network rm compose-network",
         "image rm --no-prune --force decune/compose-one-bbbbbbbbbbbb:hash2",
     ] {
@@ -360,8 +360,8 @@ fn workspace_id_uses_state_without_managed_containers_or_volumes() {
     assert!(!stopped.contains("stop "), "{stopped}");
     assert!(!stopped.contains("rm "), "{stopped}");
     let removed = run(&["rm", "--images", "--no-confirm"]);
+    assert!(!removed.contains("volume rm"), "{removed}");
     for action in [
-        "volume rm --force state-volume",
         "network rm state-network",
         "image rm --no-prune --force decune/state-workspace-123456abcdef:statehash",
     ] {
@@ -920,6 +920,16 @@ fn remove_all_workspaces_no_confirm_removes_owned_resources_and_images() {
         .success()
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains(
+            "Keeping Docker volume compose-volume:",
+        ))
+        .stderr(predicate::str::contains(
+            "Keeping Docker volume shared-volume:",
+        ))
+        .stderr(predicate::str::contains(
+            "Keeping Docker volume state-volume:",
+        ))
+        .stderr(predicate::str::contains("external"))
+        .stderr(predicate::str::contains(
             "Removed all decune-managed workspace environments",
         ));
 
@@ -936,13 +946,12 @@ fn remove_all_workspaces_no_confirm_removes_owned_resources_and_images() {
         commands.contains("rm --force --volumes compose-sidecar-id"),
         "{commands}"
     );
-    assert!(
-        commands.contains("volume rm --force standalone-volume"),
-        "{commands}"
-    );
-    assert!(
-        commands.contains("volume rm --force compose-volume"),
-        "{commands}"
+    assert_eq!(
+        commands
+            .lines()
+            .filter(|line| line.starts_with("volume rm"))
+            .collect::<Vec<_>>(),
+        ["volume rm --force standalone-volume"]
     );
     assert!(
         commands.contains("network rm compose-network"),

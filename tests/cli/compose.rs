@@ -2654,7 +2654,7 @@ fn compose_remove_removes_existing_project_when_config_files_are_missing() {
             "Removed Docker Compose container: missing-db-1",
         ))
         .stderr(predicate::str::contains(
-            "Removed Docker volume: missing_project_data",
+            "Keeping Docker volume missing_project_data:",
         ))
         .stderr(predicate::str::contains(
             "Removed Docker network: missing_project_default",
@@ -2664,7 +2664,7 @@ fn compose_remove_removes_existing_project_when_config_files_are_missing() {
     let commands = fs::read_to_string(command_log).unwrap();
     assert!(commands.contains("docker rm --force --volumes compose-primary-id"));
     assert!(commands.contains("docker rm --force --volumes compose-sidecar-id"));
-    assert!(commands.contains("docker volume rm --force missing_project_data"));
+    assert!(!commands.contains("docker volume rm"));
     assert!(commands.contains("docker network rm missing_project_default"));
     assert!(!commands.contains("compose down"));
     assert!(!commands.contains("image rm"));
@@ -2741,7 +2741,7 @@ fn compose_remove_falls_back_to_labels_when_generated_override_is_stale() {
             "Removed Docker Compose container: stale-sidecar-1",
         ))
         .stderr(predicate::str::contains(
-            "Removed Docker volume: stale_project_data",
+            "Keeping Docker volume stale_project_data:",
         ))
         .stderr(predicate::str::contains(
             "Removed Docker network: stale_project_default",
@@ -2754,7 +2754,7 @@ fn compose_remove_falls_back_to_labels_when_generated_override_is_stale() {
     assert!(commands.contains("down --volumes --remove-orphans"));
     assert!(commands.contains("rm --force --volumes compose-primary-id"));
     assert!(commands.contains("rm --force --volumes compose-sidecar-id"));
-    assert!(commands.contains("volume rm --force stale_project_data"));
+    assert!(!commands.contains("volume rm"));
     assert!(commands.contains("network rm stale_project_default"));
     assert!(!state_dir.exists());
 }
