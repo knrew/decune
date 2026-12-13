@@ -173,7 +173,9 @@ decune up
 - global decune config を適用しない: `decune up --no-global-config`
 - port forwarding を追加する: `decune up -p 8080:3000`(使い方は [ports.md](ports.md#manual-port-forwarding))
 
-設定変更を既存のコンテナ / Compose プロジェクトに反映できない場合、`up` は暗黙に再作成せず、`decune rebuild` を促して終了します。
+設定を変えた後でも、前回の記録と一致する実行中のコンテナには、警告を出して元の設定で接続できます。この接続では新たに認証情報やポートを転送せず、シェルを終了してもコンテナは停止しません。
+
+マウントや環境変数を設定から削除しても、実行中のコンテナでは引き続き使えます。変更を反映するときや、設定を変えた後に停止中のコンテナを起動するときは `decune rebuild` を使ってください。詳しい条件は [specification.md 3.2 節](specification.md#32-up) を参照してください。
 
 ### `decune rebuild`
 
@@ -198,7 +200,8 @@ decune exec -- make lint | tee lint.log    # decune の警告とエラーは std
 ```
 
 - `up --detach` の後や、別の端末で attached `decune up` session を開いている間に使えます。コマンドの exit code がそのまま `decune exec` の exit code になります。
-- `exec` は `devcontainer.json` と decune config を読み直しません。設定を変えた後は、`decune up` か `decune rebuild` で反映してから実行してください。コンテナが停止している、または `up` をまだ実行していない場合は、`decune up` を促すエラーになります。コンテナを起動することはありません。
+- `exec` は `devcontainer.json` と decune config を読み直しません。直近の `up` が設定変更を警告して続行した場合は、`exec` も警告を出して元の設定で実行します。
+- コンテナが停止している、または `up` をまだ実行していない場合は、`decune up` を促すエラーになります。コンテナを起動することはありません。
 - stdin と stdout の両方が端末のときだけ TTY を割り当てます。パイプやファイルにつないだときは TTY を割り当てず、コマンドの stdout と stderr を分けて届けます。
 - lifecycle command と decune hook は実行せず、終了後に `shutdownAction` も適用しません。port forwarding と decune host daemon も起動しません。
 - attached `decune up` session が無い間は、Git HTTPS の `host-helper` と `gh` の認証を使えません。SSH agent は使えます。

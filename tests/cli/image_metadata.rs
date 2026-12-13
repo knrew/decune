@@ -187,8 +187,11 @@ fn up_detects_image_metadata_label_change_before_reuse() {
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
-            .failure()
+            .success()
             .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains(
+                "Warning: Dev container configuration changed",
+            ))
             .stderr(predicate::str::contains("Run decune rebuild"));
     });
 
@@ -581,8 +584,11 @@ fn up_detach_detects_override_false_image_command_change_before_reuse() {
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
-            .failure()
+            .success()
             .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains(
+                "Warning: Dev container configuration changed",
+            ))
             .stderr(predicate::str::contains("Run decune rebuild"));
     });
 

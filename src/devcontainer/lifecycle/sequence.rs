@@ -31,9 +31,7 @@ pub(in crate::devcontainer::lifecycle) const CREATION_LIFECYCLE_STAGES:
     },
 ];
 
-pub(in crate::devcontainer::lifecycle) fn has_pending_creation_lifecycle(
-    state: LifecycleState,
-) -> bool {
+pub fn has_pending_creation_lifecycle(state: LifecycleState) -> bool {
     CREATION_LIFECYCLE_STAGES
         .iter()
         .any(|stage| !state.is_completed(stage.completion))

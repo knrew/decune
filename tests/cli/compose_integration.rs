@@ -1636,7 +1636,7 @@ fn compose_integration_mounts_multiple_dotfile_skeleton_entries() {
 
 #[test]
 #[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
-fn compose_integration_rejects_reuse_when_compose_env_interpolation_changes() {
+fn compose_integration_warns_on_reuse_when_compose_env_interpolation_changes() {
     let workspace = compose_fixture_workspace("env-interpolation");
     let state_home = support::TempWorkspace::new().unwrap();
     let state_home_value = state_home.path().to_string_lossy().into_owned();
@@ -1688,11 +1688,12 @@ fn compose_integration_rejects_reuse_when_compose_env_interpolation_changes() {
         .env("DECUNE_CONTAINER_TOOLS_DIR", &container_tools_dir)
         .env("DECUNE_TEST_COMPOSE_ENV_TOKEN", "second-secret")
         .assert()
-        .failure()
+        .success()
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains(
-            "Dev container configuration changed. Run decune rebuild to recreate it.",
+            "Warning: Dev container configuration changed",
         ))
+        .stderr(predicate::str::contains("Run decune rebuild"))
         .stderr(predicate::str::contains("second-secret").not());
 
     let unchanged_containers = compose_project_containers(workspace.path()).unwrap();

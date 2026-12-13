@@ -19,6 +19,7 @@ use crate::{
     },
     state::{ExecContextState, load_state_file, state_file_path},
     terminal::StdioTerminals,
+    ui,
     up::{clamp_exit_code, mount_variable_context},
     workspace::Workspace,
 };
@@ -34,11 +35,39 @@ pub(crate) async fn run_exec(options: ExecOptions) -> Result<i32> {
     let context = load_exec_context(&workspace)?;
     let client = DockerClient::connect_from_env();
     let container = inspect_exec_target(&client, &workspace, &context).await?;
-    let container_env = container_env_from_inspect(&container);
+    if context.config_changed {
+        warn_config_changed();
+    }
+    let environment = recorded_exec_environment(&client, &workspace, &context, &container).await?;
+    let spec = ExecCommandSpec {
+        command: options.command,
+        user: Some(context.remote_user),
+        working_dir: Some(context.workspace_folder),
+        env: environment.env,
+        redactions: environment.redactions,
+        tty: StdioTerminals::detect().allocates_exec_tty(),
+    };
+
+    let exit_code = run_attached_exec_stdio(&client, &context.container_id, &spec).await?;
+    Ok(clamp_exit_code(exit_code))
+}
+
+pub struct ExecEnvironment {
+    pub(crate) env: BTreeMap<String, String>,
+    pub(crate) redactions: Vec<String>,
+}
+
+pub async fn recorded_exec_environment(
+    client: &DockerClient,
+    workspace: &Workspace,
+    context: &ExecContextState,
+    container: &ContainerInspect,
+) -> Result<ExecEnvironment> {
+    let container_env = container_env_from_inspect(container);
     let sensitive_container_env =
         recorded_sensitive_container_env(&context.sensitive_container_env_keys, &container_env);
     let remote_env_variables = mount_variable_context(
-        &workspace,
+        workspace,
         &context.workspace_folder,
         context.remote_user.clone(),
         context.remote_user_home.clone(),
@@ -55,7 +84,7 @@ pub(crate) async fn run_exec(options: ExecOptions) -> Result<i32> {
     let mut probe_redactions = sensitive_container_env.redaction_values();
     probe_redactions.extend(remote_env_redactions.iter().cloned());
     let env = resolve_exec_env(
-        &client,
+        client,
         &context.container_id,
         &context.remote_user,
         context.remote_user_shell.as_deref(),
@@ -64,17 +93,16 @@ pub(crate) async fn run_exec(options: ExecOptions) -> Result<i32> {
         &probe_redactions,
     )
     .await?;
-    let spec = ExecCommandSpec {
-        command: options.command,
-        user: Some(context.remote_user),
-        working_dir: Some(context.workspace_folder),
+    Ok(ExecEnvironment {
         env,
         redactions: remote_env_redactions,
-        tty: StdioTerminals::detect().allocates_exec_tty(),
-    };
+    })
+}
 
-    let exit_code = run_attached_exec_stdio(&client, &context.container_id, &spec).await?;
-    Ok(clamp_exit_code(exit_code))
+pub fn warn_config_changed() {
+    ui::warn(
+        "Dev container configuration changed. Using the running container with its recorded configuration. Run decune rebuild to apply changes.",
+    );
 }
 
 fn load_exec_context(workspace: &Workspace) -> Result<ExecContextState> {

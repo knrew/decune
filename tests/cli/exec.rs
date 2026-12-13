@@ -594,6 +594,119 @@ fn exec_follows_the_last_up_rather_than_the_current_config() {
     });
 }
 
+#[test]
+fn up_and_exec_warn_and_keep_the_recorded_context_after_a_config_change() {
+    let workspace = ExecWorkspace::new();
+    let path = ".devcontainer/devcontainer.json";
+    let original = r#"{ "image": "alpine:3.20", "remoteEnv": { "CHOICE": "original" } }"#;
+    workspace.write_file(path, original);
+    workspace.run(|workspace| {
+        workspace.up_detach();
+        let container = workspace.container_id();
+        workspace.write_file(
+            path,
+            r#"{
+                "image": "alpine:3.20",
+                "remoteEnv": { "CHOICE": "changed" },
+                "postAttachCommand": "touch /tmp/decune-new-hook"
+            }"#,
+        );
+        workspace
+            .decune()
+            .arg("up")
+            .write_stdin("echo \"$CHOICE\"; exit 23\n")
+            .assert()
+            .code(23)
+            .stdout("original\n")
+            .stderr(predicate::str::contains(
+                "Warning: Dev container configuration changed",
+            ))
+            .stderr(predicate::str::contains("Run decune rebuild"));
+        assert_eq!(workspace.container_id(), container);
+        docker_status([
+            "exec",
+            &container,
+            "test",
+            "!",
+            "-e",
+            "/tmp/decune-new-hook",
+        ])
+        .must();
+
+        let state_file = workspace.roots.state_file(&workspace.root);
+        let before = fs::read(&state_file).must();
+        workspace.write_file(path, "{");
+        workspace
+            .exec(&["sh", "-c", "echo \"$CHOICE\"; exit 42"])
+            .assert()
+            .code(42)
+            .stdout("original\n")
+            .stderr(predicate::str::contains(
+                "Warning: Dev container configuration changed",
+            ))
+            .stderr(predicate::str::contains("Run decune rebuild"));
+        assert_eq!(fs::read(state_file).must(), before);
+
+        workspace.write_file(path, original);
+        workspace.up_detach();
+        workspace
+            .exec(&["printenv", "CHOICE"])
+            .assert()
+            .success()
+            .stdout("original\n")
+            .stderr(predicate::str::contains("Run decune rebuild").not());
+    });
+}
+
+#[test]
+fn changed_config_requires_a_running_container_with_matching_state() {
+    let workspace = ExecWorkspace::new();
+    let path = ".devcontainer/devcontainer.json";
+    workspace.write_file(path, r#"{ "image": "alpine:3.20" }"#);
+    workspace.run(|workspace| {
+        workspace.up_detach();
+        let container = workspace.container_id();
+        workspace.write_file(
+            path,
+            r#"{ "image": "alpine:3.20", "containerEnv": { "X": "1" } }"#,
+        );
+        let state_file = workspace.roots.state_file(&workspace.root);
+        let original = fs::read_to_string(&state_file).must();
+        let reject = || {
+            let before = fs::read(&state_file).must();
+            workspace
+                .decune()
+                .args(["up", "--detach"])
+                .assert()
+                .code(1)
+                .stdout(predicate::str::is_empty())
+                .stderr(predicate::str::contains("Run decune rebuild"));
+            assert_eq!(fs::read(&state_file).must(), before);
+            assert_eq!(workspace.container_id(), container);
+        };
+        let mut wrong_hash: toml::Value = toml::from_str(&original).must();
+        wrong_hash["config_hash"] = toml::Value::String("wrong-hash".to_owned());
+        let mut missing_context: toml::Value = toml::from_str(&original).must();
+        missing_context.as_table_mut().must().remove("exec_context");
+        let mut wrong_id: toml::Value = toml::from_str(&original).must();
+        wrong_id["exec_context"]["container_id"] = toml::Value::String("other".to_owned());
+        for state in [wrong_hash, missing_context, wrong_id] {
+            fs::write(&state_file, toml::to_string(&state).must()).must();
+            reject();
+        }
+        fs::write(&state_file, original).must();
+        docker_status(["pause", &container]).must();
+        let paused = std::panic::catch_unwind(reject);
+        docker_status(["unpause", &container]).must();
+        if let Err(payload) = paused {
+            std::panic::resume_unwind(payload);
+        }
+        docker_status(["stop", &container]).must();
+        reject();
+        assert_container_is_not_running(&container);
+    });
+}
+
 fn assert_exec_asks_for_up_without_running(workspace: &ExecWorkspace, container: &str) {
     workspace
         .exec(&["touch", "/tmp/decune-exec-ran"])

@@ -118,7 +118,6 @@ decune <COMMAND> [OPTIONS] [WORKSPACE]
 - `--workspace-id` で操作する Compose プロジェクトは、状態の `compose_project_name` または対象コンテナの `com.docker.compose.project` ラベルで所有を確認できるものに限る。
 - `up`、`rebuild`、`WORKSPACE` を指定した `status` は `devcontainer.json` を必須とする。`exec` は最後の `up` / `rebuild` が状態に記録した実行の文脈で動き、`devcontainer.json` と decune config を読まない(3.10 節)。decune config はオーバーレイであり、ベースイメージ / ビルド / Compose 定義の置き換えには使わない。
 - CLI の出力、ログ、エラーメッセージは英語にする。
-- 設定変更が既存のコンテナ / プロジェクトに反映できない場合、`up` は暗黙の再作成を行わず、`Run decune rebuild` を促して終了する。
 
 ### 3.2 `up`
 
@@ -131,7 +130,7 @@ decune up [OPTIONS] [WORKSPACE]
 - 開発コンテナを作成または起動し、リモートユーザーのシェルに接続する。
 - image/Dockerfile モードでは単一のコンテナを作成または起動する。
 - Compose モードでは Compose プロジェクトを作成または起動し、primary service のコンテナのシェルに接続する。
-- 既に起動済みで reuse hash が一致する場合、作成処理をスキップし、シェルへの接続のみ行う。
+- 既に起動済みで reuse hash が一致する場合、作成処理をスキップする。
 - decune host daemon、port forwarding、Git HTTPS の `host-helper`、GitHub CLI の認証は `up` のプロセスが生きている間だけ動作する。SSH agent の転送はホストのソケットの bind mount なので、`up` のプロセスの終了後もコンテナの中から使える。
 
 主なオプション:
@@ -163,6 +162,20 @@ decune up [OPTIONS] [WORKSPACE]
 automatic published port relocation のポリシーは、後続の Compose automatic published port relocation 処理(8.8 節)が参照する設定である。既定は無効である。`--no-auto-forward` は automatic port forwarding だけを無効化し、このポリシーは変更しない。
 
 `--detach` では `up` のプロセス終了時に decune host daemon も停止するため、manual/automatic forwarding と Git HTTPS の `host-helper` は維持されない。detached なコンテナで外部公開が必要なポートは、image/Dockerfile モードでは `appPort`、Compose モードでは Compose ファイルの `ports` を使う。`--detach` と CLI `-p` / `--port` の併用はエラーとする。設定由来の `forwardPorts` / `[[ports]]` は警告を出して無視する。
+
+#### 設定変更を検出した場合
+
+`up` は現在の reuse hash と既存の primary container のラベルが異なる場合、設定変更だけを理由にコンテナを再作成しない。次の条件をすべて満たす場合は、変更を反映せずに実行中のコンテナを使うことと、反映には `decune rebuild` が必要なことを stderr に警告する。
+
+- `--rebuild`、`--pull`、`--no-cache` の指定がない。CLI で `--port` や automatic published port relocation の有効化・無効化を指定していない。
+- このワークスペースで decune が管理する primary container が一つに定まり、Docker の状態が `running` である。Compose モードでは対象のプロジェクトとサービスが一致し、ネットワークの再作成を必要としない。
+- 状態ファイルのワークスペース、コンテナ ID、起動モード、Compose プロジェクト名、reuse hash が実行中の環境と一致する。作成時の lifecycle が完了し、同じコンテナの実行の文脈(3.10 節)がある。
+
+この場合、`up --detach` はそのまま成功する。attached の `up` は記録した実行の文脈でシェルに接続し、その終了コードを返す。前回の `shell` の指定が記録にあればそれを使い、なければ記録したログインシェルを先頭候補にする。
+
+どちらも再利用判定の前にホストで実行する `initializeCommand` とそのフックを除き、lifecycle command とフックを実行しない。このセッションでは decune host daemon、認証情報の転送、port forwarding を開始せず、シェル終了時の `shutdownAction` も適用しない。実行中のコンテナのマウントや環境変数はそのまま残る。
+
+停止中や一時停止中、記録の欠落や不一致などで条件を満たさない場合は、既存のコンテナを起動せず、`decune rebuild` を促すエラーにする。`up --rebuild` は 3.3 節に従う。
 
 ### 3.3 `rebuild`
 
@@ -422,7 +435,9 @@ decune exec [WORKSPACE] -- <COMMAND>...
 
 - attached と detached の `up` / `rebuild` は、ワークスペースを利用可能にした時点(`last_used_at` を更新する時点。attached ではシェル接続の前)で、`exec` が使う実行の文脈を状態に記録する(10.4 節)。記録の後にシェルの選択に失敗しても、シェルが 0 以外で終わっても、記録は残す。
 - 記録するのは、その `up` がシェル接続と lifecycle command の対象にした primary container の完全なコンテナ ID、実効リモートユーザー(UID/GID 同期の後の実行時の表現)と、passwd から解決したそのホームディレクトリとログインシェル、`workspaceFolder`、userEnvProbe、`[remote_env]` をマージした後の `remoteEnv` の展開前のテンプレート、secret-sensitive な `containerEnv` のキー名である。展開後の `remoteEnv` の値、secret-sensitive な `containerEnv` の値、userEnvProbe の結果は記録しない。
-- `up` / `rebuild` がコンテナを作り直すか再利用すると、記録はその `up` の値に置き換わる。同じコンテナを再利用する `up` / `rebuild` が lifecycle command で失敗した場合と、別の `up` の途中では、前の記録が使われる。コンテナを作り直した `up` / `rebuild` が成功しなかった場合は、記録が無いか、記録したコンテナが存在しないので、`exec` はエラーになる。
+- `up` は設定変更後のシェル接続用に decune config の `shell` の指定も記録する。`exec` はこの指定を使わない。
+- `up` が設定変更を警告して続行した場合(3.2 節)は、前の実行の文脈を保つ。`exec` もコマンドの実行前に、変更が未反映であることと `decune rebuild` の案内を stderr に出す。設定を元に戻した場合も、次に設定が一致する `up` または `rebuild` が実行の文脈を記録するまで警告する。
+- 通常の `up` / `rebuild` がコンテナを作り直すか再利用すると、記録はその `up` の値に置き換わる。同じコンテナを再利用する `up` / `rebuild` が lifecycle command で失敗した場合と、別の `up` の途中では、前の記録が使われる。コンテナを作り直した `up` / `rebuild` が成功しなかった場合は、記録が無いか、記録したコンテナが存在しないので、`exec` はエラーになる。
 
 対象のコンテナ:
 
@@ -1100,7 +1115,7 @@ Dev Container の既定値に合わせる。
 - image/Dockerfile モードの既定: `stopContainer`
 - Compose モードの既定: `stopCompose`
 
-attached session でシェルが終了したとき:
+設定変更を警告して続行した場合(3.2 節)を除き、attached session でシェルが終了したときに次の処理を行う。
 
 - `none`: コンテナ / プロジェクトを停止しない。
 - `stopContainer`: primary container だけ停止する。
@@ -1484,6 +1499,7 @@ clone isolation の relocation の結果値:
 - Docker/Compose のラベルと状態が矛盾する場合、コンテナ / プロジェクトの identity と reuse hash は実行時のラベルを正とする。
 - lifecycle の完了マーカーと `devcontainer.json` のパスは状態に記録し、作成時 lifecycle の二重実行の防止や `up --config` 後の Compose プロジェクトの lifecycle 復元に使う。
 - 状態には起動時のモードを `image` / `dockerfile` / `compose` のスナップショットとして記録する。新規のコンテナと再利用したコンテナのどちらでも、その起動で解決したモードへ同期する。モードのフィールドがない既存の version 1 の状態は `unknown` として読み、状態の version は `1` を維持する。解決済みの設定全体や設定内容をモードのスナップショットのために保存しない。
+- 設定変更を警告して続行した `up` は、`last_used_at` と設定変更を検出したことだけを記録する。実行中のコンテナの reuse hash、lifecycle の完了マーカー、実行の文脈、Compose の実行時情報は保持する。
 - Compose published port relocation では、requested endpoint、planned endpoint、`relocated`、起動時に Docker inspect で観測した actual binding を表示補助のメタデータとして状態に記録する。このメタデータは現在有効な Docker のバインディングの正本ではない。
 - Compose clone isolation の network relocation では、Compose のネットワークキーごとの要求されたサブネット、planned のサブネット、planned のゲートウェイ、`relocated` を表示補助のメタデータとして状態に記録する。現在有効なサブネットの正本は Docker の network inspect とする。
 - `last_used_at` は `decune up` / `decune rebuild` がワークスペースを利用可能にした成功時だけ `unix:<seconds>` 形式で更新し、`created_at` / `last_started_at` から推測しない。`last_used_at` がない状態の最終利用表示は不明 / `-` とする。`status`、`ports`、`exec`、`down`、`remove` / `rm`、`clean` は状態の最終利用情報を更新しない。

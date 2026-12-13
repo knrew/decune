@@ -68,12 +68,12 @@ use crate::{
 
 use super::{
     ComposeGeneratedOverrideRuntime, ComposeStateSyncInput, CredentialRuntime,
-    ExistingContainerReusePolicy, ImagePreparation, StartedUpContainer,
+    ExistingContainerReusePolicy, ImagePreparation, StartedUpContainer, Startup,
     add_credential_runtime_mounts, attach_compose_interpolation_env_to_plan,
     compose_service_forward_requires_recreate, container_tool_platform_for_plan,
     ensure_container_running_after_start, list_compose_primary_containers,
     list_compose_project_containers, list_existing_compose_project_published_ports,
-    list_external_running_container_published_ports, prepare_image_for_create,
+    list_external_running_container_published_ports, prepare_image_for_create, recorded_startup,
     should_reuse_existing_container, started_up_container_with_state,
     startup_verification_for_plan, sync_started_compose_state,
     warn_on_compose_published_port_relocations, write_generated_compose_override,
@@ -114,18 +114,13 @@ async fn try_reuse_running_compose_container_before_image_prepare(
     client: &DockerClient,
     workspace: &Workspace,
     input: ComposeRunningReuseInput<'_>,
-) -> Result<Option<StartedUpContainer>> {
-    if !compose_running_reuse_fast_path_enabled(
-        input.options,
-        input.existing_compose_containers,
-        input.subnet_plan,
-    ) {
+) -> Result<Option<Startup>> {
+    let containers = input.existing_compose_containers;
+    if !compose_running_reuse_fast_path_enabled(input.options, containers, input.subnet_plan) {
         return Ok(None);
     }
-    let Some(existing_container_image) = input
-        .existing_compose_containers
-        .first()
-        .and_then(existing::existing_container_image_id)
+    let primary = containers.first();
+    let Some(existing_container_image) = primary.and_then(existing::existing_container_image_id)
     else {
         return Ok(None);
     };
@@ -147,10 +142,7 @@ async fn try_reuse_running_compose_container_before_image_prepare(
         workspace,
         plan,
         Some(existing_container_image),
-        input
-            .existing_compose_containers
-            .first()
-            .and_then(existing::existing_container_config_hash),
+        primary.and_then(existing::existing_container_config_hash),
         Some((false, false)),
         FinalizeUpPlanMountsOptions {
             forwarding: input.forwarding_resolution,
@@ -162,6 +154,17 @@ async fn try_reuse_running_compose_container_before_image_prepare(
         },
     ))
     .await?;
+    if let Some(recorded) = recorded_startup(
+        client,
+        workspace,
+        &finalized.plan,
+        input.options,
+        containers,
+    )
+    .await?
+    {
+        return Ok(Some(recorded));
+    }
     let mut plan = finalized.plan;
     let published_port_plan = finalized.compose_published_port_plan;
     if !plan_requires_final_image_layer(&plan) {
@@ -205,6 +208,7 @@ async fn try_reuse_running_compose_container_before_image_prepare(
             },
         )
         .await
+        .map(Startup::current)
         .map(Some);
     }
 
@@ -534,7 +538,7 @@ pub(super) async fn start_compose_project(
     mut plan: UpPlan,
     options: UpOptions,
     forwarding_resolution: ForwardingResolution,
-) -> Result<StartedUpContainer> {
+) -> Result<Startup> {
     let client = DockerClient::connect_from_env();
     let context = prepare_compose_startup_context(&client, &workspace, &mut plan, &options).await?;
 
@@ -577,6 +581,7 @@ pub(super) async fn start_compose_project(
         client, workspace, options, context, finalized,
     ))
     .await
+    .map(Startup::current)
 }
 
 fn compose_plan_source<'a>(
@@ -1082,13 +1087,11 @@ async fn finalize_compose_start_plan(
     forwarding_resolution: ForwardingResolution,
     context: &ComposeStartupContext,
 ) -> Result<FinalizedComposeStart> {
+    let primary = context.existing_compose_containers.first();
     let existing_remote_user_image = if options.reuse.rebuild {
         None
     } else {
-        context
-            .existing_compose_containers
-            .first()
-            .and_then(existing::existing_container_image_id)
+        primary.and_then(existing::existing_container_image_id)
     };
     if existing_remote_user_image.is_none() && !context.primary_service_has_build {
         ensure_image(client, &plan.base_image, PullPolicy::Missing).await?;
@@ -1113,10 +1116,7 @@ async fn finalize_compose_start_plan(
         workspace,
         plan,
         existing_remote_user_image,
-        context
-            .existing_compose_containers
-            .first()
-            .and_then(existing::existing_container_config_hash),
+        primary.and_then(existing::existing_container_config_hash),
         Some((
             options.build.pull && !context.primary_service_has_build,
             options.build.no_cache,
@@ -1132,6 +1132,12 @@ async fn finalize_compose_start_plan(
     ))
     .await?;
     let mut plan = finalized.plan;
+    if !options.reuse.rebuild
+        && let Some(primary) = primary
+        && existing::config_changed(primary, &plan.resources.config_hash)
+    {
+        bail!(existing::CONFIG_CHANGED_ERROR);
+    }
     let published_port_plan = finalized.compose_published_port_plan;
     let published_port_override = finalized.compose_published_port_override;
     let image_prepared = finalized.image_prepared;

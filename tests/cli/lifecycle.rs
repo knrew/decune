@@ -62,11 +62,8 @@ fn up_detach_creates_and_reuses_image_container() {
     }
 }
 
-/// `${localEnv:...}` can be set from both devcontainer.json `containerEnv` and decune config
-/// `[container_env]`. Covers both sources in one workspace: changing either must reject reuse,
-/// and neither may leave a plaintext value in container labels or state.
 #[test]
-fn up_detach_rejects_reuse_when_local_env_container_env_changes() {
+fn up_detach_warns_on_reuse_when_local_env_container_env_changes() {
     let workspace = support::TempWorkspace::new().unwrap();
     let container_tools_dir = fake_container_tools_bundle(&workspace);
     workspace
@@ -120,10 +117,11 @@ fn up_detach_rejects_reuse_when_local_env_container_env_changes() {
             ("npm-second", "devcontainer-first"),
         ] {
             run_with_tokens("up", decune_config_token, devcontainer_token)
-                .failure()
+                .success()
                 .stderr(predicate::str::contains(
-                    "Dev container configuration changed. Run decune rebuild to recreate it.",
-                ));
+                    "Warning: Dev container configuration changed",
+                ))
+                .stderr(predicate::str::contains("Run decune rebuild"));
 
             let unchanged = runtime
                 .block_on(async { inspect_single_workspace_container(&workspace_root) })
@@ -1767,7 +1765,7 @@ fn up_config_shell_failure_does_not_fallback() {
 }
 
 #[test]
-fn up_detach_rejects_changed_create_config_without_replacing_container() {
+fn up_detach_warns_on_changed_create_config_without_replacing_container() {
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
     workspace
@@ -1823,8 +1821,11 @@ fn up_detach_rejects_changed_create_config_without_replacing_container() {
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
-            .failure()
+            .success()
             .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains(
+                "Warning: Dev container configuration changed",
+            ))
             .stderr(predicate::str::contains("Run decune rebuild"));
 
         runtime.block_on(async {

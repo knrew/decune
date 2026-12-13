@@ -249,6 +249,8 @@ GitHub トークンの旧形式のランタイムパス `gh-token/token`(コン�
 
 - `container_id`: primary container の完全なコンテナ ID。
 - `remote_user`: UID/GID 同期の後の実効リモートユーザー。`remote_user_home` / `remote_user_shell`: passwd から解決したホームディレクトリとログインシェル(passwd に無ければ省略)。
+- `shell_override`: 前回のシェル接続用に指定された `shell`(指定がなければ省略)。
+- `config_changed`: `up` が設定変更を検出し、記録した実行の文脈で続行した場合に true。省略時は false。
 - `workspace_folder`: `workspaceFolder`。
 - `user_env_probe`: 既定値を適用した後の userEnvProbe(`none` / `loginShell` / `interactiveShell` / `loginInteractiveShell`)。
 - `sensitive_container_env_keys`: secret-sensitive な `containerEnv` のキー名(値は持たない。無ければ省略)。
