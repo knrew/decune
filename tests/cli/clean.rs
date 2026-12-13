@@ -233,6 +233,18 @@ fn clean_dry_run_skips_workspace_on_compose_volume_lookup_failure() {
 }
 
 #[test]
+fn clean_still_removes_stale_data_with_invalid_state() {
+    let temp = support::TempWorkspace::new().must();
+    let (paths, mut command) = prepare_compose_clean(&temp);
+    fs::write(paths.state_dir.join("state.toml"), "invalid toml").must();
+    let result = command.arg("--no-confirm").assert().success();
+    let json: Value = serde_json::from_slice(&result.get_output().stdout).must();
+    assert_eq!(json["targets"][0]["reason"], "stale_workspace_data");
+    assert_eq!(json["targets"][0]["removed"], true);
+    assert!(!paths.state_dir.exists());
+}
+
+#[test]
 fn clean_skips_symlinked_state_without_querying_compose_volumes() {
     let temp = support::TempWorkspace::new().unwrap();
     let (paths, mut command) = prepare_compose_clean(&temp);

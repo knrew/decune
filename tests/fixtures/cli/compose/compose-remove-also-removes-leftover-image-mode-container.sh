@@ -26,7 +26,7 @@ if [ "${1:-}" = compose ]; then
 fi
 if [ "${1:-}" = ps ]; then
   case "$*" in
-    *"label=com.docker.compose.project="*) exit 0 ;;
+    *"label=com.docker.compose.project="* | *"--filter volume="*) exit 0 ;;
   esac
   count=0
   if [ -f "$DECUNE_FAKE_PS_COUNT" ]; then

@@ -345,7 +345,7 @@ fn remove_by_id_retries_in_use_volumes_without_state() {
         assert!(!runtime.exists());
         docker_status(["rm", "--force", &running, &stopped]).must();
         remove();
-        assert!(workspace_volumes(&root).must().is_empty());
+        assert_eq!(workspace_volumes(&root).must(), Vec::<String>::new());
     });
     _ = docker_status(["rm", "--force", &running, &stopped]);
     cleanup_workspace_volumes(&root).must();
@@ -1046,6 +1046,47 @@ fn remove_all_workspaces_releases_target_references_and_reports_volume_errors() 
             "Failed to remove Docker volume: shared",
         ))
         .stderr(predicate::str::contains("volume driver not found"));
+}
+
+#[test]
+fn remove_all_workspaces_keeps_only_the_busy_projects_state() {
+    let temp = support::TempWorkspace::new().must();
+    let mut states = Vec::new();
+    for (id, project) in [
+        ("123456abcdef", "state-owned"),
+        ("bbbbbbbbbbbb", "compose-owned"),
+    ] {
+        states.push(
+            temp.write_fixture_template(
+                format!("state/decune/{id}/state.toml"),
+                "cli/remove/state-only.toml",
+                &[
+                    ("__WORKSPACE__", "/deleted/workspace"),
+                    ("__PROJECT__", project),
+                ],
+            )
+            .must(),
+        );
+    }
+    let runtime = temp
+        .write_file("runtime/decune/123456abcdef/marker", "")
+        .must();
+    isolated_decune(&temp)
+        .env(
+            "PATH",
+            fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh"),
+        )
+        .env("DECUNE_FAKE_COMMAND_LOG", temp.path().join("docker.log"))
+        .env("DECUNE_FAKE_VOLUME_HOLDER", "1")
+        .args(["remove", "--all-workspaces", "--no-confirm"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "Keeping Docker volume state-volume: volume is in use",
+        ));
+    assert!(states[0].exists());
+    assert!(!states[1].exists());
+    assert!(!runtime.exists());
 }
 
 #[test]

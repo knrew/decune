@@ -4,7 +4,7 @@ set -euo pipefail
 printf '%s\n' "$*" >>"$DECUNE_FAKE_COMMAND_LOG"
 case "$*" in
   "ps "*"label=decune.managed=true"*) echo later ;;
-  "ps "*"volume=busy"*) echo outside ;;
+  "ps "*"volume=busy"*) ;;
   "ps "*"volume=shared"*)
     if ! grep -q '^rm --force --volumes later$' "$DECUNE_FAKE_COMMAND_LOG"; then
       echo later
