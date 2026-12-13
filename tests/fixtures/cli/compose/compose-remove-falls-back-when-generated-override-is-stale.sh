@@ -35,6 +35,10 @@ if [ "${1:-}" = volume ] && [ "${2:-}" = ls ]; then
   esac
   exit 0
 fi
+if [ "$*" = "volume inspect -- stale_project_data" ]; then
+  printf '[{"Name":"stale_project_data","Labels":{"decune.managed":"true","decune.workspace_id":"../invalid"}}]\n'
+  exit 0
+fi
 if [ "${1:-}" = volume ] && [ "${2:-}" = rm ]; then
   exit 0
 fi

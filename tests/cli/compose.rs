@@ -2536,8 +2536,11 @@ fn compose_down_also_stops_leftover_image_mode_container() {
     assert!(commands.contains("docker stop --time 10 old-image-id"));
 }
 
-#[test]
-fn compose_remove_also_removes_leftover_image_mode_container() {
+#[rstest::rstest]
+#[case::success("")]
+#[case::down_failure("down")]
+#[case::config_failure("config")]
+fn compose_remove_also_removes_leftover_image_mode_container(#[case] failure: &str) {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
@@ -2559,6 +2562,13 @@ fn compose_remove_also_removes_leftover_image_mode_container() {
             services:
               app:
                 image: "alpine:3.20"
+                volumes: [shared:/data, cache:/cache]
+            volumes:
+              shared:
+                name: external-data
+                external: true
+              cache:
+                name: existing-cache
             "#,
         )
         .unwrap();
@@ -2570,7 +2580,9 @@ fn compose_remove_also_removes_leftover_image_mode_container() {
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
 
-    decune_with_fake_container_tools(&host_tools)
+    let result = decune_with_fake_container_tools(&host_tools)
+        .env("DECUNE_FAKE_COMPOSE_FAILURE", failure)
+        .env("XDG_STATE_HOME", host_tools.path().join("state"))
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .env("DECUNE_FAKE_PS_COUNT", &ps_count)
@@ -2579,12 +2591,32 @@ fn compose_remove_also_removes_leftover_image_mode_container() {
         .assert()
         .success()
         .stdout(predicate::str::is_empty())
-        .stderr(predicate::str::contains("Removed Docker Compose project"))
         .stderr(predicate::str::contains("Removed dev container: old-image"))
         .stderr(predicate::str::contains("Removed dev container resources"));
 
     let commands = fs::read_to_string(command_log).unwrap();
+    assert!(!commands.contains("volume rm"), "{commands}");
     assert!(commands.contains("compose down"));
+    let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+    let status = if failure == "down" {
+        "Docker Compose project removal failed"
+    } else {
+        "Removed Docker Compose project"
+    };
+    assert!(stderr.contains(status), "{stderr}");
+    let reason = if failure == "config" {
+        "cannot verify whether it is external"
+    } else {
+        "the current Compose configuration declares it external"
+    };
+    assert!(
+        stderr.contains(&format!("Keeping Docker volume external-data: {reason}")),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("Keeping Docker volume existing-cache:"),
+        "{stderr}"
+    );
     assert!(commands.contains("docker stop --time 10 old-image-id"));
     assert!(commands.contains("docker rm --force --volumes old-image-id"));
 }
@@ -2637,12 +2669,18 @@ fn compose_remove_removes_existing_project_when_config_files_are_missing() {
     let workspace_root = workspace.path().canonicalize().unwrap();
     let workspace_id = workspace_id(&workspace_root);
 
-    decune_with_fake_container_tools(&host_tools)
-        .env("PATH", &fake_path)
-        .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
-        .env("DECUNE_FAKE_REMOVED_MARKER", &removed_marker)
-        .env("DECUNE_FAKE_WORKSPACE_ID", &workspace_id)
-        .args(["remove", "--no-confirm"])
+    let remove = || {
+        let mut command = decune_with_fake_container_tools(&host_tools);
+        command
+            .env("PATH", &fake_path)
+            .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
+            .env("DECUNE_FAKE_REMOVED_MARKER", &removed_marker)
+            .env("DECUNE_FAKE_WORKSPACE_ID", &workspace_id)
+            .args(["remove", "--no-confirm"]);
+        command
+    };
+
+    remove()
         .arg(&workspace_root)
         .assert()
         .success()
@@ -2654,17 +2692,25 @@ fn compose_remove_removes_existing_project_when_config_files_are_missing() {
             "Removed Docker Compose container: missing-db-1",
         ))
         .stderr(predicate::str::contains(
-            "Removed Docker volume: missing_project_data",
+            "Keeping Docker volume missing_project_data:",
         ))
         .stderr(predicate::str::contains(
             "Removed Docker network: missing_project_default",
         ))
         .stderr(predicate::str::contains("Removed dev container resources"));
 
+    remove()
+        .args(["--workspace-id", "aaaaaaaaaaaa"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "Keeping Docker volume missing_project_data:",
+        ));
+
     let commands = fs::read_to_string(command_log).unwrap();
     assert!(commands.contains("docker rm --force --volumes compose-primary-id"));
     assert!(commands.contains("docker rm --force --volumes compose-sidecar-id"));
-    assert!(commands.contains("docker volume rm --force missing_project_data"));
+    assert!(!commands.contains("docker volume rm"));
     assert!(commands.contains("docker network rm missing_project_default"));
     assert!(!commands.contains("compose down"));
     assert!(!commands.contains("image rm"));
@@ -2741,7 +2787,7 @@ fn compose_remove_falls_back_to_labels_when_generated_override_is_stale() {
             "Removed Docker Compose container: stale-sidecar-1",
         ))
         .stderr(predicate::str::contains(
-            "Removed Docker volume: stale_project_data",
+            "Keeping Docker volume stale_project_data:",
         ))
         .stderr(predicate::str::contains(
             "Removed Docker network: stale_project_default",
@@ -2754,7 +2800,7 @@ fn compose_remove_falls_back_to_labels_when_generated_override_is_stale() {
     assert!(commands.contains("down --volumes --remove-orphans"));
     assert!(commands.contains("rm --force --volumes compose-primary-id"));
     assert!(commands.contains("rm --force --volumes compose-sidecar-id"));
-    assert!(commands.contains("volume rm --force stale_project_data"));
+    assert!(!commands.contains("volume rm"));
     assert!(commands.contains("network rm stale_project_default"));
     assert!(!state_dir.exists());
 }

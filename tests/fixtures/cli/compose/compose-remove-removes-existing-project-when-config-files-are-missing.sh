@@ -45,8 +45,12 @@ if [ "${1:-}" = rm ]; then
 fi
 if [ "${1:-}" = volume ] && [ "${2:-}" = ls ]; then
   case " $* " in
-    *"com.docker.compose.project=$project"*) printf 'missing_project_data\n' ;;
+    *"com.docker.compose.project=$project"* | *"decune.workspace_id=aaaaaaaaaaaa"*) printf 'missing_project_data\n' ;;
   esac
+  exit 0
+fi
+if [ "$*" = "volume inspect -- missing_project_data" ]; then
+  printf '[{"Name":"missing_project_data","Labels":{"decune.managed":"true","decune.workspace_id":"aaaaaaaaaaaa"}}]\n'
   exit 0
 fi
 if [ "${1:-}" = volume ] && [ "${2:-}" = rm ]; then

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     fs::File,
     io::{self, Write},
@@ -10,7 +10,10 @@ use std::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::config::resolved::ResolvedUserEnvProbe;
+use crate::{
+    config::resolved::ResolvedUserEnvProbe,
+    workspace::{WorkspaceId, decune_state_root},
+};
 
 const STATE_VERSION: u32 = 1;
 pub(crate) fn state_file_path(state_dir: impl AsRef<Path>) -> PathBuf {
@@ -533,7 +536,44 @@ pub(crate) fn reconcile_state_without_container(state_dir: impl AsRef<Path>) -> 
 }
 
 pub(crate) fn write_state_file(state_dir: impl AsRef<Path>, state: &WorkspaceState) -> Result<()> {
-    let state_dir = state_dir.as_ref();
+    let content = toml::to_string_pretty(state).context("Failed to serialize decune state")?;
+    write_atomic(&state_file_path(state_dir), content.as_bytes())
+}
+
+fn retained_volumes_path(id: &WorkspaceId) -> Result<PathBuf> {
+    Ok(decune_state_root()?
+        .join("retained-volumes")
+        .join(format!("{}.json", id.as_str())))
+}
+
+pub fn load_retained_volumes(id: &WorkspaceId) -> Result<BTreeSet<String>> {
+    let path = retained_volumes_path(id)?;
+    let content = match fs::read(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("Failed to read retained volumes: {}", path.display()));
+        }
+    };
+    serde_json::from_slice(&content)
+        .with_context(|| format!("Invalid retained volumes file: {}", path.display()))
+}
+
+pub fn write_retained_volumes(id: &WorkspaceId, names: &BTreeSet<String>) -> Result<()> {
+    let path = retained_volumes_path(id)?;
+    if names.is_empty() {
+        fs::remove_file(&path).with_context(|| {
+            format!("Failed to remove retained volumes file: {}", path.display())
+        })?;
+        return Ok(());
+    }
+    let content = serde_json::to_vec(names).context("Failed to serialize retained volumes")?;
+    write_atomic(&path, &content)
+}
+
+fn write_atomic(path: &Path, content: &[u8]) -> Result<()> {
+    let state_dir = path.parent().context("Missing decune state directory")?;
     fs::create_dir_all(state_dir).with_context(|| {
         format!(
             "Failed to create decune state directory: {}",
@@ -541,11 +581,9 @@ pub(crate) fn write_state_file(state_dir: impl AsRef<Path>, state: &WorkspaceSta
         )
     })?;
 
-    let path = state_file_path(state_dir);
     let temp_path = temporary_state_file_path(state_dir);
-    let content = toml::to_string_pretty(state).context("Failed to serialize decune state")?;
     let mut file = create_state_temp_file(&temp_path)?;
-    file.write_all(content.as_bytes()).with_context(|| {
+    file.write_all(content).with_context(|| {
         format!(
             "Failed to write temporary decune state file: {}",
             temp_path.display()
@@ -559,7 +597,7 @@ pub(crate) fn write_state_file(state_dir: impl AsRef<Path>, state: &WorkspaceSta
     })?;
     drop(file);
 
-    fs::rename(&temp_path, &path).with_context(|| {
+    fs::rename(&temp_path, path).with_context(|| {
         format!(
             "Failed to replace decune state file atomically: {}",
             path.display()

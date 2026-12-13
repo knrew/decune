@@ -3,6 +3,9 @@ set -euo pipefail
 printf '%s\n' "$*" >>"$DECUNE_FAKE_COMMAND_LOG"
 
 if [ "${1:-}" = ps ]; then
+  if grep -q '^rm --force --volumes compose-sidecar-id$' "$DECUNE_FAKE_COMMAND_LOG"; then
+    exit 0
+  fi
   case "$*" in
     *"label=decune.workspace_id=123456abcdef"*) exit 0 ;;
     *"label=decune.managed=true"*)
@@ -29,7 +32,7 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
       exit 0
       ;;
     "compose-primary-id compose-sidecar-id")
-      printf '[{"Id":"compose-primary-id","Name":"/compose-owned-app-1","Config":{"Labels":{"decune.managed":"true","decune.workspace_id":"bbbbbbbbbbbb","com.docker.compose.project":"compose-owned"}},"State":{"Running":true}},{"Id":"compose-sidecar-id","Name":"/compose-owned-db-1","Config":{"Labels":{"com.docker.compose.project":"compose-owned","com.docker.compose.service":"db"}},"State":{"Running":true}}]\n'
+      printf '[{"Id":"compose-primary-id","Name":"/compose-owned-app-1","Config":{"Labels":{"decune.managed":"true","decune.workspace_id":"bbbbbbbbbbbb","com.docker.compose.project":"compose-owned"}},"State":{"Running":true}},{"Id":"compose-sidecar-id","Name":"/compose-owned-db-1","Mounts":[{"Type":"volume","Name":"shared-volume","Destination":"/shared"},{"Type":"volume","Name":"compose-volume","Destination":"/data"}],"Config":{"Labels":{"com.docker.compose.project":"compose-owned","com.docker.compose.service":"db"}},"State":{"Running":true}}]\n'
       exit 0
       ;;
   esac
@@ -39,7 +42,7 @@ if [ "${1:-}" = volume ] && [ "${2:-}" = ls ]; then
   case "$*" in
     *"label=decune.workspace_id=bbbbbbbbbbbb"* | *"label=decune.workspace_id=123456abcdef"*) exit 0 ;;
     *"label=decune.managed=true"*)
-      printf 'standalone-volume\n'
+      printf 'standalone-volume\nshared-volume\n'
       exit 0
       ;;
     *"label=com.docker.compose.project=compose-owned"*)
@@ -54,7 +57,13 @@ if [ "${1:-}" = volume ] && [ "${2:-}" = ls ]; then
 fi
 
 if [ "${1:-}" = volume ] && [ "${2:-}" = inspect ]; then
-  printf '[{"Name":"standalone-volume","Labels":{"decune.managed":"true","decune.workspace_id":"aaaaaaaaaaaa"}}]\n'
+  if [ "$*" = 'volume inspect -- shared-volume' ]; then
+    printf '[{"Name":"shared-volume","Labels":{"decune.managed":"true","decune.workspace_id":"aaaaaaaaaaaa"}}]\n'
+  elif [ "$3" = -- ]; then
+    printf '[{"Name":"%s"}]\n' "$4"
+  else
+    printf '[{"Name":"standalone-volume","Labels":{"decune.managed":"true","decune.workspace_id":"aaaaaaaaaaaa"}},{"Name":"shared-volume","Labels":{"decune.managed":"true","decune.workspace_id":"aaaaaaaaaaaa"}}]\n'
+  fi
   exit 0
 fi
 
@@ -96,6 +105,15 @@ if [ "${1:-}" = volume ] && [ "${2:-}" = rm ]; then
   exit 0
 fi
 if [ "${1:-}" = network ] && [ "${2:-}" = rm ]; then
+  if [ -n "${DECUNE_FAKE_NETWORK_FAILURE:-}" ] && [ "$3" = compose-network ]; then
+    echo 'network removal failed' >&2
+    exit 1
+  fi
+  if [ -n "${DECUNE_FAKE_SHARED_NETWORK:-}" ] && [ "$3" = compose-network ] &&
+    ! grep -q '^rm --force --volumes standalone-id$' "$DECUNE_FAKE_COMMAND_LOG"; then
+    echo 'network has active endpoints' >&2
+    exit 1
+  fi
   exit 0
 fi
 if [ "${1:-}" = image ] && [ "${2:-}" = rm ]; then

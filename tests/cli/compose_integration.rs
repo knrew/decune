@@ -181,6 +181,104 @@ fn compose_integration_declares_named_mount_volume() {
     assert_eq!(volumes.trim(), "");
 }
 
+struct ComposeVolumeCleanup([String; 3]);
+
+impl Drop for ComposeVolumeCleanup {
+    fn drop(&mut self) {
+        for volume in &self.0 {
+            _ = docker_status(["volume", "rm", "--force", volume]);
+        }
+    }
+}
+
+enum RemoveBy {
+    WorkspaceId,
+    Path,
+    MissingComposeFile,
+}
+
+#[rstest::rstest]
+#[case::workspace_id(RemoveBy::WorkspaceId)]
+#[case::path(RemoveBy::Path)]
+#[case::missing_compose_file(RemoveBy::MissingComposeFile)]
+#[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
+fn compose_integration_remove_preserves_external_volumes(#[case] target: RemoveBy) {
+    let volumes;
+    let workspace = compose_fixture_workspace("minimal");
+    let project = compose_project_name(workspace.path());
+    volumes =
+        ComposeVolumeCleanup(["data", "shared", "cache"].map(|key| format!("{project}_{key}")));
+    let [data, shared, cache] = &volumes.0;
+    docker_status(["volume", "create", shared]).must();
+    let write_compose = |definition: &str| {
+        workspace
+            .workspace
+            .write_fixture_template(
+                ".devcontainer/compose.yaml",
+                "compose/remove-volumes/compose.yaml",
+                &[("__SHARED__", shared), ("__DATA__", definition)],
+            )
+            .must()
+    };
+    write_compose("{}");
+    run_decune_up_detach(workspace.path(), &[]);
+    docker_status(["volume", "inspect", data, shared, cache]).must();
+    let file = write_compose(&format!("{{external: true, name: {data}}}"));
+
+    let mut command = decune();
+    command.args(["remove", "--no-confirm"]);
+    match target {
+        RemoveBy::WorkspaceId => command.args(["--workspace-id", &workspace_id(workspace.path())]),
+        RemoveBy::Path => command.arg(workspace.path()),
+        RemoveBy::MissingComposeFile => {
+            fs::remove_file(file).must();
+            command.arg(workspace.path())
+        }
+    };
+    let result = command.assert().success();
+    assert!(
+        compose_project_containers(workspace.path())
+            .must()
+            .is_empty()
+    );
+    let remaining = docker_output([
+        "volume",
+        "ls",
+        "--quiet",
+        "--filter",
+        &format!("name={project}_"),
+    ])
+    .must();
+    for name in [data, shared] {
+        assert!(
+            remaining.lines().any(|line| line == name),
+            "missing {name}, remaining volumes: {remaining}"
+        );
+    }
+    assert_eq!(
+        remaining.lines().any(|line| line == cache),
+        !matches!(target, RemoveBy::Path)
+    );
+    let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+    let reason = match target {
+        RemoveBy::Path => "the current Compose configuration declares it external",
+        RemoveBy::WorkspaceId | RemoveBy::MissingComposeFile => {
+            "cannot verify whether it is external in the current Compose configuration"
+        }
+    };
+    for name in &volumes.0 {
+        let prefix = format!("Keeping Docker volume {name}:");
+        let mut warnings = stderr.lines().filter(|line| line.contains(&prefix));
+        if remaining.lines().any(|line| line == name) {
+            assert!(
+                warnings.next().is_some_and(|line| line.contains(reason)),
+                "{name}: {stderr}"
+            );
+        }
+        assert!(warnings.next().is_none(), "{name}: {stderr}");
+    }
+}
+
 #[test]
 #[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
 fn compose_integration_reuses_running_compose_project_with_published_port_relocation_at_max_port() {
@@ -1352,7 +1450,8 @@ fn compose_integration_clone_isolation_rewrites_fixed_names_for_two_workspaces()
     run_decune_remove_expecting_label_fallback(first.path(), &first_state_home_value, true);
 
     assert!(docker_status(["container", "inspect", &first_container]).is_err());
-    assert!(docker_status(["volume", "inspect", &first_volume]).is_err());
+    docker_status(["volume", "inspect", &first_volume]).must();
+    docker_status(["volume", "rm", &first_volume]).must();
     assert!(docker_status(["network", "inspect", &first_network]).is_err());
     assert!(docker_status(["container", "inspect", &second_container]).is_ok());
     assert!(docker_status(["volume", "inspect", &second_volume]).is_ok());

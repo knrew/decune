@@ -279,7 +279,7 @@ decune ports --json
 
 ### `decune remove` / `decune rm`
 
-指定したワークスペースに対応する、decune が管理する Dev Container 環境(コンテナまたは Compose プロジェクト、decune-managed ボリューム、状態・ランタイムファイル)を削除します。利用者が管理するイメージ / ボリュームは削除しません。ただし、Compose プロジェクトの削除では、そのプロジェクトに属するボリュームも削除されます(`external: true` のボリュームは残ります)。
+指定したワークスペースで decune が管理するコンテナまたは Compose プロジェクト、ボリューム、状態・ランタイムファイルを削除します。利用者が管理するイメージやボリュームは残ります。
 
 ```sh
 decune remove
@@ -287,7 +287,22 @@ decune remove --images                       # decune が生成したイメー�
 decune remove --all-workspaces --no-confirm  # すべてのワークスペースを対象に、確認なしで削除する
 ```
 
-`--no-confirm` は確認プロンプトだけを省略し、decune が管理するリソースに限定する安全境界は迂回しません。削除範囲の契約は [specification.md 3.7 節](specification.md#37-remove--rm) を参照してください。
+Compose プロジェクトのボリュームも削除するには、設定ファイルを残したままワークスペースのディレクトリで `decune remove` を実行してください。現在の構成で `external: true` のボリュームは、作成後に設定を変更した場合も残ります。
+
+`--workspace-id` や `--all-workspaces` で削除する場合や、Compose が現在の構成を使えない場合は、コンテナとネットワークを削除しても Compose の名前付きボリュームは残ります。パス指定で Compose プロジェクトを特定できても、設定ファイルの欠落や構文エラーなどで構成を確認できないときは、そのワークスペースで decune が管理するボリュームも残ることがあります。
+
+別のワークスペースが管理するボリュームを Compose プロジェクトで使っている場合、decune は共有ボリュームの名前を所有元に記録します。共有先を先に削除しても、後から所有元を `--workspace-id` で削除するときにそのボリュームは残ります。
+
+一括削除の途中でエラーが出た場合は、原因を解消して同じコマンドを再実行してください。再実行時も共有ボリュームは保護されます。`--no-confirm` は確認だけを省略します。削除範囲は [specification.md 3.7 節](specification.md#37-remove--rm) を参照してください。
+
+残ったボリュームを整理するには、次の `VOLUME` を警告に表示された名前に置き換えて、ボリュームの詳細と使用中のコンテナを確認してください。
+
+```sh
+docker volume inspect VOLUME
+docker ps -a --filter volume=VOLUME
+```
+
+ほかの環境と共有しておらず、データも不要と確認できたものだけを `docker volume rm VOLUME` で削除してください。
 
 ### リポジトリを削除した後に環境を停止・削除する
 

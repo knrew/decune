@@ -202,26 +202,33 @@ fn workspace_id_targets_only_the_matching_compose_project_without_state() {
         .write_file("runtime/decune/aaaaaaaaaaaa/marker", "keep")
         .unwrap();
     let run = |args: &[&str]| {
-        isolated_decune(&temp)
+        let result = isolated_decune(&temp)
             .env("PATH", &fake_path)
             .env("DECUNE_FAKE_COMMAND_LOG", &log)
             .args(args)
             .args(["--workspace-id", "bbbbbbbbbbbb"])
             .assert()
             .success();
-        fs::read_to_string(&log).unwrap()
+        (fs::read_to_string(&log).unwrap(), result)
     };
 
-    let stopped = run(&["down", "--timeout", "7"]);
+    let (stopped, _) = run(&["down", "--timeout", "7"]);
     assert!(stopped.contains("stop --time 7 compose-primary-id"));
     assert!(stopped.contains("stop --time 7 compose-sidecar-id"));
     assert!(!stopped.contains("rm "));
 
-    let removed = run(&["rm", "--images", "--no-confirm"]);
+    let (removed, result) = run(&["rm", "--images", "--no-confirm"]);
+    result
+        .stderr(predicate::str::contains(
+            "Keeping Docker volume compose-volume: cannot verify whether it is external",
+        ))
+        .stderr(predicate::str::contains(
+            "Keeping Docker volume shared-volume: cannot verify whether it is external",
+        ));
+    assert!(!removed.contains("volume rm"), "{removed}");
     for action in [
         "rm --force --volumes compose-primary-id",
         "rm --force --volumes compose-sidecar-id",
-        "volume rm --force compose-volume",
         "network rm compose-network",
         "image rm --no-prune --force decune/compose-one-bbbbbbbbbbbb:hash2",
     ] {
@@ -234,6 +241,53 @@ fn workspace_id_targets_only_the_matching_compose_project_without_state() {
         assert!(!action.contains("standalone"), "{action}");
     }
     assert!(other.exists());
+}
+
+#[rstest::rstest]
+#[case::missing_compose_file(r#"{"dockerComposeFile":"compose.yaml","service":"app"}"#, true)]
+#[case::invalid_devcontainer("{", true)]
+#[case::no_compose_project("{", false)]
+fn remove_keeps_managed_volume_only_for_known_project_when_planning_fails(
+    #[case] config: &str,
+    #[case] has_project: bool,
+) {
+    let temp = support::TempWorkspace::new().unwrap();
+    temp.write_file(".devcontainer/devcontainer.json", config)
+        .unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let id = workspace_id(&root);
+    if has_project {
+        temp.write_fixture_template(
+            format!("state/decune/{id}/state.toml"),
+            "cli/remove/state-only.toml",
+            &[
+                ("__WORKSPACE__", root.to_str().unwrap()),
+                ("__PROJECT__", &format!("decune-test-{id}")),
+            ],
+        )
+        .unwrap();
+    }
+
+    let volume = format!("decune-remove-volume-{id}");
+    create_managed_volume(&root, &volume).unwrap();
+    let result = isolated_decune(&temp)
+        .args(["remove", "--no-confirm"])
+        .arg(&root)
+        .assert();
+    let remaining = workspace_volumes(&root).unwrap();
+    cleanup_workspace_volumes(&root).unwrap();
+
+    let result = result.success().stderr(predicate::str::contains(
+        "Docker Compose lifecycle planning failed",
+    ));
+    if has_project {
+        assert_eq!(remaining, [volume.as_str()]);
+        result.stderr(predicate::str::contains(format!(
+            "Keeping Docker volume {volume}: cannot verify whether it is external"
+        )));
+    } else {
+        assert!(remaining.is_empty(), "{remaining:?}");
+    }
 }
 
 #[test]
@@ -339,29 +393,35 @@ fn workspace_id_uses_state_without_managed_containers_or_volumes() {
         .write_fixture_template(
             format!("state/decune/{id}/state.toml"),
             "cli/remove/state-only.toml",
-            &[("__WORKSPACE__", "/deleted/state-workspace")],
+            &[
+                ("__WORKSPACE__", "/deleted/state-workspace"),
+                ("__PROJECT__", "state-owned"),
+            ],
         )
         .unwrap();
     let fake_path = fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh");
     let log = temp.path().join("docker.log");
     let run = |args: &[&str]| {
-        isolated_decune(&temp)
+        let result = isolated_decune(&temp)
             .args(args)
             .args(["--workspace-id", id])
             .env("PATH", &fake_path)
             .env("DECUNE_FAKE_COMMAND_LOG", &log)
             .assert()
             .success();
-        fs::read_to_string(&log).unwrap()
+        (fs::read_to_string(&log).unwrap(), result)
     };
 
-    let stopped = run(&["down"]);
+    let (stopped, _) = run(&["down"]);
     assert!(state.exists());
     assert!(!stopped.contains("stop "), "{stopped}");
     assert!(!stopped.contains("rm "), "{stopped}");
-    let removed = run(&["rm", "--images", "--no-confirm"]);
+    let (removed, result) = run(&["rm", "--images", "--no-confirm"]);
+    result.stderr(predicate::str::contains(
+        "Keeping Docker volume state-volume: cannot verify whether it is external",
+    ));
+    assert!(!removed.contains("volume rm"), "{removed}");
     for action in [
-        "volume rm --force state-volume",
         "network rm state-network",
         "image rm --no-prune --force decune/state-workspace-123456abcdef:statehash",
     ] {
@@ -905,7 +965,10 @@ fn remove_all_workspaces_no_confirm_removes_owned_resources_and_images() {
     temp.write_fixture_template(
         format!("state/decune/{state_workspace_id}/state.toml"),
         "cli/remove/state-only.toml",
-        &[("__WORKSPACE__", state_workspace.to_str().unwrap())],
+        &[
+            ("__WORKSPACE__", state_workspace.to_str().unwrap()),
+            ("__PROJECT__", "state-owned"),
+        ],
     )
     .unwrap();
     let fake_path = fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh");
@@ -913,12 +976,23 @@ fn remove_all_workspaces_no_confirm_removes_owned_resources_and_images() {
     decune()
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
+        .env("DECUNE_FAKE_SHARED_NETWORK", "1")
         .env("XDG_STATE_HOME", &state_home)
         .env("XDG_RUNTIME_DIR", &runtime_home)
         .args(["rm", "--all-workspaces", "--no-confirm", "--images"])
         .assert()
         .success()
         .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains(
+            "Keeping Docker volume compose-volume:",
+        ))
+        .stderr(predicate::str::contains(
+            "Keeping Docker volume shared-volume:",
+        ))
+        .stderr(predicate::str::contains(
+            "Keeping Docker volume state-volume:",
+        ))
+        .stderr(predicate::str::contains("external"))
         .stderr(predicate::str::contains(
             "Removed all decune-managed workspace environments",
         ));
@@ -936,13 +1010,12 @@ fn remove_all_workspaces_no_confirm_removes_owned_resources_and_images() {
         commands.contains("rm --force --volumes compose-sidecar-id"),
         "{commands}"
     );
-    assert!(
-        commands.contains("volume rm --force standalone-volume"),
-        "{commands}"
-    );
-    assert!(
-        commands.contains("volume rm --force compose-volume"),
-        "{commands}"
+    assert_eq!(
+        commands
+            .lines()
+            .filter(|line| line.starts_with("volume rm"))
+            .collect::<Vec<_>>(),
+        ["volume rm --force standalone-volume"]
     );
     assert!(
         commands.contains("network rm compose-network"),
@@ -965,4 +1038,144 @@ fn remove_all_workspaces_no_confirm_removes_owned_resources_and_images() {
     assert!(!commands.contains("--rmi"), "{commands}");
     assert!(!state_dir.exists());
     assert!(!runtime_dir.exists());
+}
+
+#[test]
+fn remove_all_workspaces_keeps_shared_volume_after_network_failure() {
+    let temp = support::TempWorkspace::new().unwrap();
+    let fake_path = fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh");
+    let log = temp.path().join("docker.log");
+    let state = temp
+        .write_fixture_template(
+            "state/decune/bbbbbbbbbbbb/state.toml",
+            "cli/remove/state-only.toml",
+            &[
+                ("__WORKSPACE__", "/work/compose-one"),
+                ("__PROJECT__", "compose-owned"),
+            ],
+        )
+        .unwrap();
+    let run = || {
+        let mut command = isolated_decune(&temp);
+        command
+            .env("PATH", &fake_path)
+            .env("DECUNE_FAKE_COMMAND_LOG", &log)
+            .args(["rm", "--all-workspaces", "--no-confirm"]);
+        command
+    };
+    run()
+        .env("DECUNE_FAKE_NETWORK_FAILURE", "1")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Failed to remove Docker network"));
+    assert!(state.exists());
+    assert!(
+        fs::read_to_string(&log)
+            .unwrap()
+            .contains("rm --force --volumes compose-sidecar-id")
+    );
+    let retry = run().assert().success();
+    let commands = fs::read_to_string(&log).unwrap();
+    assert!(
+        !commands.contains("volume rm --force shared-volume"),
+        "{commands}"
+    );
+    assert!(
+        commands.contains("volume rm --force standalone-volume"),
+        "{commands}"
+    );
+    assert_eq!(
+        commands
+            .lines()
+            .filter(|line| *line == "network rm compose-network")
+            .count(),
+        2,
+        "{commands}"
+    );
+    retry.stderr(predicate::str::contains(
+        "Keeping Docker volume shared-volume:",
+    ));
+    assert!(!state.exists());
+}
+
+#[rstest::rstest]
+#[case::success(false, false)]
+#[case::network_failure(true, false)]
+#[case::previously_retained(false, true)]
+fn remove_keeps_shared_volume_when_owner_is_removed_separately(
+    #[case] network_failure: bool,
+    #[case] previously_retained: bool,
+) {
+    let temp = support::TempWorkspace::new().unwrap();
+    if previously_retained {
+        temp.write_file(
+            "state/decune/retained-volumes/aaaaaaaaaaaa.json",
+            r#"["standalone-volume"]"#,
+        )
+        .unwrap();
+    }
+    let fake_path = fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh");
+    let log = temp.path().join("docker.log");
+    let remove = |id: &str| {
+        let mut command = isolated_decune(&temp);
+        command
+            .env("PATH", &fake_path)
+            .env("DECUNE_FAKE_COMMAND_LOG", &log)
+            .args(["remove", "--workspace-id", id, "--no-confirm"]);
+        command
+    };
+    let mut borrower = remove("bbbbbbbbbbbb");
+    if network_failure {
+        borrower
+            .env("DECUNE_FAKE_NETWORK_FAILURE", "1")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("Failed to remove Docker network"));
+    } else {
+        borrower.assert().success();
+    }
+    let commands = fs::read_to_string(&log).unwrap();
+    assert!(commands.contains("rm --force --volumes compose-sidecar-id"));
+    assert!(!commands.contains("volume rm"), "{commands}");
+
+    remove("aaaaaaaaaaaa")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "Keeping Docker volume shared-volume:",
+        ));
+    let commands = fs::read_to_string(log).unwrap();
+    assert!(
+        !commands.contains("volume rm --force shared-volume"),
+        "{commands}"
+    );
+    assert_eq!(
+        commands.contains("volume rm --force standalone-volume"),
+        !previously_retained,
+        "{commands}"
+    );
+}
+
+#[rstest::rstest]
+#[case::all(&["--all-workspaces"])]
+#[case::borrower(&["--workspace-id", "bbbbbbbbbbbb"])]
+fn remove_rejects_invalid_retention_data_before_teardown(#[case] target: &[&str]) {
+    let temp = support::TempWorkspace::new().unwrap();
+    let fake_path = fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh");
+    let log = temp.path().join("docker.log");
+    let record = temp
+        .write_file("state/decune/retained-volumes/aaaaaaaaaaaa.json", "[")
+        .unwrap();
+    isolated_decune(&temp)
+        .env("PATH", &fake_path)
+        .env("DECUNE_FAKE_COMMAND_LOG", &log)
+        .args(["rm", "--no-confirm"])
+        .args(target)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Invalid retained volumes file"))
+        .stderr(predicate::str::contains(record.to_string_lossy().as_ref()));
+    let commands = fs::read_to_string(log).unwrap();
+    assert!(!commands.contains("rm "), "{commands}");
+    assert!(!commands.contains("stop "), "{commands}");
 }

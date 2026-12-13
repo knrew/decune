@@ -7,6 +7,10 @@ fi
 printf '%s\n' "$*" >>"$DECUNE_FAKE_COMMAND_LOG"
 if [ "${1:-}" = compose ]; then
   case " $* " in
+    *" config --format json "*)
+      printf '{"volumes":{"cache":{"name":"fixed-cache-workspace"}}}\n'
+      exit 0
+      ;;
     *" down "*)
       case " $* " in
         *" --rmi "*)
@@ -23,6 +27,10 @@ if [ "${1:-}" = ps ]; then
 fi
 if [ "${1:-}" = volume ] && [ "${2:-}" = ls ]; then
   exit 0
+fi
+if [ "$*" = "volume inspect -- fixed-cache-workspace" ]; then
+  echo "Error: No such volume: fixed-cache-workspace" >&2
+  exit 1
 fi
 if [ "${1:-}" = network ] && [ "${2:-}" = ls ]; then
   exit 0
