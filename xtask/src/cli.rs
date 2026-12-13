@@ -4,13 +4,13 @@ use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser)]
 #[command(author, version, about)]
-pub(crate) struct Args {
+pub struct Args {
     #[command(subcommand)]
-    pub(crate) command: XtaskCommand,
+    pub command: XtaskCommand,
 }
 
 #[derive(Debug, Subcommand)]
-pub(crate) enum XtaskCommand {
+pub enum XtaskCommand {
     BuildContainerTools {
         #[arg(long)]
         out: Option<PathBuf>,
@@ -49,13 +49,7 @@ pub(crate) enum XtaskCommand {
         #[arg(long)]
         container_tools_dir: Option<PathBuf>,
     },
-    Checksum {
-        #[arg(long)]
-        dist_dir: Option<PathBuf>,
-        #[arg(long)]
-        version: Option<String>,
-    },
-    ReleaseManifest {
+    AssembleDist {
         #[arg(long)]
         dist_dir: Option<PathBuf>,
         #[arg(long)]

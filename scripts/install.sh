@@ -1,34 +1,25 @@
 #!/bin/sh
 set -eu
 
-usage() {
-  cat <<'EOF'
-Usage: install.sh --version <version> [--dir <install-dir>]
+version='__DECUNE_VERSION__'
+install_dir="${DECUNE_INSTALL_DIR:-}"
 
-Installs decune from GitHub Releases.
+usage() {
+  cat <<HELP
+Usage: install.sh [--dir <install-dir>]
+
+Installs decune $version from GitHub Releases.
 
 Options:
-  --version <version>  Release version, with or without a leading v.
-  --dir <install-dir>  Install directory. Defaults to DECUNE_INSTALL_DIR or /usr/local/bin.
+  --dir <install-dir>  Install directory. Defaults to DECUNE_INSTALL_DIR or \$HOME/.local/bin.
   -h, --help           Show this help.
-EOF
+HELP
 }
-
-version=""
-install_dir="${DECUNE_INSTALL_DIR:-/usr/local/bin}"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --version)
-      if [ "$#" -lt 2 ]; then
-        echo "error: --version requires a value" >&2
-        exit 2
-      fi
-      version="$2"
-      shift 2
-      ;;
     --dir)
-      if [ "$#" -lt 2 ]; then
+      if [ -z "${2:-}" ]; then
         echo "error: --dir requires a value" >&2
         exit 2
       fi
@@ -47,19 +38,9 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-if [ -z "$version" ]; then
-  echo "error: --version is required" >&2
-  usage >&2
-  exit 2
+if [ -z "$install_dir" ]; then
+  install_dir="${HOME:?Set HOME, DECUNE_INSTALL_DIR or --dir}/.local/bin"
 fi
-
-case "$version" in
-  v*)
-    tag="$version"
-    version="${version#v}"
-    ;;
-  *) tag="v$version" ;;
-esac
 
 case "$(uname -s)" in
   Linux) os_target="unknown-linux-musl" ;;
@@ -79,54 +60,42 @@ case "$(uname -m)" in
     ;;
 esac
 
-target="${arch_target}-${os_target}"
-archive="decune-v${version}-${target}.tar.gz"
-base_url="https://github.com/knrew/decune/releases/download/${tag}"
+root="decune-v${version}-${arch_target}-${os_target}"
+archive="$root.tar.gz"
+base_url="https://github.com/knrew/decune/releases/download/v$version"
 tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/decune.XXXXXXXXXX")"
 
 cleanup() {
   rm -rf "$tmpdir"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
-if command -v curl >/dev/null 2>&1; then
-  curl -fsSL -o "$tmpdir/$archive" "$base_url/$archive"
-  curl -fsSL -o "$tmpdir/SHA256SUMS" "$base_url/SHA256SUMS"
-elif command -v wget >/dev/null 2>&1; then
-  wget -q -O "$tmpdir/$archive" "$base_url/$archive"
-  wget -q -O "$tmpdir/SHA256SUMS" "$base_url/SHA256SUMS"
-else
-  echo "error: curl or wget is required" >&2
-  exit 1
-fi
+for asset in "$archive" SHA256SUMS; do
+  curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$tmpdir/$asset" "$base_url/$asset"
+done
 
 (
   cd "$tmpdir"
-  if ! grep "  $archive$" SHA256SUMS >SHA256SUMS.selected; then
-    echo "error: checksum entry not found for $archive" >&2
-    exit 1
-  fi
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum -c SHA256SUMS.selected
+    checksum="$(sha256sum "$archive")"
   elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 -c SHA256SUMS.selected
+    checksum="$(shasum -a 256 "$archive")"
   else
     echo "error: sha256sum or shasum is required" >&2
+    exit 1
+  fi
+  if ! grep -Fxq "$checksum" SHA256SUMS; then
+    echo "error: missing or incorrect checksum for $archive" >&2
     exit 1
   fi
   tar -xzf "$archive"
 )
 
-if [ ! -d "$install_dir" ]; then
-  echo "error: install directory does not exist: $install_dir" >&2
-  exit 1
-fi
-
-if [ ! -w "$install_dir" ]; then
-  echo "error: install directory is not writable: $install_dir" >&2
-  echo "Run with a writable --dir value or rerun this script with appropriate privileges." >&2
-  exit 1
-fi
-
-install -m 0755 "$tmpdir/decune-v${version}-${target}/decune" "$install_dir/decune"
+mkdir -p "$install_dir"
+install -m 0755 "$tmpdir/$root/decune" "$install_dir/decune"
 echo "Installed decune $version to $install_dir/decune"
+case ":${PATH:-}:" in
+  *":$install_dir:"*) ;;
+  *) echo "Add $install_dir to your PATH to run decune." ;;
+esac

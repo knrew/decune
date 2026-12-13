@@ -146,20 +146,19 @@ jobs:
         run: |
           mkdir -p target/dist
           find target/dist-parts -maxdepth 2 -type f -print -exec cp '{}' target/dist/ ';'
-          cargo run --locked -p xtask -- checksum \
-            --dist-dir target/dist \
-            --version "${{ inputs.version }}"
-          cargo run --locked -p xtask -- release-manifest \
+          cargo run --locked -p xtask -- assemble-dist \
             --dist-dir target/dist \
             --version "${{ inputs.version }}"
           cd target/dist
           sha256sum -c SHA256SUMS
+          sh install.sh --help
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           if-no-files-found: error
           name: ${{ inputs['artifact-name'] }}
           path: |
             target/dist/decune-v${{ inputs.version }}-*.tar.gz
+            target/dist/install.sh
             target/dist/SHA256SUMS
             target/dist/release-manifest.json
           retention-days: 3

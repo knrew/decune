@@ -4,40 +4,62 @@
 
 ## インストール
 
-公式の導入手順は GitHub Releases のビルド済みアーカイブです。インストールスクリプトはバージョンを明示指定し、ダウンロードしたアーカイブを `SHA256SUMS` で検証します。
+アップグレードする場合は、対象ワークスペースで動いている attached `decune up` session をすべて終了してください。更新後に新しいバージョンで `decune up` を起動し直します。新旧の decune host daemon とコンテナ側クライアントが混在する構成の互換性は保証されません。
+
+### 最新安定版をインストールする
+
+次のコマンドは GitHub Releases から `install.sh` を取得し、ダウンロードに成功したら実行します。スクリプトはホストに合うアーカイブを同じリリースから取得し、`SHA256SUMS` で検証してから `decune` を配置します。
 
 ```sh
-mkdir -p "$HOME/.local/bin"
-curl -fsSL https://raw.githubusercontent.com/knrew/decune/v0.4.0/scripts/install.sh | sh -s -- --version 0.4.0 --dir "$HOME/.local/bin"
+sh -c 's=$(curl --proto "=https" --tlsv1.2 -fsSL https://github.com/knrew/decune/releases/latest/download/install.sh) && sh -c "$s"'
 ```
 
-`$HOME/.local/bin` が `PATH` に含まれていない場合は、利用しているシェルの設定で追加してください。
+既定のインストール先は `$HOME/.local/bin` です。別の場所にインストールするには、実行前に `DECUNE_INSTALL_DIR` を設定してエクスポートしてください。スクリプトはインストール先を必要に応じて作成します。シェルの設定は変更しません。インストール先が `PATH` に含まれていない場合は追加してください。
 
-decune をアップグレードする前に、対象ワークスペースで動いている attached `decune up` session をすべて終了してください。バイナリを更新した後、新しいバージョンで `decune up` を起動し直します。新旧の decune host daemon とコンテナ側クライアントが混在する構成の互換性は保証されません。
+### バージョンを固定する
+
+CI などでバージョンを固定する場合は、URL の `latest/download` を `download/vX.Y.Z` に置き換えます。`vX.Y.Z` には [GitHub Releases](https://github.com/knrew/decune/releases) で `install.sh` を添付しているリリースのタグを指定してください。
+
+スクリプト自体の出所も確認するには、次のように保存し、GitHub CLI でビルド証明を検証してから実行します。`--dir` で指定したインストール先は `DECUNE_INSTALL_DIR` より優先されます。
+
+```sh
+(
+  set -eu
+  tag=vX.Y.Z
+  script="$(mktemp)"
+  trap 'rm -f "$script"' EXIT
+  curl --proto '=https' --tlsv1.2 -fsSL "https://github.com/knrew/decune/releases/download/$tag/install.sh" -o "$script"
+  gh attestation verify "$script" -R knrew/decune
+  sh "$script" --dir "$HOME/.local/bin"
+)
+```
 
 ### 手動アーカイブインストール
 
-ホストに合う target triple を選び、チェックサムを検証してからインストールします。
+`vX.Y.Z` をリリースのタグに置き換え、ホストに合う target triple を選んでください。
 
 ```sh
-version=0.4.0
-target=x86_64-unknown-linux-musl
-archive="decune-v${version}-${target}.tar.gz"
-base="https://github.com/knrew/decune/releases/download/v${version}"
+(
+  set -eu
+  tag=vX.Y.Z
+  target=x86_64-unknown-linux-musl
+  archive="decune-${tag}-${target}.tar.gz"
+  base="https://github.com/knrew/decune/releases/download/$tag"
 
-curl -L -O "$base/$archive"
-curl -L -O "$base/SHA256SUMS"
-grep "  $archive$" SHA256SUMS > SHA256SUMS.selected
-if command -v sha256sum >/dev/null 2>&1; then
-  sha256sum -c SHA256SUMS.selected
-else
-  shasum -a 256 -c SHA256SUMS.selected
-fi
+  curl --proto '=https' --tlsv1.2 -fsSLO "$base/$archive"
+  curl --proto '=https' --tlsv1.2 -fsSLO "$base/SHA256SUMS"
+  awk -v file="$archive" '$2 == file' SHA256SUMS > SHA256SUMS.selected
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum -c SHA256SUMS.selected
+  else
+    shasum -a 256 -c SHA256SUMS.selected
+  fi
 
-tar -xzf "$archive"
-sudo install -m 0755 "decune-v${version}-${target}/decune" /usr/local/bin/decune
+  tar -xzf "$archive"
+  sudo install -m 0755 "decune-${tag}-${target}/decune" /usr/local/bin/decune
 
-decune --help
+  /usr/local/bin/decune --version
+)
 ```
 
 対応する target:

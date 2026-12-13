@@ -134,11 +134,10 @@ cargo run --locked -p xtask -- dist \
   --locked
 ```
 
-チェックサムとリリースマニフェストを生成します。
+同じバージョンのアーカイブを `target/dist` に揃えたら、`scripts/install.sh` にバージョンを埋め込んだ `install.sh`、リリースマニフェスト、チェックサムを生成します。
 
 ```sh
-cargo run --locked -p xtask -- checksum --dist-dir target/dist --version 0.1.0
-cargo run --locked -p xtask -- release-manifest --dist-dir target/dist --version 0.1.0
+cargo run --locked -p xtask -- assemble-dist --dist-dir target/dist --version 0.1.0
 ```
 
 生成済みのバイナリ成果物は Git リポジトリにコミットしません。
@@ -187,7 +186,7 @@ cargo run --locked -p xtask -- release-manifest --dist-dir target/dist --version
 
 次の重複だけを意図的に許容します。「正」を更新したら、同じ変更で複製先も更新してください。この一覧にない重複は執筆時に解消します。
 
-1. install.sh ワンライナー: 正 = usage.md、複製 = README.md。リリース版番号を含むため、リリース PR で両方を更新する(手順は [release.md](release.md))。
+1. 最新安定版の `install.sh` ワンライナー: 正 = usage.md、複製 = README.md。
 2. 最小クイックスタート(image-based の例): 正 = usage.md、複製 = README.md。README 側は最小形に切り詰めてよい。
 3. セキュリティ警告の要約(任意コード実行・credential 到達性): 正 = usage.md、複製 = README.md。
 4. ホスト要件の要約の箇条書き: 正 = specification.md、複製 = README.md / usage.md(要約形)。

@@ -25,7 +25,7 @@ crate 間の依存は次の形です。
 
 ホスト側の `decune` バイナリは、argv[0] のファイル名が `git-credential-decune` または `decune-forward-agent` に一致する場合、そのツールとして動作する分岐を `src/main.rs` に持ちます。本体 crate 側にも同等の helper / agent 実装があり(`src/host/credentials/`、`src/host/forward/`)、ホスト側のテストはこの実装を in-process 実行にも使います。コンテナへ配置する artifact は `decune-container-tools` の独立したバイナリです。
 
-`xtask` のサブコマンドは `build-container-tools` / `check-container-tools` / `install` / `dist` / `checksum` / `release-manifest` / `release-preflight` / `workspace-test` / `compose-integration` です。使い方は [development.md](development.md) にあります。
+`xtask` のサブコマンドは `build-container-tools` / `check-container-tools` / `install` / `dist` / `assemble-dist` / `release-preflight` / `workspace-test` / `compose-integration` です。使い方は [development.md](development.md) にあります。
 
 ## 2. CLI アダプター構成
 

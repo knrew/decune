@@ -33,16 +33,15 @@ Kubernetes などのオーケストレーターと Docker Desktop UI の直接�
 
 ## インストール
 
-公式の導入手順は GitHub Releases のビルド済みアーカイブです。インストールスクリプトはバージョンを明示指定し、ダウンロードしたアーカイブを `SHA256SUMS` で検証します。
+Linux と macOS では、次のコマンドで GitHub Releases の最新安定版を `$HOME/.local/bin` にインストールできます。
 
 ```sh
-mkdir -p "$HOME/.local/bin"
-curl -fsSL https://raw.githubusercontent.com/knrew/decune/v0.4.0/scripts/install.sh | sh -s -- --version 0.4.0 --dir "$HOME/.local/bin"
+sh -c 's=$(curl --proto "=https" --tlsv1.2 -fsSL https://github.com/knrew/decune/releases/latest/download/install.sh) && sh -c "$s"'
 ```
 
 `$HOME/.local/bin` が `PATH` に含まれていない場合は、利用しているシェルの設定で追加してください。
 
-手動アーカイブインストールとアップグレード時の注意は [docs/usage.md](docs/usage.md#インストール)、ソースからのインストールは [docs/development.md](docs/development.md#ソースからのローカルインストール) を参照してください。
+バージョンの固定、手動インストール、アップグレード時の注意は [docs/usage.md](docs/usage.md#インストール)、ソースからのインストールは [docs/development.md](docs/development.md#ソースからのローカルインストール) を参照してください。
 
 ## クイックスタート
 

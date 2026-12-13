@@ -15,37 +15,22 @@
 
 1. リリース PR を作成します。
    - リポジトリルートの `Cargo.toml` の `[workspace.package]` の `version` をリリース予定版へ更新します。
-   - ドキュメントのバージョン表記を同じ版へ揃えます。更新箇所は次の 2 か所です。更新箇所が増減した場合は、この一覧も更新します。
-     - [README.md「インストール」](../README.md#インストール)の install.sh ワンライナー
-     - [usage.md「インストール」](usage.md#インストール)の install.sh ワンライナーと手動アーカイブ手順の `version=`
    - 公開挙動、CLI オプション、設定キー、セキュリティ境界が変わる場合は `docs/specification.md` と関連する利用者向けドキュメントも更新します。
 
 2. リリース PR で標準検証を通します。
 
 3. リリース PR をマージします。
 
-4. リリースコミットにタグを作成して push します。
-
-   署名付きタグを使える場合:
+4. リリースコミットにタグを作成して push します。`vX.Y.Z` をリリース予定のタグに置き換えてください。署名環境がない場合は `git tag` の `-s` を `-a` に変更します。
 
    ```sh
+   tag=vX.Y.Z
    git fetch origin
    git checkout master
    git pull --ff-only origin master
-   cargo run --locked -p xtask -- release-preflight --tag v0.1.0 --version 0.1.0
-   git tag -s v0.1.0 -m "decune v0.1.0"
-   git push origin v0.1.0
-   ```
-
-   署名環境がない場合:
-
-   ```sh
-   git fetch origin
-   git checkout master
-   git pull --ff-only origin master
-   cargo run --locked -p xtask -- release-preflight --tag v0.1.0 --version 0.1.0
-   git tag -a v0.1.0 -m "decune v0.1.0"
-   git push origin v0.1.0
+   cargo run --locked -p xtask -- release-preflight --tag "$tag" --version "${tag#v}" &&
+     git tag -s "$tag" -m "decune $tag" &&
+     git push origin "$tag"
    ```
 
 5. `Release` ワークフローを監視します。
@@ -55,31 +40,38 @@
    gh run watch <run-id>
    ```
 
-   ワークフローはタグの事前検査、4 ターゲットのアーカイブのビルド、スモークテスト、`SHA256SUMS`、`release-manifest.json`、artifact attestation、GitHub の generated release notes 付きの GitHub Release 作成を行います。
+   ワークフローはタグを検査し、4 ターゲットのアーカイブをビルドしてスモークテストを行います。`assemble-dist` がタグのバージョンを埋め込んだ `install.sh`、`release-manifest.json`、`SHA256SUMS` を生成します。ワークフローは全成果物のビルド証明を作成し、全成果物を draft release に添付してから公開します。プレリリースのタグには GitHub の pre-release を設定します。
 
    Release 公開後に generated release notes の本文を確認し、必要に応じて GitHub 上で利用者向けに整えます。
 
 6. 公開後の確認を行います。
 
    ```sh
-   gh release view v0.1.0
-   gh release download v0.1.0 --pattern SHA256SUMS --pattern "decune-v0.1.0-*.tar.gz" --dir /tmp/decune-v0.1.0
-   cd /tmp/decune-v0.1.0
-   sha256sum -c SHA256SUMS
+   tmpdir="$(mktemp -d)"
+   gh release view "$tag"
+   gh release download "$tag" --pattern '*' --dir "$tmpdir"
+   (cd "$tmpdir" && sha256sum -c SHA256SUMS)
    ```
 
-   GitHub CLI が使える環境では artifact attestation も確認します。
+   スクリプトとアーカイブのビルド証明も確認します。
 
    ```sh
-   gh attestation verify decune-v0.1.0-x86_64-unknown-linux-musl.tar.gz -R knrew/decune
+   gh attestation verify "$tmpdir/install.sh" -R knrew/decune
+   gh attestation verify "$tmpdir/decune-$tag-x86_64-unknown-linux-musl.tar.gz" -R knrew/decune
    ```
 
 7. インストーラーを実環境で確認します。
 
    ```sh
-   tmpdir="$(mktemp -d)"
-   curl -fsSL https://raw.githubusercontent.com/knrew/decune/v0.1.0/scripts/install.sh | sh -s -- --version 0.1.0 --dir "$tmpdir"
-   "$tmpdir/decune" --version
+   sh "$tmpdir/install.sh" --dir "$tmpdir/bin" &&
+     test "$("$tmpdir/bin/decune" --version)" = "decune ${tag#v}"
+   ```
+
+   最新安定版を公開した場合は、次のコマンドで最新安定版の URL から同じスクリプトを取得できることも確認します。
+
+   ```sh
+   curl --proto '=https' --tlsv1.2 -fsSL https://github.com/knrew/decune/releases/latest/download/install.sh -o "$tmpdir/latest.sh" &&
+     cmp "$tmpdir/install.sh" "$tmpdir/latest.sh"
    ```
 
 ## 失敗時の扱い
