@@ -267,7 +267,7 @@ decune remove --all-workspaces --no-confirm  # すべてのワークスペース
 
 Compose プロジェクトのボリュームも削除するには、設定ファイルを残したままワークスペースのディレクトリで `decune remove` を実行してください。現在の構成で `external: true` のボリュームは、作成後に設定を変更した場合も残ります。
 
-`--workspace-id` や `--all-workspaces` で削除する場合や、Compose が現在の構成を使えない場合は、コンテナとネットワークを削除しても Compose の名前付きボリュームは残ります。`docker compose config` が失敗した場合は、そのワークスペースで decune が管理するボリュームも残ることがあります。
+`--workspace-id` や `--all-workspaces` で削除する場合や、Compose が現在の構成を使えない場合は、コンテナとネットワークを削除しても Compose の名前付きボリュームは残ります。パス指定で Compose プロジェクトを特定できても、設定ファイルの欠落や構文エラーなどで構成を確認できないときは、そのワークスペースで decune が管理するボリュームも残ることがあります。
 
 一括削除の途中でエラーが出た場合は、原因を解消して同じコマンドを再実行してください。共有ボリュームを使っていたコンテナがすでに消えていても、decune は記録した名前を使ってそのボリュームを保護します。`--no-confirm` は確認だけを省略します。削除範囲は [specification.md 3.7 節](specification.md#37-remove--rm) を参照してください。
 

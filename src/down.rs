@@ -207,17 +207,18 @@ async fn run_remove_workspace(workspace: PathBuf, images: bool, no_confirm: bool
     cleanup_runtime_access(workspace.paths().runtime_dir()).await;
     let client = DockerClient::connect_from_env();
     let mut projects = compose_fallback_project_names(&workspace, &client).await?;
+    let mut volumes = ComposeVolumes::default();
     let plan = compose_lifecycle_plan(&workspace, LifecycleCommand::Remove { images }, &client)
         .await
         .unwrap_or_else(|error| {
             ui::warn(&format!(
                 "Falling back to Docker labels because Docker Compose lifecycle planning failed: {error:#}"
             ));
+            volumes.config_failed = !projects.is_empty();
             None
         });
     let mut managed = workspace_volumes(&client, workspace.id()).await?;
     let compose = DockerComposeCli::default();
-    let mut volumes = ComposeVolumes::default();
     if let Some(plan) = &plan {
         push_unique(&mut projects, plan.project.project_name.clone());
         volumes.record_config(&compose, plan).await;
