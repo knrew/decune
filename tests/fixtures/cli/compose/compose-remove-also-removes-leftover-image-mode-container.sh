@@ -26,7 +26,7 @@ if [ "${1:-}" = compose ]; then
 fi
 if [ "${1:-}" = ps ]; then
   case "$*" in
-    *"label=com.docker.compose.project="*) exit 0 ;;
+    *"label=com.docker.compose.project="* | *"--filter volume="*) exit 0 ;;
   esac
   count=0
   if [ -f "$DECUNE_FAKE_PS_COUNT" ]; then
@@ -55,6 +55,7 @@ fi
 if [ "${1:-}" = volume ] && [ "${2:-}" = ls ]; then
   case "$*" in
     *"label=decune.managed=true"*) printf 'external-data\nexisting-cache\n' ;;
+    *"label=com.docker.compose.project="*) printf 'existing-cache\n' ;;
   esac
   exit 0
 fi

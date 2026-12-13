@@ -340,7 +340,11 @@ pub(crate) fn load_state_file(state_dir: impl AsRef<Path>) -> Result<Option<Work
         }
     };
 
-    let state = toml::from_str::<WorkspaceState>(&content)
+    parse_state_file(&path, &content).map(Some)
+}
+
+pub fn parse_state_file(path: &Path, content: &str) -> Result<WorkspaceState> {
+    let state = toml::from_str::<WorkspaceState>(content)
         .with_context(|| format!("Invalid decune state file: {}", path.display()))?;
     if state.version != STATE_VERSION {
         anyhow::bail!(
@@ -350,7 +354,7 @@ pub(crate) fn load_state_file(state_dir: impl AsRef<Path>) -> Result<Option<Work
         );
     }
 
-    Ok(Some(state))
+    Ok(state)
 }
 
 #[cfg(test)]
@@ -679,13 +683,11 @@ fn sync_directory(path: &Path) -> Result<()> {
         .with_context(|| format!("Failed to flush decune state directory: {}", path.display()))
 }
 
-pub(crate) fn remove_state_runtime_dirs(
-    state_dir: impl AsRef<Path>,
-    runtime_dir: impl AsRef<Path>,
-) -> Result<()> {
-    remove_dir_if_exists(state_dir.as_ref())?;
-    remove_dir_if_exists(runtime_dir.as_ref())?;
-    Ok(())
+pub fn remove_state_runtime_dirs(state_dir: Option<&Path>, runtime_dir: &Path) -> Result<()> {
+    if let Some(state_dir) = state_dir {
+        remove_dir_if_exists(state_dir)?;
+    }
+    remove_dir_if_exists(runtime_dir)
 }
 
 fn remove_dir_if_exists(path: &Path) -> Result<()> {
@@ -771,8 +773,8 @@ mod tests {
         fs::write(state_dir.join("state.toml"), "version = 1\n").unwrap();
         fs::write(runtime_dir.join("socket"), "").unwrap();
 
-        remove_state_runtime_dirs(&state_dir, &runtime_dir).unwrap();
-        remove_state_runtime_dirs(&state_dir, &runtime_dir).unwrap();
+        remove_state_runtime_dirs(Some(&state_dir), &runtime_dir).unwrap();
+        remove_state_runtime_dirs(Some(&state_dir), &runtime_dir).unwrap();
 
         assert!(!state_dir.exists());
         assert!(!runtime_dir.exists());

@@ -291,6 +291,71 @@ fn remove_keeps_managed_volume_only_for_known_project_when_planning_fails(
 }
 
 #[test]
+fn remove_by_id_retries_in_use_volumes_without_state() {
+    let temp = support::TempWorkspace::new().must();
+    let root = temp.path().canonicalize().must();
+    let id = workspace_id(&root);
+    let running = format!("decune-{id}-running");
+    let stopped = format!("decune-{id}-stopped");
+    let free = format!("decune-{id}-unused");
+    let state = temp
+        .write_file(format!("state/decune/{id}/marker"), "")
+        .must();
+    let runtime = temp
+        .write_file(format!("runtime/decune/{id}/marker"), "")
+        .must();
+    let remove = || {
+        isolated_decune(&temp)
+            .args(["remove", "--workspace-id", &id, "--no-confirm"])
+            .assert()
+            .success()
+    };
+    let result = std::panic::catch_unwind(|| {
+        for name in [&running, &stopped, &free] {
+            create_managed_volume(&root, name).must();
+        }
+        for name in [&running, &stopped] {
+            docker_status([
+                "create",
+                "--name",
+                name,
+                "--volume",
+                &format!("{name}:/data"),
+                "alpine:3.20",
+                "sleep",
+                "infinity",
+            ])
+            .must();
+        }
+        docker_status(["start", &running, &stopped]).must();
+        docker_status(["stop", "--time", "0", &stopped]).must();
+        let result = remove();
+        let warnings = String::from_utf8_lossy(&result.get_output().stderr);
+        for name in [&running, &stopped] {
+            assert!(
+                warnings
+                    .lines()
+                    .any(|line| line.contains(name) && line.contains("in use")),
+                "{warnings}"
+            );
+        }
+        let mut volumes = workspace_volumes(&root).must();
+        volumes.sort();
+        assert_eq!(volumes, [running.as_str(), stopped.as_str()]);
+        assert!(!state.exists());
+        assert!(!runtime.exists());
+        docker_status(["rm", "--force", &running, &stopped]).must();
+        remove();
+        assert_eq!(workspace_volumes(&root).must(), Vec::<String>::new());
+    });
+    _ = docker_status(["rm", "--force", &running, &stopped]);
+    cleanup_workspace_volumes(&root).must();
+    if let Err(payload) = result {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+#[test]
 fn workspace_id_matches_a_volume_without_state_or_containers() {
     let temp = support::TempWorkspace::new().unwrap();
     let root = temp.path().join("deleted");
@@ -948,6 +1013,87 @@ last_started_at = "unix:1"
     );
     let commands = fs::read_to_string(command_log).unwrap();
     assert!(!commands.contains("user-owned"), "{commands}");
+}
+
+#[test]
+fn remove_all_workspaces_releases_target_references_and_reports_volume_errors() {
+    let temp = support::TempWorkspace::new().must();
+    let docker = fake_docker_path(&temp, "cli/remove/volume-references.sh");
+    let log = temp.path().join("docker.log");
+    let run = || {
+        let mut command = isolated_decune(&temp);
+        command
+            .env("PATH", &docker)
+            .env("DECUNE_FAKE_COMMAND_LOG", &log)
+            .args(["remove", "--all-workspaces", "--no-confirm"]);
+        command
+    };
+    run()
+        .assert()
+        .success()
+        .stderr(
+            predicate::str::contains("Keeping Docker volume busy:")
+                .and(predicate::str::contains("in use")),
+        )
+        .stderr(predicate::str::contains("Removed Docker volume: shared"));
+    let commands = fs::read_to_string(&log).must();
+    assert!(commands.contains("volume rm --force shared"), "{commands}");
+    for error in [
+        "Error response from daemon: remove shared: volume driver not found",
+        "Error response from daemon: remove other: volume is in use - [outside]",
+        "Error response from daemon: remove shared: volume is in use - [outside]\npermission denied",
+    ] {
+        fs::write(&log, "").must();
+        run()
+            .env("DECUNE_FAKE_VOLUME_ERROR", error)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(
+                "Failed to remove Docker volume: shared",
+            ))
+            .stderr(predicate::str::contains(error));
+    }
+}
+
+#[test]
+fn remove_all_workspaces_keeps_only_the_busy_projects_state() {
+    let temp = support::TempWorkspace::new().must();
+    let mut states = Vec::new();
+    for (id, project) in [
+        ("123456abcdef", "state-owned"),
+        ("bbbbbbbbbbbb", "compose-owned"),
+    ] {
+        states.push(
+            temp.write_fixture_template(
+                format!("state/decune/{id}/state.toml"),
+                "cli/remove/state-only.toml",
+                &[
+                    ("__WORKSPACE__", "/deleted/workspace"),
+                    ("__PROJECT__", project),
+                ],
+            )
+            .must(),
+        );
+    }
+    let runtime = temp
+        .write_file("runtime/decune/123456abcdef/marker", "")
+        .must();
+    isolated_decune(&temp)
+        .env(
+            "PATH",
+            fake_docker_path(&temp, "cli/remove/owned-resources-and-images.sh"),
+        )
+        .env("DECUNE_FAKE_COMMAND_LOG", temp.path().join("docker.log"))
+        .env("DECUNE_FAKE_VOLUME_HOLDER", "1")
+        .args(["remove", "--all-workspaces", "--no-confirm"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "Keeping Docker volume state-volume: volume is in use",
+        ));
+    assert!(states[0].exists());
+    assert!(!states[1].exists());
+    assert!(!runtime.exists());
 }
 
 #[test]

@@ -2579,6 +2579,13 @@ fn compose_remove_also_removes_leftover_image_mode_container(#[case] failure: &s
         "cli/compose/compose-remove-also-removes-leftover-image-mode-container.sh",
     );
     let workspace_root = workspace.path().canonicalize().unwrap();
+    let id = workspace_id(&workspace_root);
+    let generated_override = host_tools
+        .write_file(
+            format!("state/decune/{id}/compose.override.yaml"),
+            "services: {}\n",
+        )
+        .must();
 
     let result = decune_with_fake_container_tools(&host_tools)
         .env("DECUNE_FAKE_COMPOSE_FAILURE", failure)
@@ -2617,6 +2624,9 @@ fn compose_remove_also_removes_leftover_image_mode_container(#[case] failure: &s
         stderr.contains("Keeping Docker volume existing-cache:"),
         "{stderr}"
     );
+    if failure != "config" {
+        assert!(generated_override.exists(), "{stderr}");
+    }
     assert!(commands.contains("docker stop --time 10 old-image-id"));
     assert!(commands.contains("docker rm --force --volumes old-image-id"));
 }

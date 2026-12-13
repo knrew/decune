@@ -3,6 +3,15 @@ set -euo pipefail
 printf '%s\n' "$*" >>"$DECUNE_FAKE_COMMAND_LOG"
 
 if [ "${1:-}" = ps ]; then
+  case "$*" in
+    *"--filter volume=state-volume "*)
+      if [ -n "${DECUNE_FAKE_VOLUME_HOLDER:-}" ]; then
+        echo outside
+      fi
+      exit 0
+      ;;
+    *"--filter volume="*) exit 0 ;;
+  esac
   if grep -q '^rm --force --volumes compose-sidecar-id$' "$DECUNE_FAKE_COMMAND_LOG"; then
     exit 0
   fi

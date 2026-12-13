@@ -178,6 +178,121 @@ fn clean_revalidates_managed_resource_before_removal() {
 }
 
 #[test]
+fn clean_revalidates_compose_project_volumes_before_removal() {
+    let temp = support::TempWorkspace::new().unwrap();
+    let (paths, mut command) = prepare_compose_clean(&temp);
+    let result = command.arg("--no-confirm").assert().success();
+    let json: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+
+    assert_eq!(json["targets"][0]["reason"], "managed_resource");
+    assert_eq!(json["targets"][0]["action"], "skip");
+    assert_eq!(json["summary"]["remove_candidates"], 0);
+    assert_eq!(json["summary"]["removed"], 0);
+    assert_eq!(json["summary"]["skipped"], 1);
+    assert!(paths.cache_dir.exists());
+    assert!(paths.state_dir.join("state.toml").exists());
+    assert!(paths.runtime_dir.exists());
+}
+
+#[rstest::rstest]
+#[case::discovery("discovery")]
+#[case::recheck("recheck")]
+fn clean_aborts_on_compose_volume_lookup_failure(#[case] phase: &str) {
+    let temp = support::TempWorkspace::new().unwrap();
+    let (paths, mut command) = prepare_compose_clean(&temp);
+    command
+        .env("DECUNE_FAKE_FAIL_ON", phase)
+        .arg("--no-confirm")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("saved-project"))
+        .stderr(predicate::str::contains(format!(
+            "lookup failed on {phase}"
+        )));
+
+    assert!(paths.cache_dir.exists());
+    assert!(paths.state_dir.join("state.toml").exists());
+    assert!(paths.runtime_dir.exists());
+}
+
+#[test]
+fn clean_dry_run_skips_workspace_on_compose_volume_lookup_failure() {
+    let temp = support::TempWorkspace::new().unwrap();
+    let (paths, mut command) = prepare_compose_clean(&temp);
+    let result = command
+        .env("DECUNE_FAKE_FAIL_ON", "discovery")
+        .arg("--dry-run")
+        .assert()
+        .success();
+    let json: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+
+    assert_eq!(json["targets"][0]["reason"], "docker_unavailable");
+    assert_eq!(json["targets"][0]["action"], "skip");
+    assert_eq!(json["summary"]["remove_candidates"], 0);
+    assert!(paths.state_dir.join("state.toml").exists());
+}
+
+#[rstest::rstest]
+#[case::malformed_toml(b"invalid toml")]
+#[case::invalid_utf8(b"\xff")]
+fn clean_still_removes_stale_data_with_invalid_state(#[case] invalid: &[u8]) {
+    let temp = support::TempWorkspace::new().must();
+    let (paths, mut command) = prepare_compose_clean(&temp);
+    fs::write(paths.state_dir.join("state.toml"), invalid).must();
+    let result = command.arg("--no-confirm").assert().success();
+    let json: Value = serde_json::from_slice(&result.get_output().stdout).must();
+    assert_eq!(json["targets"][0]["reason"], "stale_workspace_data");
+    assert_eq!(json["targets"][0]["removed"], true);
+    assert!(!paths.state_dir.exists());
+}
+
+#[test]
+fn clean_skips_symlinked_state_without_querying_compose_volumes() {
+    let temp = support::TempWorkspace::new().unwrap();
+    let (paths, mut command) = prepare_compose_clean(&temp);
+    let state = paths.state_dir.join("state.toml");
+    let outside = temp.path().join("outside.toml");
+    fs::rename(&state, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &state).unwrap();
+
+    let result = command.arg("--no-confirm").assert().success();
+    let json: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(json["targets"][0]["reason"], "unsafe_path");
+    assert!(!temp.path().join("project-lookup").exists());
+    assert!(state.is_symlink());
+}
+
+fn prepare_compose_clean(temp: &support::TempWorkspace) -> (CleanTestPaths, TestCommand) {
+    let paths = CleanTestPaths::new(temp, WORKSPACE_ID);
+    paths.create_workspace_data();
+    temp.write_fixture_template(
+        paths
+            .state_dir
+            .strip_prefix(temp.path())
+            .must()
+            .join("state.toml"),
+        "cli/remove/state-only.toml",
+        &[
+            ("__WORKSPACE__", "/deleted/workspace"),
+            ("__PROJECT__", "saved-project"),
+        ],
+    )
+    .must();
+    let mut command = decune();
+    command
+        .env(
+            "PATH",
+            fake_docker_path(temp, "cli/clean/compose-project-volumes.sh"),
+        )
+        .env("DECUNE_FAKE_LOOKUP", temp.path().join("project-lookup"))
+        .env("XDG_CACHE_HOME", &paths.cache_home)
+        .env("XDG_STATE_HOME", &paths.state_home)
+        .env("XDG_RUNTIME_DIR", &paths.runtime_home)
+        .args(["clean", "--json"]);
+    (paths, command)
+}
+
+#[test]
 fn clean_dry_run_human_output_keeps_workspace_data() {
     let temp = support::TempWorkspace::new().unwrap();
     let paths = CleanTestPaths::new(&temp, WORKSPACE_ID);
