@@ -11,7 +11,7 @@ if [ "${1:-}" = compose ]; then
         echo 'cannot read compose config' >&2
         exit 1
       fi
-      printf '{"volumes":{"shared":{"name":"external-data","external":true},"cache":{"name":"existing-cache"}}}\n'
+      printf '{"volumes":{"shared":{"name":"external-data","external":true},"cache":{"name":"existing-cache"},"unused":{"name":"unmounted-external","external":true}}}\n'
       exit 0
       ;;
     *" down "*)
@@ -41,7 +41,7 @@ if [ "${1:-}" = ps ]; then
   exit 0
 fi
 if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
-  printf '[{"Id":"old-image-id","Name":"/old-image","Image":"alpine:3.20","Config":{"Env":[],"Labels":{"decune.managed":"true","decune.workspace_id":"workspace","decune.config_hash":"old-hash","devcontainer.config_file":".devcontainer/devcontainer.json"}},"State":{"Running":true}}]\n'
+  printf '[{"Id":"old-image-id","Name":"/old-image","Mounts":[{"Type":"volume","Name":"external-data"}],"Image":"alpine:3.20","Config":{"Env":[],"Labels":{"decune.managed":"true","decune.workspace_id":"workspace","decune.config_hash":"old-hash","devcontainer.config_file":".devcontainer/devcontainer.json"}},"State":{"Running":true}}]\n'
   exit 0
 fi
 if [ "${1:-}" = stop ]; then

@@ -230,14 +230,14 @@ impl DockerCli {
             .await
     }
 
-    pub(crate) async fn list_standalone_workspace_containers(
+    pub(crate) async fn list_standalone_workspace_container_inspects(
         &self,
         workspace_id: &str,
-    ) -> Result<Vec<UpContainerSummary>> {
+    ) -> Result<Vec<ContainerInspect>> {
         let containers = self
             .list_workspace_container_inspects_with_filters(workspace_id, &[])
             .await?;
-        containers
+        Ok(containers
             .into_iter()
             .filter(|container| {
                 container
@@ -246,8 +246,7 @@ impl DockerCli {
                     .and_then(|config| config.labels.as_ref())
                     .is_none_or(|labels| !labels.contains_key(COMPOSE_PROJECT_LABEL))
             })
-            .map(up_container_summary_from_inspect)
-            .collect()
+            .collect())
     }
 
     pub(crate) async fn list_compose_service_containers(
@@ -1044,6 +1043,14 @@ fn parse_json_sequence_output<T: for<'de> Deserialize<'de>>(
 pub(crate) struct DockerVolumeInspect {
     pub(crate) name: Option<String>,
     pub(crate) labels: Option<BTreeMap<String, String>>,
+}
+
+impl DockerVolumeInspect {
+    pub(crate) fn is_anonymous(&self) -> bool {
+        self.labels
+            .as_ref()
+            .is_some_and(|labels| labels.contains_key("com.docker.volume.anonymous"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]

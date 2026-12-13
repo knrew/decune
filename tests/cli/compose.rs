@@ -2624,6 +2624,7 @@ fn compose_remove_also_removes_leftover_image_mode_container(#[case] failure: &s
         stderr.contains("Keeping Docker volume existing-cache:"),
         "{stderr}"
     );
+    assert!(!stderr.contains("unmounted-external"), "{stderr}");
     if failure != "config" {
         assert!(generated_override.exists(), "{stderr}");
     }
