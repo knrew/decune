@@ -4,7 +4,10 @@ use std::{
     io::{self, IsTerminal, Write},
     os::{
         fd::AsRawFd,
-        unix::{fs::FileTypeExt, net::UnixStream},
+        unix::{
+            fs::{FileTypeExt, OpenOptionsExt},
+            net::UnixStream,
+        },
     },
     path::{Path, PathBuf},
 };
@@ -19,6 +22,7 @@ use crate::{
         resource::{managed_workspace_id_from_container, managed_workspace_id_from_labels},
     },
     host::forward::forward_status_dir,
+    state::{parse_state_file, state_file_path},
     ui,
     workspace::{
         cache_dir_for_workspace_id, decune_cache_root, decune_runtime_root, decune_state_root,
@@ -199,7 +203,9 @@ async fn build_clean_report(dry_run: bool, include_feature_cache: bool) -> Resul
         }
     };
 
-    let mut targets = discover_workspace_clean_targets(docker_unavailable, &docker_workspace_ids)?;
+    let mut targets =
+        discover_workspace_clean_targets(docker_unavailable, &docker_workspace_ids, dry_run)
+            .await?;
     if include_feature_cache {
         targets.push(CleanTargetReport::FeatureCache(
             feature_cache_clean_target()?
@@ -246,9 +252,10 @@ async fn discover_managed_workspace_ids() -> Result<BTreeSet<String>> {
     Ok(workspace_ids)
 }
 
-fn discover_workspace_clean_targets(
+async fn discover_workspace_clean_targets(
     docker_unavailable: bool,
     managed_workspace_ids: &BTreeSet<String>,
+    dry_run: bool,
 ) -> Result<Vec<CleanTargetReport>> {
     let mut workspace_ids = BTreeSet::new();
     collect_workspace_ids_from_root(&mut workspace_ids, &decune_cache_root()?, Some("features"))?;
@@ -259,8 +266,13 @@ fn discover_workspace_clean_targets(
 
     let mut targets = Vec::new();
     for workspace_id in workspace_ids {
-        let target =
-            workspace_clean_target(&workspace_id, docker_unavailable, managed_workspace_ids)?;
+        let target = inspect_workspace_clean_target(
+            &workspace_id,
+            docker_unavailable,
+            managed_workspace_ids,
+            dry_run,
+        )
+        .await?;
         if !target.existing_paths.is_empty() {
             targets.push(CleanTargetReport::Workspace(target));
         }
@@ -342,6 +354,75 @@ fn read_non_symlink_root(root: &Path, description: &str) -> Result<Option<fs::Re
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => {
             Err(error).with_context(|| format!("Failed to read {description}: {}", root.display()))
+        }
+    }
+}
+
+async fn inspect_workspace_clean_target(
+    workspace_id: &str,
+    docker_unavailable: bool,
+    managed_workspace_ids: &BTreeSet<String>,
+    dry_run: bool,
+) -> Result<WorkspaceCleanTarget> {
+    let mut target =
+        workspace_clean_target(workspace_id, docker_unavailable, managed_workspace_ids)?;
+    if !matches!(
+        target.reason,
+        CleanReason::StaleWorkspaceData | CleanReason::ActiveRuntime
+    ) {
+        return Ok(target);
+    }
+    let Some(project) = saved_compose_project(&target.removal_paths.state)? else {
+        return Ok(target);
+    };
+
+    let client = DockerClient::connect_from_env();
+    target.reason = match client.cli().list_compose_project_volumes(&project).await {
+        Ok(volumes) if volumes.is_empty() => {
+            return workspace_clean_target(workspace_id, false, managed_workspace_ids);
+        }
+        Ok(_) => CleanReason::ManagedResource,
+        Err(_error) if dry_run => CleanReason::DockerUnavailable,
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("Failed to check Docker volumes for Compose project: {project}")
+            });
+        }
+    };
+    target.action = CleanAction::Skip;
+    Ok(target)
+}
+
+fn saved_compose_project(state_dir: &Path) -> Result<Option<String>> {
+    let path = state_file_path(state_dir);
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("Failed to open decune state file: {}", path.display()));
+        }
+    };
+    if !file
+        .metadata()
+        .with_context(|| format!("Failed to inspect decune state file: {}", path.display()))?
+        .is_file()
+    {
+        return Ok(None);
+    }
+    let content = io::read_to_string(file)
+        .with_context(|| format!("Failed to read decune state file: {}", path.display()))?;
+    match parse_state_file(&path, &content) {
+        Ok(state) => Ok(state
+            .compose_project_name
+            .filter(|project| !project.trim().is_empty())),
+        Err(error) => {
+            ui::warn(&format!("Ignoring invalid workspace state. {error}"));
+            Ok(None)
         }
     }
 }
@@ -720,7 +801,7 @@ async fn revalidate_workspace_clean_target(workspace_id: &str) -> Result<Workspa
     let managed_workspace_ids = discover_managed_workspace_ids()
         .await
         .context("Failed to determine reusable decune-managed Docker resources before removal")?;
-    workspace_clean_target(workspace_id, false, &managed_workspace_ids)
+    inspect_workspace_clean_target(workspace_id, false, &managed_workspace_ids, false).await
 }
 
 fn apply_workspace_clean_target(

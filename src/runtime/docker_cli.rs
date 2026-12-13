@@ -13,6 +13,7 @@ use crate::{
         resource::{
             COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, compose_project_name_from_labels,
         },
+        volume::VolumeRemoval,
     },
     runtime::command::{
         RuntimeCommand, RuntimeCommandRunner, RuntimeOutput, RuntimeStdio, TokioRuntimeCommand,
@@ -596,14 +597,47 @@ impl DockerCli {
         .await
     }
 
-    pub(crate) async fn remove_volume(&self, volume: &str, force: bool) -> Result<()> {
-        let mut command = docker_cmd(["volume", "rm"]);
-        if force {
-            command = command.arg("--force");
-        }
-        command = command.arg(volume);
-        self.run_ok_or_not_found("remove Docker volume", volume, command)
+    pub(crate) async fn volume_in_use(&self, volume: &str) -> Result<bool> {
+        let command = docker_cmd([
+            "ps",
+            "--all",
+            "--filter",
+            &format!("volume={volume}"),
+            "--quiet",
+        ]);
+        let output = self
+            .runner
+            .run_capture(command.clone())
             .await
+            .with_context(|| format!("Failed to list containers using Docker volume: {volume}"))?;
+        ensure_success(
+            "list containers using Docker volume",
+            volume,
+            &command,
+            &output,
+        )?;
+        Ok(!output.stdout_string()?.trim().is_empty())
+    }
+
+    pub(crate) async fn remove_volume(&self, volume: &str) -> Result<VolumeRemoval> {
+        if self.volume_in_use(volume).await? {
+            return Ok(VolumeRemoval::InUse);
+        }
+        let command = docker_cmd(["volume", "rm", "--force", volume]);
+        let output = self
+            .runner
+            .run_capture(command.clone())
+            .await
+            .with_context(|| format!("Failed to remove Docker volume: {volume}"))?;
+        if output.exit_code != 0 {
+            if is_volume_in_use_error(&output.stderr_string_lossy(), volume) {
+                return Ok(VolumeRemoval::InUse);
+            }
+            if !is_no_such_docker_resource_only(&output, "volume", &[volume.to_owned()]) {
+                ensure_success("remove Docker volume", volume, &command, &output)?;
+            }
+        }
+        Ok(VolumeRemoval::Removed)
     }
 
     async fn run_ok(&self, action: &str, target: &str, command: RuntimeCommand) -> Result<()> {
@@ -907,6 +941,15 @@ fn docker_cmd<const N: usize>(args: [&str; N]) -> RuntimeCommand {
 fn is_not_found(output: &RuntimeOutput) -> bool {
     let stderr = output.stderr_string_lossy().to_ascii_lowercase();
     stderr.contains("no such") || stderr.contains("not found")
+}
+
+fn is_volume_in_use_error(stderr: &str, volume: &str) -> bool {
+    let conflict = format!("Error response from daemon: remove {volume}: volume is in use");
+    match stderr.trim().strip_prefix(&conflict) {
+        Some("") => true,
+        Some(ids) => ids.starts_with(" - [") && ids.ends_with(']') && !ids.contains('\n'),
+        None => false,
+    }
 }
 
 fn is_no_such_docker_resource_only(

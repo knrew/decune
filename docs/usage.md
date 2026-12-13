@@ -295,14 +295,18 @@ Compose プロジェクトのボリュームも削除するには、設定ファ
 
 一括削除の途中でエラーが出た場合は、原因を解消して同じコマンドを再実行してください。再実行時も共有ボリュームは保護されます。`--no-confirm` は確認だけを省略します。削除範囲は [specification.md 3.7 節](specification.md#37-remove--rm) を参照してください。
 
-残ったボリュームを整理するには、次の `VOLUME` を警告に表示された名前に置き換えて、ボリュームの詳細と使用中のコンテナを確認してください。
+`volume is in use` と警告された場合、decune はそのボリュームを残してほかの対象の削除を続けます。次の `VOLUME` を警告に表示された名前に置き換えて、停止中や未起動のコンテナも含めて参照元を確認してください。
 
 ```sh
 docker volume inspect VOLUME
 docker ps -a --filter volume=VOLUME
 ```
 
-ほかの環境と共有しておらず、データも不要と確認できたものだけを `docker volume rm VOLUME` で削除してください。
+コンテナを停止しても参照は残ります。参照元のコンテナを削除するか、そのボリュームを使わない構成で作り直してから、`decune remove` を再実行してください。
+
+decune の管理ラベルが付いたボリュームは、状態がなくても `decune remove --workspace-id <ID>` で再試行できます。Compose プロジェクトのボリュームについては、decune が再試行に必要な状態を残します。設定ファイルを残したまま `decune remove <WORKSPACE>` を実行してください。
+
+削除対象かどうかを decune が確認できずに残したボリュームは、ほかの環境と共有しておらず、データも不要と確認できたものだけを `docker volume rm VOLUME` で削除してください。
 
 ### リポジトリを削除した後に環境を停止・削除する
 
@@ -318,6 +322,8 @@ decune rm --workspace-id 123456abcdef    # この環境だけを削除する
 ### `decune clean`
 
 stale な decune-managed data(ワークスペースのキャッシュ / 状態 / ランタイムデータ)を workspace id 単位で確認・削除します。使用中のワークスペースと、Docker 上に再利用可能なリソースが残っているワークスペースはスキップされます。
+
+状態に記録された Compose プロジェクトのボリュームが残っている間は、コンテナがなくても `clean` はそのワークスペースをスキップします。`--dry-run --json` では理由に `managed_resource` と表示されます。
 
 ```sh
 decune clean --dry-run                             # 削除候補の確認だけ行う
