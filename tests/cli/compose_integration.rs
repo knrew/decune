@@ -261,6 +261,26 @@ impl Drop for ComposeVolumeCleanup {
     }
 }
 
+fn write_remove_volumes_compose(
+    workspace: &ComposeFixtureWorkspace,
+    data: &str,
+    shared_name: &str,
+    shared_external: &str,
+) -> PathBuf {
+    workspace
+        .workspace
+        .write_fixture_template(
+            ".devcontainer/compose.yaml",
+            "compose/remove-volumes/compose.yaml",
+            &[
+                ("__DATA__", data),
+                ("__SHARED__", shared_name),
+                ("__EXTERNAL__", shared_external),
+            ],
+        )
+        .must()
+}
+
 enum RemoveBy {
     WorkspaceId,
     Path,
@@ -281,18 +301,7 @@ fn compose_integration_remove_preserves_external_volumes(#[case] target: RemoveB
     let [data, shared, cache] = &volumes.0;
     docker_status(["volume", "create", shared]).must();
     let write_compose = |definition: &str, external: &str| {
-        workspace
-            .workspace
-            .write_fixture_template(
-                ".devcontainer/compose.yaml",
-                "compose/remove-volumes/compose.yaml",
-                &[
-                    ("__SHARED__", shared),
-                    ("__DATA__", definition),
-                    ("__EXTERNAL__", external),
-                ],
-            )
-            .must()
+        write_remove_volumes_compose(&workspace, definition, shared, external)
     };
     write_compose("{}", "true");
     run_decune_up_detach(workspace.path(), &[]);
@@ -390,6 +399,64 @@ create = "directory"
         }
         assert!(warnings.next().is_none(), "{name}: {stderr}");
     }
+}
+
+#[test]
+#[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
+fn compose_integration_remove_rejects_mixed_volume_declarations() {
+    use std::{
+        io::{BufRead as _, BufReader, Read as _, Write as _},
+        process::Stdio,
+    };
+
+    let volumes;
+    let workspace = compose_fixture_workspace("minimal");
+    let project = compose_project_name(workspace.path());
+    volumes =
+        ComposeVolumeCleanup(["data", "shared", "cache"].map(|key| format!("{project}_{key}")));
+    let [data, shared, _] = &volumes.0;
+    write_remove_volumes_compose(&workspace, "{}", shared, "false");
+    run_decune_up_detach(workspace.path(), &[]);
+    let app = &compose_project_containers(workspace.path()).must()[0].id;
+    docker_status(["exec", app, "sh", "-c", "echo marker >/data/marker"]).must();
+
+    let external_data = format!("{{external: true, name: {data}}}");
+    write_remove_volumes_compose(&workspace, &external_data, data, "false");
+    decune()
+        .args(["remove", "--no-confirm"])
+        .arg(workspace.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(data.as_str()))
+        .stderr(predicate::str::contains("external"));
+
+    write_remove_volumes_compose(&workspace, &external_data, data, "true");
+    let mut command = decune_process();
+    command
+        .arg("remove")
+        .arg(workspace.path())
+        .stderr(Stdio::piped());
+    let mut input = remove_terminal(&mut command);
+    let mut child = command.spawn().must();
+    let mut stderr = BufReader::new(child.stderr.take().must());
+    let mut preview = Vec::new();
+    stderr.read_until(b']', &mut preview).must();
+    let preview = String::from_utf8(preview).must();
+    assert!(preview.ends_with("[y/N]"), "{preview}");
+    assert!(!preview.contains(data), "{preview}");
+    write_remove_volumes_compose(&workspace, "{}", data, "true");
+    input.write_all(b"y\n").must();
+    let mut error = String::new();
+    stderr.read_to_string(&mut error).must();
+    assert!(!child.wait().must().success(), "{error}");
+    assert!(
+        error.contains(data) && error.contains("external"),
+        "{error}"
+    );
+    assert_eq!(
+        docker_output(["exec", app, "cat", "/data/marker"]).must(),
+        "marker\n"
+    );
 }
 
 #[test]

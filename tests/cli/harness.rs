@@ -168,8 +168,8 @@ pub fn decune_process() -> ProcessCommand {
     command
 }
 
-pub fn cancel_remove(command: &mut ProcessCommand) -> String {
-    use std::{fs::File, io::Write as _, os::fd::FromRawFd as _, ptr};
+pub fn remove_terminal(command: &mut ProcessCommand) -> fs::File {
+    use std::{fs::File, os::fd::FromRawFd as _, ptr};
 
     let (mut master, mut slave) = (-1, -1);
     // SAFETY: Both outputs are writable. The optional name and terminal settings are null.
@@ -188,12 +188,20 @@ pub fn cancel_remove(command: &mut ProcessCommand) -> String {
         "openpty failed: {}",
         std::io::Error::last_os_error()
     );
-    let [mut input, terminal] = [master, slave].map(|fd| {
+    let [input, terminal] = [master, slave].map(|fd| {
         // SAFETY: openpty returned distinct descriptors. Each is moved into a File once.
         unsafe { File::from_raw_fd(fd) }
     });
+    command.stdin(terminal);
+    input
+}
+
+pub fn cancel_remove(command: &mut ProcessCommand) -> String {
+    use std::io::Write as _;
+
+    let mut input = remove_terminal(command);
     input.write_all(b"n\n").must();
-    let output = command.stdin(terminal).output().must();
+    let output = command.output().must();
     let stderr = String::from_utf8(output.stderr).must();
     assert!(
         !output.status.success() && stderr.contains("Remove cancelled"),
