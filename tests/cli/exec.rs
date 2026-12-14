@@ -480,8 +480,10 @@ fn exec_warns_and_runs_the_command_when_user_env_probe_fails() {
 // The userEnvProbe failure warning of `exec` carries the exit code and the stderr tail, leaves
 // out the probe stdout, and hides the whole value of every secret-sensitive containerEnv key,
 // including a key that remoteEnv does not reference.
-#[test]
-fn exec_user_env_probe_failure_warning_omits_stdout_and_redacts_secrets() {
+#[rstest::rstest]
+#[case::plain("")]
+#[case::trailing_newline("\n")]
+fn exec_user_env_probe_failure_warning_omits_stdout_and_redacts_secrets(#[case] suffix: &str) {
     let workspace =
         ExecWorkspace::from_fixture("cli/workspaces/lifecycle/user-env-probe-failure-output");
     workspace.run(|workspace| {
@@ -491,19 +493,17 @@ fn exec_user_env_probe_failure_warning_omits_stdout_and_redacts_secrets() {
             .env("DECUNE_TEST_PROBE_SECRET", "probe-secret-value")
             .env(
                 "DECUNE_TEST_PROBE_UNREFERENCED_SECRET",
-                "probe-unreferenced-secret",
+                format!("probe-unreferenced-secret{suffix}"),
             )
             .assert()
             .success();
 
-        let output = workspace
+        let assert = workspace
             .exec(&["echo", "ran"])
             .assert()
             .success()
-            .stdout("ran\n")
-            .get_output()
-            .clone();
-        let stderr = String::from_utf8_lossy(&output.stderr);
+            .stdout("ran\n");
+        let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
 
         assert!(stderr.contains("User environment probe failed"), "{stderr}");
         assert!(stderr.contains("exit code 23"), "{stderr}");

@@ -358,6 +358,39 @@ mod tests {
         assert!(message.contains("[REDACTED]"));
     }
 
+    #[test]
+    fn failed_exec_output_limits_each_tail_after_redaction() {
+        let suffix = "x".repeat(4096 - "[REDACTED]".len());
+        let output = ExecOutput {
+            stdout: format!("long-secret-token{suffix}").into_bytes(),
+            stderr: format!("prefix {suffix}key").into_bytes(),
+            exit_code: 2,
+        };
+        let error = super::ensure_success_output_with_redactions(
+            "container",
+            &["false".to_owned()],
+            &["long-secret-token".to_owned(), "key".to_owned()],
+            &output,
+        )
+        .unwrap_err();
+
+        let tails = format!("stdout tail: `[REDACTED]{suffix}` stderr tail: `{suffix}[REDACTED]`");
+        assert!(error.to_string().ends_with(&tails));
+    }
+
+    #[test]
+    fn user_env_probe_warning_keeps_only_complete_characters_within_the_byte_limit() {
+        let suffix = "x".repeat(4095);
+        let output = ExecOutput {
+            stdout: Vec::new(),
+            stderr: format!("\u{e9}{suffix}").into_bytes(),
+            exit_code: 23,
+        };
+
+        let warning = user_env_probe_failure_warning("container", &Ok(output), &[]);
+        assert!(warning.ends_with(&format!("stderr tail: `{suffix}`")));
+    }
+
     // A failed probe warning reports the exit code and the redacted stderr tail, and leaves
     // out the probe stdout, which is the `env` listing.
     #[test]
