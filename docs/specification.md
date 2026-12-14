@@ -95,6 +95,10 @@ decune は decune-generated Compose override で Compose の `!override` タグ�
 
 Docker のエンドポイント、コンテキスト、credential helper、BuildKit、Compose の profiles などは Docker CLI / Docker Compose CLI の標準挙動を継承する。decune は `DOCKER_HOST`、`DOCKER_CONTEXT`、`DOCKER_CONFIG`、`COMPOSE_PROFILES` などのホスト環境変数を原則としてそのまま子プロセスに渡す。
 
+コンテナの環境変数(`containerEnv`、`remoteEnv`、userEnvProbe の結果)は、ホストで起動する `docker create` と `docker exec` のプロセス環境に設定しない。実行ファイルの検索にはホストの `PATH` を使い、Docker の設定と接続先はホストの `HOME` や `DOCKER_CONTEXT` などに従う。
+
+`docker create` と `docker exec` には環境変数を 1 行に 1 件ずつ渡す。名前が空、`#` で始まる、空白文字・`=`・NUL のいずれかを含む、または値が LF か NUL を含む場合は、値を表示せずにエラーにする。値の中の空白、`=`、引用符、CR はそのまま渡す。
+
 ### 2.4 Podman 互換性
 
 - Docker CLI は Docker デーモンと同じホスト / リモートのコンテキストを指す。
@@ -992,7 +996,7 @@ PATH = "${containerEnv:PATH}:/workspace/bin"
 ```
 
 - 値は文字列だけを受理する。空文字列は環境変数を空に設定する値であり、下位レイヤーのキーを削除しない。
-- 環境変数名は `containerEnv` / `remoteEnv` と同じ扱いとし、追加の検証を行わない。
+- 環境変数名と値は `containerEnv` / `remoteEnv` と同じ扱いとする。`docker create` と `docker exec` に渡す環境変数には 2.3 節の制約がある。
 - `[containerEnv]` / `[remoteEnv]`、`[env.container]` / `[env.remote]` は未知のキーとしてエラーにする。
 - `[container_env]` はコンテナ作成時の環境変数として扱う。image-based / Dockerfile-based configuration ではコンテナへ渡し、Docker Compose-based configuration では primary service の `environment` を上書きする。
 - `[remote_env]` はコンテナ内の lifecycle command、コンテナ側の decune hook、リモートシェル、`exec` のコマンドへ適用する。コンテナ作成時の環境変数とホスト側の decune hook には追加しない。

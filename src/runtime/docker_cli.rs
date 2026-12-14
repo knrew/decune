@@ -113,7 +113,7 @@ impl DockerCli {
     }
 
     pub(crate) async fn create_container(&self, spec: &ContainerCreateSpec) -> Result<String> {
-        let command = docker_create_command(spec);
+        let command = docker_create_command(spec)?;
         let output = self.runner.run_capture(command.clone()).await?;
         ensure_success("create Docker container", &spec.name, &command, &output)?;
         let id = output.stdout_string()?.trim().to_owned();
@@ -478,8 +478,8 @@ impl DockerCli {
         container: &str,
         spec: &crate::docker::exec::ExecCommandSpec,
     ) -> Result<crate::docker::exec::ExecOutput> {
-        let command = docker_exec_command(container, spec, DockerExecMode::capture());
-        let output = self.runner.run_capture(command.clone()).await?;
+        let command = docker_exec_command(container, spec, DockerExecMode::capture())?;
+        let output = self.runner.run_capture(command).await?;
         Ok(crate::docker::exec::ExecOutput {
             stdout: output.stdout,
             stderr: output.stderr,
@@ -492,7 +492,7 @@ impl DockerCli {
         container: &str,
         spec: &crate::docker::exec::ExecCommandSpec,
     ) -> Result<()> {
-        let command = docker_exec_command(container, spec, DockerExecMode::detached());
+        let command = docker_exec_command(container, spec, DockerExecMode::detached())?;
         let output = self.runner.run_capture(command.clone()).await?;
         ensure_success("start detached Docker exec", container, &command, &output)
     }
@@ -502,7 +502,7 @@ impl DockerCli {
         container: &str,
         spec: &crate::docker::exec::ExecCommandSpec,
     ) -> Result<i64> {
-        let command = docker_exec_command(container, spec, DockerExecMode::attached(spec.tty));
+        let command = docker_exec_command(container, spec, DockerExecMode::attached(spec.tty))?;
         let status = self
             .runner
             .run_status(command, RuntimeStdio::Inherit)
@@ -831,17 +831,17 @@ pub(crate) fn docker_build_command(input: &DockerBuildCliInput<'_>) -> RuntimeCo
         .redact_values(input.build_arg_redactions.iter().cloned())
 }
 
-pub(crate) fn docker_create_command(spec: &ContainerCreateSpec) -> RuntimeCommand {
+fn docker_create_command(spec: &ContainerCreateSpec) -> Result<RuntimeCommand> {
     let mut command = docker_cmd(["create", "--name", &spec.name]);
     for (key, value) in &spec.labels {
         command = command.arg("--label").arg(format!("{key}={value}"));
     }
-    for (key, value) in &spec.env {
-        command = command
-            .env(key.clone(), value.clone())
-            .arg("--env")
-            .arg(key.as_str());
-    }
+    command = add_env_file(command, &spec.env).with_context(|| {
+        format!(
+            "Failed to set environment for Docker container {}",
+            spec.name
+        )
+    })?;
     if let Some(working_dir) = &spec.working_dir {
         command = command.arg("--workdir").arg(working_dir);
     }
@@ -869,7 +869,7 @@ pub(crate) fn docker_create_command(spec: &ContainerCreateSpec) -> RuntimeComman
     if let Some(command_args) = &spec.command {
         command = command.args(command_args);
     }
-    command
+    Ok(command)
 }
 
 fn add_host_config_args(mut command: RuntimeCommand, spec: &ContainerCreateSpec) -> RuntimeCommand {
@@ -937,7 +937,7 @@ fn docker_exec_command(
     container: &str,
     spec: &crate::docker::exec::ExecCommandSpec,
     mode: DockerExecMode,
-) -> RuntimeCommand {
+) -> Result<RuntimeCommand> {
     let mut command = docker_cmd(["exec"]);
     if mode.interactive {
         command = command.arg("--interactive");
@@ -954,14 +954,38 @@ fn docker_exec_command(
     if let Some(working_dir) = &spec.working_dir {
         command = command.arg("--workdir").arg(working_dir);
     }
-    for (key, value) in &spec.env {
-        command = command
-            .env(key.clone(), value.clone())
-            .arg("--env")
-            .arg(key.as_str());
-    }
+    command = add_env_file(command, &spec.env).with_context(|| {
+        format!("Failed to set exec environment for Docker container {container}")
+    })?;
     command = command.redact_values(spec.redactions.clone());
-    command.arg(container).args(&spec.command)
+    Ok(command.arg(container).args(&spec.command))
+}
+
+fn add_env_file(command: RuntimeCommand, env: &BTreeMap<String, String>) -> Result<RuntimeCommand> {
+    if env.is_empty() {
+        return Ok(command);
+    }
+
+    // Docker strips a BOM on the first line and one CR before each LF. Start with a
+    // blank line and use CRLF so even a leading BOM or a trailing CR survives.
+    let mut contents = String::from("\r\n");
+    for (key, value) in env {
+        if key.is_empty()
+            || key.starts_with('#')
+            || key.contains(['=', '\0'])
+            || key.contains(char::is_whitespace)
+        {
+            bail!("Invalid environment variable name for Docker --env-file");
+        }
+        if value.contains(['\n', '\0']) {
+            bail!("Docker --env-file cannot pass {key} because its value contains LF or NUL");
+        }
+        contents.push_str(key);
+        contents.push('=');
+        contents.push_str(value);
+        contents.push_str("\r\n");
+    }
+    Ok(command.arg("--env-file").file_arg(contents))
 }
 
 fn docker_cmd<const N: usize>(args: [&str; N]) -> RuntimeCommand {
@@ -2042,7 +2066,7 @@ mod tests {
             },
         };
 
-        let command = docker_create_command(&spec);
+        let command = docker_create_command(&spec).unwrap();
 
         assert_eq!(command.program(), "docker");
         assert_eq!(command.args_vec()[0], "create");
@@ -2059,14 +2083,18 @@ mod tests {
     }
 
     #[test]
-    fn docker_create_command_keeps_env_values_out_of_argv() {
+    fn docker_create_command_keeps_container_env_out_of_argv_and_host_env() {
         let spec = ContainerCreateSpec {
             image: "alpine:3.20".to_owned(),
             name: "decune-test".to_owned(),
             entrypoint: None,
             command: None,
             labels: BTreeMap::new(),
-            env: BTreeMap::from([("API_TOKEN".to_owned(), "test-secret".to_owned())]),
+            env: BTreeMap::from([
+                ("API_TOKEN".to_owned(), "test-secret".to_owned()),
+                ("HOME".to_owned(), "/container".to_owned()),
+                ("DOCKER_CONTEXT".to_owned(), "container-only".to_owned()),
+            ]),
             working_dir: None,
             user: None,
             mounts: Vec::new(),
@@ -2074,7 +2102,7 @@ mod tests {
             host_config: ContainerHostConfig::default(),
         };
 
-        let command = docker_create_command(&spec);
+        let command = docker_create_command(&spec).unwrap();
 
         assert!(
             !command
@@ -2083,16 +2111,9 @@ mod tests {
                 .any(|arg| arg.contains("test-secret"))
         );
         assert!(!command.sanitized_display().contains("test-secret"));
-        assert!(
-            command
-                .args_vec()
-                .windows(2)
-                .any(|args| { args[0] == "--env" && args[1] == "API_TOKEN" })
-        );
-        assert_eq!(
-            command.env_value("API_TOKEN").map(String::as_str),
-            Some("test-secret")
-        );
+        assert!(command.envs().is_empty());
+        assert!(arg_after(&command, "--env-file").is_some());
+        assert!(!command.args_vec().iter().any(|arg| arg == "--env"));
     }
 
     #[test]
@@ -2111,7 +2132,7 @@ mod tests {
             host_config: ContainerHostConfig::default(),
         };
 
-        let command = docker_create_command(&spec);
+        let command = docker_create_command(&spec).unwrap();
 
         assert_eq!(arg_after(&command, "--entrypoint"), Some("/bin/sh"));
         assert_eq!(
@@ -2141,7 +2162,7 @@ mod tests {
         };
 
         let non_tty_attached =
-            docker_exec_command("container", &spec, DockerExecMode::attached(false));
+            docker_exec_command("container", &spec, DockerExecMode::attached(false)).unwrap();
         assert!(
             non_tty_attached
                 .args_vec()
@@ -2149,7 +2170,8 @@ mod tests {
         );
         assert!(!non_tty_attached.args_vec().contains(&"--tty".to_owned()));
 
-        let tty_attached = docker_exec_command("container", &spec, DockerExecMode::attached(true));
+        let tty_attached =
+            docker_exec_command("container", &spec, DockerExecMode::attached(true)).unwrap();
         assert!(
             tty_attached
                 .args_vec()
@@ -2157,13 +2179,13 @@ mod tests {
         );
         assert!(tty_attached.args_vec().contains(&"--tty".to_owned()));
 
-        let captured = docker_exec_command("container", &spec, DockerExecMode::capture());
+        let captured = docker_exec_command("container", &spec, DockerExecMode::capture()).unwrap();
         assert!(!captured.args_vec().contains(&"--interactive".to_owned()));
         assert!(!captured.args_vec().contains(&"--tty".to_owned()));
     }
 
     #[test]
-    fn docker_exec_command_keeps_env_values_out_of_argv() {
+    fn docker_exec_command_keeps_container_env_out_of_argv_and_host_env() {
         let spec = crate::docker::exec::ExecCommandSpec {
             command: vec!["/run/decune/decune-forward-agent".to_owned()],
             user: Some("0".to_owned()),
@@ -2177,12 +2199,13 @@ mod tests {
                     "DECUNE_FORWARD_AGENT_SECRET".to_owned(),
                     "test-secret".to_owned(),
                 ),
+                ("PATH".to_owned(), "/container/bin".to_owned()),
             ]),
             redactions: vec!["test-secret".to_owned()],
             tty: false,
         };
 
-        let command = docker_exec_command("container", &spec, DockerExecMode::detached());
+        let command = docker_exec_command("container", &spec, DockerExecMode::detached()).unwrap();
 
         assert!(
             !command
@@ -2191,18 +2214,49 @@ mod tests {
                 .any(|arg| arg.contains("test-secret"))
         );
         assert!(!command.sanitized_display().contains("test-secret"));
-        assert!(
-            command
-                .args_vec()
-                .windows(2)
-                .any(|args| { args[0] == "--env" && args[1] == "DECUNE_FORWARD_AGENT_SECRET" })
-        );
-        assert_eq!(
-            command
-                .env_value("DECUNE_FORWARD_AGENT_SECRET")
-                .map(String::as_str),
-            Some("test-secret")
-        );
+        assert!(command.envs().is_empty());
+        assert!(arg_after(&command, "--env-file").is_some());
+        assert!(!command.args_vec().iter().any(|arg| arg == "--env"));
+        assert_eq!(command.redact_output("test-secret"), "[REDACTED]");
+    }
+
+    #[test]
+    fn docker_env_file_rejects_invalid_records_before_running_without_echoing_values() {
+        let runner = FakeRuntimeCommand::default();
+        let client = DockerCli::new(Arc::new(runner.clone()));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        for (key, value) in [
+            ("", "secret"),
+            ("#COMMENT", "secret"),
+            (" LEADING", "secret"),
+            ("IN\tKEY", "secret"),
+            ("BAD=KEY", "secret"),
+            ("BAD\nKEY", "secret"),
+            ("BAD\0KEY", "secret"),
+            ("TOKEN", "secret\nEXTRA=injected"),
+            ("TOKEN", "secret\0"),
+        ] {
+            let spec = ExecCommandSpec {
+                command: vec!["true".to_owned()],
+                user: None,
+                working_dir: None,
+                env: BTreeMap::from([(key.to_owned(), value.to_owned())]),
+                redactions: Vec::new(),
+                tty: false,
+            };
+            let error = runtime
+                .block_on(client.exec_attached_status("container", &spec))
+                .unwrap_err();
+            let message = format!("{error:#}");
+            assert!(message.contains("--env-file"));
+            assert!(!message.contains("secret"));
+            assert!(!message.contains("injected"));
+        }
+        assert_eq!(runner.commands(), []);
     }
 
     #[test]
@@ -2321,7 +2375,7 @@ mod tests {
             host_config: ContainerHostConfig::default(),
         };
 
-        let command = docker_create_command(&spec);
+        let command = docker_create_command(&spec).unwrap();
 
         let mount = command
             .args_vec()

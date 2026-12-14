@@ -42,6 +42,7 @@ PATH = "${containerEnv:PATH}:/workspace/bin"
 
 - `[container_env]` はコンテナ作成時の環境変数です。Docker Compose-based configuration では primary service の `environment` を上書きします。
 - `[remote_env]` はコンテナ内の lifecycle command、コンテナ側の decune hook、リモートシェル、`decune exec` のコマンドへ適用し、コンテナ作成時の環境変数やホスト側の decune hook には追加しません。
+- ここで指定した `PATH` や `HOME` は、ホストでの `docker` の検索や接続先の選択に影響しません。`docker create` と `docker exec` で渡す値は 1 行で指定してください。名前と値の制約は [specification.md 2.3 節](specification.md#23-環境変数の継承)を参照してください。
 - global decune config → `devcontainer.json` → project decune config の順にキーごとにマージし、同じ環境変数名は後の値が優先されます。イメージメタデータを含む完全な順序は [specification.md 5.2 節](specification.md#52-マージ順序)を参照してください。Feature メタデータの `containerEnv` はイメージの `ENV` として適用され、このマージには含まれません。
 - 値は文字列だけです。空文字列を設定しても下位レイヤーのキーの削除にはならず、空の値として上書きされます。
 - テーブル名は `[container_env]` / `[remote_env]` だけです。`[containerEnv]` / `[remoteEnv]` や `[env.container]` / `[env.remote]` は未知のキーとしてエラーになります。

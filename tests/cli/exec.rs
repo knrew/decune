@@ -979,10 +979,12 @@ fn exec_keeps_container_and_remote_env_out_of_the_host_docker_cli() {
         r#"version = 1
 [container_env]
 HOME = "/container/home"
+PATH = "/opt/tools"
 DOCKER_CONTEXT = "container-only"
 [remote_env]
-PATH = "/opt/tools"
+PATH = "${containerEnv:PATH}:/remote"
 DOCKER_HOST = "unix:///container/docker.sock"
+LITERAL = "  '$HOME'=a=b  \r"
 "#,
     );
 
@@ -996,10 +998,11 @@ DOCKER_HOST = "unix:///container/docker.sock"
                 "DOCKER_CONTEXT",
                 "PATH",
                 "DOCKER_HOST",
+                "LITERAL",
             ])
             .assert()
             .success()
-            .stdout("/container/home\ncontainer-only\n/opt/tools\nunix:///container/docker.sock\n");
+            .stdout("/container/home\ncontainer-only\n/opt/tools:/remote\nunix:///container/docker.sock\n  '$HOME'=a=b  \r\n");
     });
 }
 
