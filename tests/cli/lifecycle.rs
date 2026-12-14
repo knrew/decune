@@ -1203,6 +1203,49 @@ fn up_detach_reexpands_and_redacts_decune_config_remote_env() {
     });
 }
 
+#[rstest::rstest]
+#[case::plain("")]
+#[case::trailing_carriage_return("\r")]
+fn up_detach_redacts_remote_env_in_post_create_failure(#[case] suffix: &str) {
+    let workspace = support::TempWorkspace::new().unwrap();
+    workspace
+        .write_fixture_file(
+            ".decune/config.toml",
+            "cli/workspaces/lifecycle/decune-config-remote-env/.decune/config.toml",
+        )
+        .unwrap();
+    workspace
+        .write_file(
+            ".devcontainer/devcontainer.json",
+            r#"{
+                "image": "alpine:3.20",
+                "userEnvProbe": "none",
+                "postCreateCommand": "printf '%s' \"$DECUNE_REMOTE_SECRET\" >&2; exit 17"
+            }"#,
+        )
+        .unwrap();
+    let workspace_root = workspace.path().canonicalize().unwrap();
+
+    with_clean_workspace_containers(&workspace_root, || {
+        decune()
+            .args(["up", "--detach"])
+            .arg(&workspace_root)
+            .env(
+                "DECUNE_TEST_REMOTE_SECRET",
+                format!("post-create-secret{suffix}"),
+            )
+            .assert()
+            .failure()
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains(
+                "Lifecycle stage postCreateCommand failed",
+            ))
+            .stderr(predicate::str::contains("exit code 17"))
+            .stderr(predicate::str::contains("stderr tail: `[REDACTED]`"))
+            .stderr(predicate::str::contains("post-create-secret").not());
+    });
+}
+
 #[test]
 fn up_detach_redacts_remote_env_derived_from_sensitive_container_env() {
     let workspace = support::TempWorkspace::new().unwrap();
@@ -1570,8 +1613,10 @@ fn assert_user_env_probe_warning_omits_stdout_and_secrets(stderr: &str) {
 
 // The `up --detach` warning for a failed userEnvProbe leaves out the probe stdout and hides
 // secret-sensitive values in the stderr tail.
-#[test]
-fn up_detach_user_env_probe_failure_warning_omits_stdout_and_redacts_secrets() {
+#[rstest::rstest]
+#[case::plain("")]
+#[case::trailing_carriage_return("\r")]
+fn up_detach_user_env_probe_failure_warning_omits_stdout_and_redacts_secrets(#[case] suffix: &str) {
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
         .copy_fixture_dir(USER_ENV_PROBE_FAILURE_FIXTURE)
@@ -1585,7 +1630,7 @@ fn up_detach_user_env_probe_failure_warning_omits_stdout_and_redacts_secrets() {
             .env("DECUNE_TEST_PROBE_SECRET", PROBE_LOCAL_SECRET)
             .env(
                 "DECUNE_TEST_PROBE_UNREFERENCED_SECRET",
-                PROBE_UNREFERENCED_SECRET,
+                format!("{PROBE_UNREFERENCED_SECRET}{suffix}"),
             )
             .assert()
             .success()

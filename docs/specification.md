@@ -1605,6 +1605,7 @@ container-side tools:
 - 秘密情報の値をログ、状態、ハッシュ、ラベル、イメージレイヤーに保存してはならない。
 - Docker CLI / Compose CLI の実行失敗は、実行した高レベルの操作、対象リソース、exit status、stderr の短い抜粋を含むエラーに変換する。stderr の全文に秘密情報が混じる可能性がある場合は redaction の規則を通す。
 - redaction で伏せる値は、6 章の secret-sensitive value の追跡に従う。`exec` が伏せる範囲が `up` と異なる点は 6 章に書く。
+- `userEnvProbe` の警告で stderr を抜粋するときや、Docker exec と lifecycle command のエラーで stdout と stderr を抜粋するときは、各出力の全文で secret-sensitive value を伏せる。その後、出力ごとに末尾を最大 4096 バイトまで切り出し、前後の空白を取り除く。
 - JSON を読む操作は、CLI の JSON 出力を型付きのスキーマへパースする。
 
 ### 12.3 credential forwarding と到達性

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use anyhow::{Result, bail};
 
@@ -21,6 +21,18 @@ pub(crate) struct ExecOutput {
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
     pub(crate) exit_code: i64,
+}
+
+impl ExecOutput {
+    pub(crate) fn failure_details(&self, command: &[String], redactions: &[String]) -> String {
+        format!(
+            "command `{}` exited with exit code {}. stdout tail: `{}` stderr tail: `{}`",
+            redact_values(command.join(" ").into(), redactions),
+            self.exit_code,
+            redacted_output_tail(&self.stdout, redactions),
+            redacted_output_tail(&self.stderr, redactions),
+        )
+    }
 }
 
 /// Runs exec to completion and returns captured output after requiring a zero exit code.
@@ -147,9 +159,9 @@ pub(crate) fn user_env_probe_failure_warning(
         Ok(output) => format!(
             "probe exited with exit code {}. stderr tail: `{}`",
             output.exit_code,
-            redact_values(&output_tail(&output.stderr), redactions),
+            redacted_output_tail(&output.stderr, redactions),
         ),
-        Err(error) => redact_values(&format!("{error:#}"), redactions),
+        Err(error) => redact_values(format!("{error:#}").into(), redactions).into_owned(),
     };
 
     format!(
@@ -168,7 +180,7 @@ pub(crate) fn ensure_success_output(
     command: &[String],
     output: &ExecOutput,
 ) -> Result<()> {
-    ensure_success_exit_code(container, command, &[], output.exit_code, output)
+    ensure_success_output_with_redactions(container, command, &[], output)
 }
 
 fn ensure_success_output_with_redactions(
@@ -177,25 +189,13 @@ fn ensure_success_output_with_redactions(
     redactions: &[String],
     output: &ExecOutput,
 ) -> Result<()> {
-    ensure_success_exit_code(container, command, redactions, output.exit_code, output)
-}
-
-fn ensure_success_exit_code(
-    container: &str,
-    command: &[String],
-    redactions: &[String],
-    exit_code: i64,
-    output: &ExecOutput,
-) -> Result<()> {
-    if exit_code == 0 {
+    if output.exit_code == 0 {
         return Ok(());
     }
 
     bail!(
-        "Docker exec failed in container {container}: command `{}` exited with exit code {exit_code}. stdout tail: `{}` stderr tail: `{}`",
-        redact_values(&command_display(command), redactions),
-        redact_values(&output_tail(&output.stdout), redactions),
-        redact_values(&output_tail(&output.stderr), redactions),
+        "Docker exec failed in container {container}: {}",
+        output.failure_details(command, redactions),
     );
 }
 
@@ -249,24 +249,22 @@ pub(crate) fn merge_probe_env(
     probe_env
 }
 
-fn command_display(command: &[String]) -> String {
-    command.join(" ")
-}
-
-fn output_tail(output: &[u8]) -> String {
+fn redacted_output_tail(output: &[u8], redactions: &[String]) -> String {
     const MAX_TAIL_BYTES: usize = 4096;
 
-    let start = output.len().saturating_sub(MAX_TAIL_BYTES);
-    String::from_utf8_lossy(&output[start..]).trim().to_owned()
+    let redacted = redact_values(String::from_utf8_lossy(output), redactions);
+    let start = redacted.ceil_char_boundary(redacted.len().saturating_sub(MAX_TAIL_BYTES));
+    let (_, tail) = redacted.split_at(start);
+    tail.trim().to_owned()
 }
 
-fn redact_values(value: &str, redactions: &[String]) -> String {
-    redactions
-        .iter()
-        .filter(|secret| !secret.is_empty())
-        .fold(value.to_owned(), |redacted, secret| {
-            redacted.replace(secret, "[REDACTED]")
-        })
+fn redact_values<'a>(mut value: Cow<'a, str>, redactions: &[String]) -> Cow<'a, str> {
+    for secret in redactions {
+        if !secret.is_empty() && value.contains(secret) {
+            value = Cow::Owned(value.replace(secret, "[REDACTED]"));
+        }
+    }
+    value
 }
 
 #[cfg(test)]
@@ -356,6 +354,53 @@ mod tests {
 
         assert!(!message.contains("secret-token"));
         assert!(message.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn failed_exec_output_limits_each_tail_after_redaction() {
+        let suffix = "x".repeat(4096 - "[REDACTED]".len());
+        let output = ExecOutput {
+            stdout: format!("long-secret-token{suffix}").into_bytes(),
+            stderr: format!("prefix {suffix}key").into_bytes(),
+            exit_code: 2,
+        };
+        let error = super::ensure_success_output_with_redactions(
+            "container",
+            &["false".to_owned()],
+            &["long-secret-token".to_owned(), "key".to_owned()],
+            &output,
+        )
+        .unwrap_err();
+
+        let tails = format!("stdout tail: `[REDACTED]{suffix}` stderr tail: `{suffix}[REDACTED]`");
+        assert!(error.to_string().ends_with(&tails));
+    }
+
+    #[test]
+    fn user_env_probe_warning_redacts_values_before_trimming_whitespace() {
+        let output = ExecOutput {
+            stdout: Vec::new(),
+            stderr: b" leading-secret and trailing-secret\n".to_vec(),
+            exit_code: 23,
+        };
+        let secrets = [" leading-secret".to_owned(), "trailing-secret\n".to_owned()];
+
+        let warning = user_env_probe_failure_warning("container", &Ok(output), &secrets);
+
+        assert!(warning.ends_with("stderr tail: `[REDACTED] and [REDACTED]`"));
+    }
+
+    #[test]
+    fn user_env_probe_warning_keeps_only_complete_characters_within_the_byte_limit() {
+        let suffix = "x".repeat(4095);
+        let output = ExecOutput {
+            stdout: Vec::new(),
+            stderr: format!("\u{e9}{suffix}").into_bytes(),
+            exit_code: 23,
+        };
+
+        let warning = user_env_probe_failure_warning("container", &Ok(output), &[]);
+        assert!(warning.ends_with(&format!("stderr tail: `{suffix}`")));
     }
 
     // A failed probe warning reports the exit code and the redacted stderr tail, and leaves
