@@ -175,7 +175,9 @@ automatic published port relocation のポリシーは、後続の Compose autom
 
 どちらも再利用判定の前にホストで実行する `initializeCommand` とそのフックを除き、lifecycle command とフックを実行しない。このセッションでは decune host daemon、認証情報の転送、port forwarding を開始せず、シェル終了時の `shutdownAction` も適用しない。実行中のコンテナのマウントや環境変数はそのまま残る。
 
-停止中や一時停止中、記録の欠落や不一致などで条件を満たさない場合は、既存のコンテナを起動せず、`decune rebuild` を促すエラーにする。`up --rebuild` は 3.3 節に従う。
+停止中や一時停止中、記録の欠落や不一致などで条件を満たさない場合は、既存のコンテナを起動せず、`decune rebuild` を促すエラーにする。
+
+Compose プロジェクトに以前の primary container が残っており、そのサービスが現在の `service` と異なる場合も、`up` はコンテナを再作成・削除せずに `decune rebuild` を促す。別のサービスへの切り替えと、Compose ファイルでのサービスの改名の両方に適用する。`up --rebuild` は 3.3 節に従う。
 
 ### 3.3 `rebuild`
 
@@ -184,6 +186,8 @@ decune rebuild [OPTIONS] [WORKSPACE]
 ```
 
 `up --rebuild` と同等の明示的なコマンドである。既存のコンテナ / プロジェクトを停止・削除するか force recreate し、再度ビルド / 作成 / 起動する。decune が管理するボリュームは保持する。
+
+Compose モードでは現在の `service` を primary service にする。改名で Compose ファイルから消えた旧サービスのコンテナは削除する。
 
 主なオプション:
 
