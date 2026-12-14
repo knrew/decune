@@ -1,7 +1,9 @@
 use std::{
     collections::BTreeMap,
+    fmt,
     future::Future,
-    io::ErrorKind,
+    io::{self, ErrorKind, Seek, Write},
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
     pin::Pin,
     process::{ExitStatus, Stdio},
@@ -14,14 +16,23 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct RuntimeCommand {
     program: String,
     args: Vec<String>,
+    file_args: Vec<(usize, String)>,
     env: BTreeMap<String, String>,
     current_dir: Option<PathBuf>,
     redactions: RedactionRules,
     timeout: Option<Duration>,
+}
+
+impl fmt::Debug for RuntimeCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RuntimeCommand")
+            .field("command", &self.sanitized_display())
+            .finish_non_exhaustive()
+    }
 }
 
 impl RuntimeCommand {
@@ -29,6 +40,7 @@ impl RuntimeCommand {
         Self {
             program: program.into(),
             args: Vec::new(),
+            file_args: Vec::new(),
             env: BTreeMap::new(),
             current_dir: None,
             redactions: RedactionRules::default(),
@@ -44,6 +56,11 @@ impl RuntimeCommand {
     pub(crate) fn args(mut self, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.args.extend(args.into_iter().map(Into::into));
         self
+    }
+
+    pub(super) fn file_arg(mut self, contents: String) -> Self {
+        self.file_args.push((self.args.len(), contents));
+        self.arg("<file>")
     }
 
     pub(crate) fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
@@ -110,6 +127,47 @@ impl RuntimeCommand {
 
     pub(crate) fn redact_output(&self, value: &str) -> String {
         self.redactions.redact(value)
+    }
+
+    fn into_process(mut self) -> Result<Command> {
+        let mut process = Command::new(self.program());
+        for (index, contents) in &self.file_args {
+            let mut file =
+                tempfile::tempfile().context("Failed to create anonymous command input")?;
+            // tempfile ignores unlink failures on filesystems without O_TMPFILE.
+            if file
+                .metadata()
+                .context("Failed to inspect command input")?
+                .nlink()
+                != 0
+            {
+                bail!("Command input file is still linked");
+            }
+            file.write_all(contents.as_bytes())
+                .context("Failed to write command input")?;
+            file.rewind().context("Failed to rewind command input")?;
+            self.args[*index] = format!("/dev/fd/{}", file.as_raw_fd());
+
+            let inherit_file = move || {
+                // SAFETY: The closure owns the open file. F_SETFD takes an integer and
+                // clears close-on-exec only on the child's copy of this descriptor.
+                if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) } == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            };
+            // SAFETY: Between fork and exec the closure only reads the descriptor,
+            // calls async-signal-safe fcntl and copies errno without allocating or locking.
+            unsafe { process.pre_exec(inherit_file) };
+        }
+        process
+            .args(self.args_vec())
+            .envs(self.envs())
+            .kill_on_drop(true);
+        if let Some(current_dir) = self.current_dir_path() {
+            process.current_dir(current_dir);
+        }
+        Ok(process)
     }
 }
 
@@ -240,22 +298,16 @@ impl RuntimeCommandRunner for TokioRuntimeCommand {
     ) -> Pin<Box<dyn Future<Output = Result<i32>> + Send + 'a>> {
         Box::pin(async move {
             let command_display = command.sanitized_display();
-            let mut process = Command::new(command.program());
-            process.args(command.args_vec());
-            process.envs(command.envs());
-            if let Some(current_dir) = command.current_dir_path() {
-                process.current_dir(current_dir);
-            }
-            process
+            let timeout = command.timeout_duration();
+            let mut child = command
+                .into_process()
+                .with_context(|| format!("Failed to prepare command: {command_display}"))?
                 .stdin(Stdio::inherit())
                 .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit());
-            process.kill_on_drop(true);
-            let mut child = process
+                .stderr(Stdio::inherit())
                 .spawn()
                 .with_context(|| format!("Failed to run command: {command_display}"))?;
-            let status =
-                wait_for_child(&mut child, command.timeout_duration(), &command_display).await?;
+            let status = wait_for_child(&mut child, timeout, &command_display).await?;
             Ok(status.code().unwrap_or(1))
         })
     }
@@ -266,27 +318,21 @@ async fn run_capture_process(
     stdin: Option<Vec<u8>>,
 ) -> Result<RuntimeOutput> {
     let command_display = command.sanitized_display();
-    let mut process = Command::new(command.program());
-    process.args(command.args_vec());
-    process.envs(command.envs());
-    if let Some(current_dir) = command.current_dir_path() {
-        process.current_dir(current_dir);
-    }
-    process
+    let timeout = command.timeout_duration();
+    let mut child = command
+        .into_process()
+        .with_context(|| format!("Failed to prepare command: {command_display}"))?
         .stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    process.kill_on_drop(true);
-
-    let mut child = process
+        .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("Failed to run command: {command_display}"))?;
     let mut tasks = CaptureTasks::spawn(&mut child, stdin, &command_display)?;
-    let output = match command.timeout_duration() {
+    let output = match timeout {
         Some(timeout) => {
             let result = tokio::time::timeout(
                 timeout,
@@ -665,7 +711,7 @@ mod tests {
     #[test]
     fn runtime_command_keeps_child_env_out_of_display() {
         let command = RuntimeCommand::new("docker")
-            .args(["exec", "--env", "DECUNE_SECRET", "container", "env"])
+            .args(["build", "--build-arg", "DECUNE_SECRET", "."])
             .env("DECUNE_SECRET", "secret-token");
 
         assert_eq!(
@@ -718,6 +764,25 @@ mod tests {
         let stdout = String::from_utf8(output.stdout).unwrap();
 
         assert!(stdout.contains("DECUNE_RUNTIME_TEST_ENV=visible"));
+    }
+
+    #[test]
+    fn runtime_command_keeps_file_contents_out_of_spawn_errors() {
+        let command =
+            RuntimeCommand::new("/nonexistent/decune-test").file_arg("secret-token".to_owned());
+        assert!(!command.sanitized_display().contains("secret-token"));
+        assert!(!format!("{command:?}").contains("secret-token"));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let error = runtime
+            .block_on(TokioRuntimeCommand.run_capture(command))
+            .unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("Failed to run command"));
+        assert!(!message.contains("secret-token"));
     }
 
     #[test]

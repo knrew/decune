@@ -1,0 +1,11 @@
+version = 1
+
+[container_env]
+DOCKER_CONTEXT = "container-only"
+HOME           = "/container/home"
+PATH           = "/opt/tools"
+
+[remote_env]
+DOCKER_HOST = "unix:///container/docker.sock"
+LITERAL     = "  '$HOME'=a=b  \r"
+PATH        = "${containerEnv:PATH}:/remote"

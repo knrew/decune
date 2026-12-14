@@ -37,6 +37,8 @@ crate 間の依存は次の形です。
 - `DockerComposeCli`: `docker compose` の存在確認、`version --short`、必須機能の確認、config/build/up/stop/down/ps/logs/pull 相当の操作。
 - `RuntimeCommand`: コマンド実行、stdout/stderr のキャプチャ、ストリーミング、exit status、タイムアウト、シグナル処理、redaction の共通基盤。
 
+`docker create` と `docker exec` では、コンテナ用の環境変数を匿名の一時ファイルに書き、Docker CLI に `--env-file /dev/fd/<番号>` で渡します。ファイル記述子は対象の子プロセスにだけ引き継ぎます。引数に値を含めず、`decune exec` の標準入力はコンテナ内のコマンドに使えます。
+
 JSON を読む操作は、次の CLI の JSON 出力を serde の型へパースします。
 
 - `docker image inspect --format json` または `docker inspect --format json`
