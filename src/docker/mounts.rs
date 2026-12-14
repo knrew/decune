@@ -695,6 +695,105 @@ mod tests {
     }
 
     #[test]
+    fn mount_conflicts_keep_layer_order_and_reuse_hash() {
+        use crate::config::{
+            ConfigHashInput, ConfigLayer, ConfigMergeInput, config_hash,
+            layer::LayerDevcontainerMetadata, resolve_config,
+        };
+
+        let metadata = |sources: &[&str]| ConfigLayer {
+            devcontainer: Some(LayerDevcontainerMetadata {
+                mounts: sources
+                    .iter()
+                    .map(|source| {
+                        LayerDevcontainerMount::String(format!(
+                            "type=volume,source={source},target=/cache"
+                        ))
+                    })
+                    .collect(),
+                ..LayerDevcontainerMetadata::default()
+            }),
+            ..ConfigLayer::default()
+        };
+        let volume = |source: &str, target: &str, origin| {
+            let toml = format!(
+                r#"
+version = 1
+[[mounts]]
+type = "volume"
+source = "{source}"
+target = "{target}"
+"#
+            );
+            ConfigLayer::from_raw_decune_with_origin(toml::from_str(&toml).unwrap(), origin)
+        };
+        let mut input = ConfigMergeInput {
+            global: Some(volume("global", "/cache", ConfigPathOrigin::Global)),
+            image_metadata: vec![metadata(&["image"])],
+            ..ConfigMergeInput::default()
+        };
+        let root = Path::new("/workspace");
+        let resolve = |input: &ConfigMergeInput, expected: &str| {
+            let config = resolve_config(input.clone());
+            let mounts = config_mount_specs(&config, root, &variables(root)).unwrap();
+            assert_eq!(mounts.len(), 1);
+            assert_eq!(mounts[0].target, "/cache");
+            assert_eq!(mounts[0].source.as_deref(), Some(expected));
+            let mut hash_input = ConfigHashInput::new(&config);
+            hash_input.resolved_mounts = crate::up::mount_hash_inputs(&mounts);
+            config_hash(&hash_input)
+        };
+        resolve(&input, "image");
+        input.feature_metadata.push(metadata(&["feature"]));
+        resolve(&input, "feature");
+        input.devcontainer = Some(metadata(&["devcontainer"]));
+        resolve(&input, "devcontainer");
+        input.project = Some(volume("project", "/./cache", ConfigPathOrigin::Project));
+        let hash = resolve(&input, "project");
+        let flattened = ConfigMergeInput {
+            image_metadata: vec![],
+            feature_metadata: vec![],
+            devcontainer: Some(metadata(&["image", "feature", "devcontainer"])),
+            ..input
+        };
+        assert_eq!(hash, resolve(&flattened, "project"));
+    }
+
+    #[test]
+    fn mount_replacement_still_prepares_each_bind_source() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        let config = ResolvedConfig {
+            devcontainer: crate::config::resolved::ResolvedDevcontainer {
+                mounts: vec![LayerDevcontainerMount::String(
+                    "type=bind,source=first,target=/cache,bind-create-src".to_owned(),
+                )],
+                ..Default::default()
+            },
+            mounts: vec![ResolvedMount {
+                source: Some("second".to_owned()),
+                target: "/./cache".to_owned(),
+                mount_type: MountType::Bind,
+                read_only: false,
+                resolve_symlink: true,
+                create: Some(MountCreate::Directory),
+                origin: ConfigPathOrigin::Project,
+            }],
+            ..ResolvedConfig::default()
+        };
+
+        let mounts = config_mount_specs(&config, root, &variables(root)).unwrap();
+
+        assert!(root.join("first").is_dir());
+        assert!(root.join("second").is_dir());
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(
+            mounts[0].source.as_deref(),
+            root.join("second").canonicalize().unwrap().to_str()
+        );
+    }
+
+    #[test]
     fn resolves_decune_bind_mount_source_path() {
         let workspace = tempfile::tempdir().unwrap();
         let source = workspace.path().join("cache");

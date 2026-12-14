@@ -718,6 +718,8 @@ mod tests {
     fn empty_input_resolves_documented_defaults() {
         let config = resolve_config(ConfigMergeInput::default());
 
+        assert!(config.devcontainer.container_env.is_empty());
+        assert!(config.devcontainer.remote_env.is_empty());
         assert_eq!(config.shell, None);
         assert_eq!(config.features, Vec::new());
         assert_eq!(config.dotfiles, Vec::new());
@@ -861,6 +863,27 @@ REMOTE_PROJECT = ""
                 ("REMOTE_SHARED".to_owned(), "project".to_owned()),
             ])
         );
+    }
+
+    #[test]
+    fn empty_project_values_override_global_and_devcontainer_environment() {
+        let config = resolve_config(ConfigMergeInput {
+            global: Some(env_metadata_layer("GLOBAL", "GLOBAL")),
+            devcontainer: Some(env_metadata_layer("DEVCONTAINER", "DEVCONTAINER")),
+            project: Some(raw_layer(
+                r#"
+version = 1
+[container_env]
+CONTAINER_SHARED = ""
+[remote_env]
+REMOTE_SHARED = ""
+"#,
+            )),
+            ..ConfigMergeInput::default()
+        });
+
+        assert_eq!(config.devcontainer.container_env["CONTAINER_SHARED"], "");
+        assert_eq!(config.devcontainer.remote_env["REMOTE_SHARED"], "");
     }
 
     #[test]
