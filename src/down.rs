@@ -290,7 +290,15 @@ async fn run_remove_workspace(workspace: PathBuf, images: bool, no_confirm: bool
         volumes
             .protect_single_workspace(&client, workspace.id(), &remaining)
             .await?;
-        managed.retain(|name| remaining.contains(name));
+        managed.retain(|name| {
+            let still_managed = remaining.contains(name);
+            if !still_managed && !volumes.protected.contains_key(name) {
+                results
+                    .by_name
+                    .insert(name.clone(), VolumeStatus::CheckOwnership);
+            }
+            still_managed
+        });
     }
 
     remove_compose_containers(&client, &containers, &mut results).await?;
@@ -1273,7 +1281,7 @@ impl ComposeVolumes {
                 VolumeDeclaration::External => VolumeStatus::External,
                 _ if in_use => VolumeStatus::InUse,
                 VolumeDeclaration::Configured if !labeled.contains_key(name) => {
-                    VolumeStatus::Mounted
+                    VolumeStatus::CheckOwnership
                 }
                 VolumeDeclaration::Configured => VolumeStatus::Configured,
                 VolumeDeclaration::Unknown => VolumeStatus::Unknown(owner),
@@ -1290,7 +1298,7 @@ struct VolumeResults {
 }
 
 enum VolumeStatus {
-    Mounted,
+    CheckOwnership,
     InUse,
     OwnershipChanged(String),
     External,
@@ -1320,7 +1328,7 @@ fn mounted_volume_reason(
 impl VolumeResults {
     fn record_mounts<'a>(&mut self, names: impl Iterator<Item = &'a str>) {
         self.by_name
-            .extend(names.map(|name| (name.to_owned(), VolumeStatus::Mounted)));
+            .extend(names.map(|name| (name.to_owned(), VolumeStatus::CheckOwnership)));
     }
 
     async fn remove_managed(
@@ -1369,7 +1377,7 @@ impl VolumeResults {
     async fn report(self, client: &DockerClient, target: Option<&str>) -> Result<()> {
         for (name, status) in self.by_name {
             let reason = match status {
-                VolumeStatus::Mounted => {
+                VolumeStatus::CheckOwnership => {
                     let Some(volume) = client.cli().inspect_volume_if_present(&name).await? else {
                         continue;
                     };
