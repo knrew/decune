@@ -17,7 +17,53 @@ fn root_help_is_displayed() {
         .stdout(predicate::str::contains("clean"))
         .stdout(predicate::str::contains("rebuild"))
         .stdout(predicate::str::contains("exec"))
+        .stdout(predicate::str::contains("--skill"))
         .stderr(predicate::str::is_empty());
+}
+
+#[test]
+fn skill_prints_the_bundled_document_verbatim() -> std::io::Result<()> {
+    let skill =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/decune/SKILL.md"))?;
+    decune()
+        .arg("--skill")
+        .assert()
+        .code(0)
+        .stdout(skill)
+        .stderr(predicate::str::is_empty());
+    Ok(())
+}
+
+#[test]
+fn missing_action_displays_help_on_stderr() {
+    decune()
+        .assert()
+        .code(2)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("Usage: decune"))
+        .stderr(predicate::str::contains("--skill"));
+}
+
+#[test]
+fn conflicting_skill_arguments_and_lone_separator_are_usage_errors() {
+    for args in [
+        &["--skill", "up"][..],
+        &["up", "--skill"],
+        &["--skill", "--skill"],
+        &["--skill", "--unknown"],
+        &["--skill", "--help"],
+        &["--skill", "--version"],
+        &["--help", "--skill"],
+        &["--version", "--skill"],
+        &["--skill", "--"],
+        &["--"],
+    ] {
+        decune()
+            .args(args)
+            .assert()
+            .code(2)
+            .stdout(predicate::str::is_empty());
+    }
 }
 
 #[test]

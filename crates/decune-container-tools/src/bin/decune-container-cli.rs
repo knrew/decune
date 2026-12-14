@@ -16,6 +16,7 @@ use transport::{
     UNAVAILABLE_MESSAGE,
 };
 
+const AGENT_SKILL: &str = include_str!("../../../../skills/decune/SKILL.md");
 const HOST_DAEMON_SOCKET_TARGET: &str = "/run/decune/host-daemon.sock";
 const HOST_DAEMON_SOCKET_ENV: &str = "DECUNE_HOST_DAEMON_SOCKET";
 
@@ -64,36 +65,27 @@ fn execute_with(
         }
     };
 
-    match parsed {
-        ParsedCommand::PrintHelp(command) => {
-            if stdout.write_all(command.text().as_bytes()).is_ok() {
-                EXIT_SUCCESS
-            } else {
-                EXIT_FAILURE
-            }
-        }
-        ParsedCommand::PrintVersion => {
-            if writeln!(stdout, "decune {}", env!("CARGO_PKG_VERSION")).is_ok() {
-                EXIT_SUCCESS
-            } else {
-                EXIT_FAILURE
-            }
-        }
-        ParsedCommand::Query(query) => match query_daemon(socket_path, query) {
-            Ok(success) => {
-                for warning in success.warnings {
-                    if write_prefixed_line(stderr, "Warning: ", &warning).is_err() {
-                        return EXIT_FAILURE;
-                    }
-                }
-                if stdout.write_all(success.output.as_bytes()).is_ok() {
-                    EXIT_SUCCESS
-                } else {
-                    EXIT_FAILURE
+    let output = match parsed {
+        ParsedCommand::PrintHelp(command) => stdout.write_all(command.text().as_bytes()),
+        ParsedCommand::PrintVersion => writeln!(stdout, "decune {}", env!("CARGO_PKG_VERSION")),
+        ParsedCommand::PrintSkill => stdout.write_all(AGENT_SKILL.as_bytes()),
+        ParsedCommand::Query(query) => {
+            let success = match query_daemon(socket_path, query) {
+                Ok(success) => success,
+                Err(error) => return write_query_error(stderr, error),
+            };
+            for warning in success.warnings {
+                if write_prefixed_line(stderr, "Warning: ", &warning).is_err() {
+                    return EXIT_FAILURE;
                 }
             }
-            Err(error) => write_query_error(stderr, error),
-        },
+            stdout.write_all(success.output.as_bytes())
+        }
+    };
+    if output.is_ok() {
+        EXIT_SUCCESS
+    } else {
+        EXIT_FAILURE
     }
 }
 
@@ -138,6 +130,10 @@ mod tests {
             (vec!["--help"], EXIT_SUCCESS),
             (vec!["--help", "status"], EXIT_SUCCESS),
             (vec!["--version"], EXIT_SUCCESS),
+            (vec!["--skill", "status"], EXIT_USAGE),
+            (vec!["--skill", "--skill"], EXIT_USAGE),
+            (vec!["status", "--skill"], EXIT_USAGE),
+            (vec!["ports", "--skill"], EXIT_USAGE),
             (vec!["status", "--json"], EXIT_USAGE),
             (vec!["status", "."], EXIT_USAGE),
             (vec!["ports", "--all"], EXIT_USAGE),
@@ -165,7 +161,45 @@ mod tests {
 
             assert_eq!(exit, expected_exit, "input: {input:?}");
             assert_eq!(connections.get(), 0, "input: {input:?}");
+            if exit == EXIT_USAGE {
+                assert!(stdout.is_empty(), "input: {input:?}");
+            }
         }
+    }
+
+    #[test]
+    fn skill_writes_the_bundled_document_without_querying_the_daemon() {
+        let skill = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/decune/SKILL.md"),
+        )
+        .unwrap_or_else(|error| panic!("failed to read skills/decune/SKILL.md: {error}"));
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit = execute_with(
+            &args(&["--skill"]),
+            Path::new("/unused"),
+            &mut stdout,
+            &mut stderr,
+            |_, _| panic!("--skill must not query the daemon"),
+        );
+
+        assert_eq!(exit, EXIT_SUCCESS);
+        assert_eq!(stdout, skill);
+        assert_eq!(stderr, b"");
+    }
+
+    #[test]
+    fn skill_fails_when_stdout_cannot_be_written() {
+        let mut full = &mut [][..];
+        let exit = execute_with(
+            &args(&["--skill"]),
+            Path::new("/unused"),
+            &mut full,
+            &mut Vec::new(),
+            |_, _| panic!("--skill must not query the daemon"),
+        );
+
+        assert_eq!(exit, EXIT_FAILURE);
     }
 
     #[test]
@@ -188,6 +222,10 @@ mod tests {
     fn help_version_and_host_only_help_write_local_stdout() {
         let cases = [
             (vec!["--help"], "Usage: decune <COMMAND>"),
+            (
+                vec!["--help"],
+                "--skill    Print the agent skill document and exit",
+            ),
             (vec!["--help", "status"], "Usage: decune <COMMAND>"),
             (vec!["help", "status"], "Usage: decune status"),
             (vec!["ports", "--help"], "Usage: decune ports [--json]"),

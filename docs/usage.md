@@ -362,6 +362,28 @@ decune clean --dry-run --json                      # 削除候補を JSON で確
 
 既定では共有 Feature archive cache (`$XDG_CACHE_HOME/decune/features`) を削除しません。対象の判定規則と JSON スキーマの契約は [specification.md 3.8 節](specification.md#38-clean) を参照してください。
 
+## AI エージェント向けスキル
+
+ホストでもコンテナ内でも、次のコマンドで decune に同梱された AI コーディングエージェント向けのスキルを表示できます。
+
+```sh
+decune --skill
+```
+
+リポジトリからインストールするには、次のいずれかを実行します。
+
+- `npx skills add knrew/decune`
+- `gh skill install knrew/decune decune`
+
+手元の decune に同梱されたスキルを使う場合は、エージェントが読み込むディレクトリに保存します。`~/.agents/skills/` を使う場合は次のようにします。
+
+```sh
+mkdir -p ~/.agents/skills/decune
+decune --skill > ~/.agents/skills/decune/SKILL.md
+```
+
+`--skill` の仕様は [ホストの CLI](specification.md#31-共通形式) と [コンテナ内の CLI](specification.md#39-コンテナ内の-decune-cli) を参照してください。
+
 ## decune config
 
 decune config は `devcontainer.json` に重ねるオーバーレイ設定です。個人環境向けの global decune config とワークスペースごとの project decune config があり、複数レイヤーの後勝ちで合成されます。

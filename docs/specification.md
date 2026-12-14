@@ -111,8 +111,11 @@ Docker のエンドポイント、コンテキスト、credential helper、Build
 
 ```text
 decune <COMMAND> [OPTIONS] [WORKSPACE]
+decune --skill
 ```
 
+- `decune --skill` は同梱の Agent Skill 文書 [`skills/decune/SKILL.md`](../skills/decune/SKILL.md) をそのまま stdout に出力し、exit `0` で終了する。Docker、設定ファイル、状態ファイルにアクセスしない読み取り専用のローカル操作とする。
+- `--skill` は単独で指定するトップレベルオプションとする。サブコマンドやほかの引数との併用、`--skill` の重複指定は使い方のエラーとし、exit `2` で終了する。
 - `exec` は、コンテナ内で実行するコマンドを `--` の後ろに取る(`decune exec [WORKSPACE] -- <COMMAND>...`)。
 - `WORKSPACE` を省略し、ほかの方法で対象を指定しない場合はカレントディレクトリを使う。`status` は引数なしで一覧を表示する(3.5 節)。
 - `WORKSPACE` は実在するディレクトリでなければならない。
@@ -422,6 +425,7 @@ container-side tools bundle はコンテナ内 CLI を artifact 名 `decune` と
 - `status --json`、ワークスペースの位置引数(`.` を含む)、`ports --all`、重複する `ports --json` は、ソケットへ接続する前に使い方のエラーとする。
 - `up`、`rebuild`、`exec`、`down`、`remove` / `rm`、`clean` はホスト専用コマンドとしてローカルで拒否する。
 - `--help` / `-h` / `help`、コマンドのヘルプ、`--version` / `-V` はローカル表示とし、ホスト専用コマンドのヘルプはホストで実行するコマンドであることを説明する。ヘルプのオプションは引数を左からパースして到達した時点でローカルのヘルプを表示し、それより前に検出した未知のオプションや重複オプションは使い方のエラーとする。
+- `decune --skill` は decune host daemon のソケットに接続せず、同梱の Agent Skill 文書(3.1 節)をそのまま stdout に出力する。`--skill` に引数を追加した場合は使い方のエラーとし、exit `2` で終了する。
 - 引数なし、未知のコマンド / オプション、UTF-8 でない引数は panic せず使い方のエラーとする。
 
 出力契約:
