@@ -14,6 +14,7 @@ Host-only commands:
           Run these commands on the host
 
 Options:
+      --skill    Print the agent skill document and exit
   -h, --help     Print help
   -V, --version  Print version
 ";
@@ -107,6 +108,7 @@ pub enum ParsedCommand {
     Query(Query),
     PrintHelp(HelpCommand),
     PrintVersion,
+    PrintSkill,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -148,6 +150,10 @@ pub fn parse(args: &[OsString]) -> Result<ParsedCommand, UsageError> {
     match command {
         "--help" | "-h" => Ok(ParsedCommand::PrintHelp(HelpCommand::Root)),
         "--version" | "-V" if args.len() == 1 => Ok(ParsedCommand::PrintVersion),
+        "--skill" if args.len() == 1 => Ok(ParsedCommand::PrintSkill),
+        "--skill" => Err(UsageError::new(
+            "decune --skill does not accept additional arguments inside a container",
+        )),
         "help" => parse_help(&args[1..]),
         "status" => parse_status(&args[1..]),
         "ports" => parse_ports(&args[1..]),
@@ -366,6 +372,20 @@ mod tests {
                     "decune {command} cannot be run inside a container; run it on the host"
                 )),
                 "command: {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn skill_is_a_standalone_local_command() {
+        assert_eq!(parse(&args(&["--skill"])), Ok(ParsedCommand::PrintSkill));
+        for extra in ["status", "--skill", "--help", "--version", "--"] {
+            assert_eq!(
+                parse(&args(&["--skill", extra])),
+                Err(UsageError::new(
+                    "decune --skill does not accept additional arguments inside a container",
+                )),
+                "extra: {extra}"
             );
         }
     }

@@ -1,10 +1,11 @@
 use std::{
     ffi::{OsStr, OsString},
+    io::{self, Write},
     path::PathBuf,
     str::FromStr,
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::{Args, CommandFactory, Parser, Subcommand, error::ErrorKind};
 
 use crate::clean::{CleanOptions, CleanOutputOptions, CleanSafetyOptions, CleanScopeOptions};
@@ -22,15 +23,28 @@ use crate::up::{
 };
 use crate::workspace::WorkspaceId;
 
+const AGENT_SKILL: &str = include_str!("../skills/decune/SKILL.md");
+
 #[derive(Debug, Parser)]
 #[command(
     name = "decune",
     version = env!("DECUNE_DISPLAY_VERSION"),
+    arg_required_else_help = true,
+    args_conflicts_with_subcommands = true,
     about = "Run dev containers from the command line."
 )]
-pub(crate) struct Cli {
+struct Cli {
+    /// Print the agent skill document and exit.
+    #[arg(long)]
+    skill: bool,
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
+}
+
+#[derive(Debug)]
+enum CliAction {
+    Skill,
+    Command(Commands),
 }
 
 #[derive(Debug, Subcommand)]
@@ -279,12 +293,38 @@ pub(crate) async fn run() -> Result<i32> {
         return Ok(0);
     }
 
-    let cli = parse_cli(&args).unwrap_or_else(|error| error.exit());
-    run_cli(cli).await
+    match parse_cli(&args).unwrap_or_else(|error| error.exit()) {
+        CliAction::Skill => {
+            io::stdout()
+                .write_all(AGENT_SKILL.as_bytes())
+                .context("write the agent skill document to stdout")?;
+            Ok(0)
+        }
+        CliAction::Command(command) => run_command(command).await,
+    }
 }
 
-fn parse_cli(args: &[OsString]) -> std::result::Result<Cli, clap::Error> {
-    Cli::try_parse_from(args).map_err(|error| suggest_exec_separator(args, error))
+fn parse_cli(args: &[OsString]) -> std::result::Result<CliAction, clap::Error> {
+    // clap handles `--help` and `--version` immediately and discards a trailing `--`.
+    if args.len() > 2
+        && args
+            .iter()
+            .skip(1)
+            .take_while(|arg| *arg != "--" && arg.as_encoded_bytes().starts_with(b"-"))
+            .any(|arg| arg == "--skill")
+    {
+        return Err(Cli::command().error(
+            ErrorKind::ArgumentConflict,
+            "decune --skill does not accept additional arguments",
+        ));
+    }
+
+    let cli = Cli::try_parse_from(args).map_err(|error| suggest_exec_separator(args, error))?;
+    match cli.command {
+        Some(command) => Ok(CliAction::Command(command)),
+        None if cli.skill => Ok(CliAction::Skill),
+        None => Err(Cli::command().error(ErrorKind::MissingSubcommand, "a command is required")),
+    }
 }
 
 /// Replaces the usage error of `decune exec` without `--` with one that shows where the
@@ -315,8 +355,8 @@ fn suggest_exec_separator(args: &[OsString], error: clap::Error) -> clap::Error 
     )
 }
 
-async fn run_cli(cli: Cli) -> Result<i32> {
-    match cli.command {
+async fn run_command(command: Commands) -> Result<i32> {
+    match command {
         Commands::Up(args) => run_up(args).await,
         Commands::Rebuild(args) => run_rebuild(args).await,
         Commands::Exec(args) => run_exec(args).await,
@@ -645,13 +685,13 @@ where
 mod tests {
     use std::path::PathBuf;
 
+    use anyhow::{Context as _, ensure};
     use clap::{CommandFactory, Parser, error::ErrorKind};
 
-    use super::Cli;
     use super::{
-        Commands, PortProtocol, RemoveOptions, RemoveTarget, WorkspaceTarget, cli_config_layer,
-        is_standalone_version_request, parse_cli, rebuild_up_options_from_args,
-        reject_detached_cli_ports,
+        AGENT_SKILL, Cli, CliAction, Commands, PortProtocol, RemoveOptions, RemoveTarget,
+        WorkspaceTarget, cli_config_layer, is_standalone_version_request, parse_cli,
+        rebuild_up_options_from_args, reject_detached_cli_ports,
     };
 
     #[test]
@@ -676,7 +716,7 @@ mod tests {
         ]));
     }
 
-    fn parse_args(args: &[&str]) -> Result<Cli, clap::Error> {
+    fn parse_args(args: &[&str]) -> Result<CliAction, clap::Error> {
         let args = std::iter::once("decune")
             .chain(args.iter().copied())
             .map(std::ffi::OsString::from)
@@ -684,8 +724,79 @@ mod tests {
         parse_cli(&args)
     }
 
+    #[test]
+    fn skill_is_a_standalone_action() {
+        assert!(matches!(parse_args(&["--skill"]), Ok(CliAction::Skill)));
+    }
+
+    #[test]
+    fn missing_or_conflicting_actions_are_usage_errors() {
+        for input in [
+            &[][..],
+            &["--"],
+            &["--skill", "up"],
+            &["--skill", "--skill"],
+            &["up", "--skill"],
+            &["--skill", "--unknown"],
+        ] {
+            assert!(
+                parse_args(input).is_err_and(|error| error.exit_code() == 2),
+                "input: {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_skill_has_yaml_frontmatter_and_one_final_newline() -> anyhow::Result<()> {
+        fn unquote(value: &str) -> &str {
+            let trimmed = value.trim();
+            trimmed
+                .strip_prefix('"')
+                .and_then(|inner| inner.strip_suffix('"'))
+                .or_else(|| {
+                    trimmed
+                        .strip_prefix('\'')
+                        .and_then(|inner| inner.strip_suffix('\''))
+                })
+                .unwrap_or(trimmed)
+                .trim()
+        }
+
+        let (frontmatter, _) = AGENT_SKILL
+            .strip_prefix("---\n")
+            .and_then(|document| document.split_once("\n---\n"))
+            .context("expected YAML frontmatter in SKILL.md")?;
+        let mut name = None;
+        let mut description = None;
+        let mut license = None;
+        for line in frontmatter.lines() {
+            if let Some(value) = line.strip_prefix("name:") {
+                name = Some(unquote(value));
+            } else if let Some(value) = line.strip_prefix("description:") {
+                description = Some(unquote(value));
+            } else if let Some(value) = line.strip_prefix("license:") {
+                license = Some(unquote(value));
+            }
+        }
+        ensure!(name == Some("decune"), "expected name: decune");
+        ensure!(
+            description.is_some_and(|text| (1..=1024).contains(&text.chars().count())),
+            "expected a nonempty skill description within 1024 characters"
+        );
+        ensure!(license == Some("MIT"), "expected license: MIT");
+        ensure!(
+            AGENT_SKILL.lines().count() <= 500,
+            "SKILL.md must stay concise (<= 500 lines)"
+        );
+        ensure!(
+            AGENT_SKILL.ends_with('\n') && !AGENT_SKILL.ends_with("\n\n"),
+            "SKILL.md must end with exactly one newline"
+        );
+        Ok(())
+    }
+
     fn exec_args(args: &[&str]) -> super::ExecArgs {
-        let Commands::Exec(args) = parse_args(args).unwrap().command else {
+        let Ok(CliAction::Command(Commands::Exec(args))) = parse_args(args) else {
             panic!("expected exec command");
         };
         args
@@ -699,6 +810,13 @@ mod tests {
 
         assert_eq!(args.workspace, PathBuf::from("."));
         assert_eq!(args.command, ["ls", "-la", "--", "--help"]);
+    }
+
+    #[test]
+    fn exec_forwards_the_skill_flag_after_the_separator() {
+        let args = exec_args(&["exec", "--", "decune", "--skill"]);
+
+        assert_eq!(args.command, ["decune", "--skill"]);
     }
 
     // The workspace is the one positional argument before `--`.
@@ -785,7 +903,7 @@ mod tests {
             "workspace",
         ]);
 
-        let Commands::Up(args) = cli.command else {
+        let Some(Commands::Up(args)) = cli.command else {
             panic!("expected up command");
         };
 
@@ -845,7 +963,7 @@ mod tests {
             "0.0.0.0:8081:5173",
         ]);
 
-        let Commands::Up(args) = cli.command else {
+        let Some(Commands::Up(args)) = cli.command else {
             panic!("expected up command");
         };
 
@@ -880,7 +998,7 @@ mod tests {
             "[2001:db8::1]:8080:3000/tcp",
         ]);
 
-        let Commands::Up(args) = cli.command else {
+        let Some(Commands::Up(args)) = cli.command else {
             panic!("expected up command");
         };
 
@@ -915,7 +1033,7 @@ mod tests {
             "8080:80",
         ]);
 
-        let Commands::Rebuild(args) = cli.command else {
+        let Some(Commands::Rebuild(args)) = cli.command else {
             panic!("expected rebuild command");
         };
 
@@ -940,7 +1058,7 @@ mod tests {
     #[test]
     fn rebuild_update_features_is_passed_to_up_options() {
         let cli = Cli::parse_from(["decune", "rebuild", "--update-features"]);
-        let Commands::Rebuild(args) = cli.command else {
+        let Some(Commands::Rebuild(args)) = cli.command else {
             panic!("expected rebuild command");
         };
 
@@ -952,7 +1070,7 @@ mod tests {
     #[test]
     fn rebuild_no_global_config_is_passed_to_up_options() {
         let cli = Cli::parse_from(["decune", "rebuild", "--no-global-config"]);
-        let Commands::Rebuild(args) = cli.command else {
+        let Some(Commands::Rebuild(args)) = cli.command else {
             panic!("expected rebuild command");
         };
 
@@ -964,7 +1082,7 @@ mod tests {
     #[test]
     fn rebuild_no_auto_forward_disables_auto_ports() {
         let cli = Cli::parse_from(["decune", "rebuild", "--no-auto-forward"]);
-        let Commands::Rebuild(args) = cli.command else {
+        let Some(Commands::Rebuild(args)) = cli.command else {
             panic!("expected rebuild command");
         };
 
@@ -1007,7 +1125,7 @@ mod tests {
             "--no-auto-forward",
             "--automatic-published-port-relocation",
         ]);
-        let Commands::Up(args) = cli.command else {
+        let Some(Commands::Up(args)) = cli.command else {
             panic!("expected up command");
         };
 
@@ -1023,7 +1141,7 @@ mod tests {
     #[test]
     fn parses_ports_options() {
         let cli = Cli::parse_from(["decune", "ports", "--json", "workspace"]);
-        let Commands::Ports(args) = cli.command else {
+        let Some(Commands::Ports(args)) = cli.command else {
             panic!("expected ports command");
         };
 
@@ -1034,7 +1152,7 @@ mod tests {
     #[test]
     fn rebuild_detach_allows_no_auto_forward_without_manual_ports() {
         let cli = Cli::parse_from(["decune", "rebuild", "--detach", "--no-auto-forward"]);
-        let Commands::Rebuild(args) = cli.command else {
+        let Some(Commands::Rebuild(args)) = cli.command else {
             panic!("expected rebuild command");
         };
 
@@ -1046,7 +1164,7 @@ mod tests {
     #[test]
     fn detached_cli_ports_are_rejected() {
         let cli = Cli::parse_from(["decune", "up", "--detach", "-p", "3000"]);
-        let Commands::Up(args) = cli.command else {
+        let Some(Commands::Up(args)) = cli.command else {
             panic!("expected up command");
         };
 
@@ -1056,7 +1174,7 @@ mod tests {
     }
 
     fn parse_remove_options(args: &[&str]) -> RemoveOptions {
-        let Commands::Remove(args) = Cli::parse_from(args).command else {
+        let Some(Commands::Remove(args)) = Cli::parse_from(args).command else {
             panic!("expected remove command");
         };
         args.into()
@@ -1065,7 +1183,7 @@ mod tests {
     #[test]
     fn parses_down_and_remove_options() {
         let down = Cli::parse_from(["decune", "down", "--timeout", "20", "workspace"]);
-        let Commands::Down(down_args) = down.command else {
+        let Some(Commands::Down(down_args)) = down.command else {
             panic!("expected down command");
         };
 
@@ -1099,7 +1217,7 @@ mod tests {
     fn parses_workspace_id_for_down_remove_and_rm() {
         let id = "123456abcdef";
         let cli = Cli::parse_from(["decune", "down", "--workspace-id", id, "--timeout", "20"]);
-        let Commands::Down(args) = cli.command else {
+        let Some(Commands::Down(args)) = cli.command else {
             panic!("expected down command");
         };
         let WorkspaceTarget::Id(parsed) = WorkspaceTarget::from(args.selector) else {
@@ -1185,7 +1303,7 @@ mod tests {
             "--json",
             "--include-feature-cache",
         ]);
-        let Commands::Clean(args) = cli.command else {
+        let Some(Commands::Clean(args)) = cli.command else {
             panic!("expected clean command");
         };
 
@@ -1222,7 +1340,7 @@ mod tests {
     #[test]
     fn down_and_remove_default_to_current_directory() {
         let cli = Cli::parse_from(["decune", "down"]);
-        let Commands::Down(args) = cli.command else {
+        let Some(Commands::Down(args)) = cli.command else {
             panic!("expected down command");
         };
 
