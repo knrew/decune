@@ -54,12 +54,21 @@ if [ "${1:-}" = rm ]; then
 fi
 if [ "${1:-}" = volume ] && [ "${2:-}" = ls ]; then
   case "$*" in
-    *"label=decune.managed=true"*) printf 'external-data\nexisting-cache\n' ;;
+    *"label=decune.managed=true"*)
+      printf 'external-data\nexisting-cache\n'
+      if [ -z "$DECUNE_FAKE_COMPOSE_FAILURE" ] && [ ! -f "$DECUNE_FAKE_COMMAND_LOG" ]; then
+        printf 'replaced-data\n'
+      fi
+      ;;
     *"label=com.docker.compose.project="*) printf 'existing-cache\n' ;;
   esac
   exit 0
 fi
 if [ "${1:-}" = volume ] && [ "${2:-}" = inspect ]; then
+  if [ "$4" = replaced-data ] && [ ! -f "$DECUNE_FAKE_COMMAND_LOG" ]; then
+    printf '[{"Name":"replaced-data","Labels":{"decune.managed":"true","decune.workspace_id":"%s"}}]\n' "$DECUNE_FAKE_WORKSPACE_ID"
+    exit 0
+  fi
   printf '[{"Name":"%s"}]\n' "$4"
   exit 0
 fi
