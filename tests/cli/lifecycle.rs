@@ -1205,7 +1205,7 @@ fn up_detach_reexpands_and_redacts_decune_config_remote_env() {
 
 #[rstest::rstest]
 #[case::plain("")]
-#[case::trailing_newline("\n")]
+#[case::trailing_carriage_return("\r")]
 fn up_detach_redacts_remote_env_in_post_create_failure(#[case] suffix: &str) {
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
@@ -1615,7 +1615,7 @@ fn assert_user_env_probe_warning_omits_stdout_and_secrets(stderr: &str) {
 // secret-sensitive values in the stderr tail.
 #[rstest::rstest]
 #[case::plain("")]
-#[case::trailing_newline("\n")]
+#[case::trailing_carriage_return("\r")]
 fn up_detach_user_env_probe_failure_warning_omits_stdout_and_redacts_secrets(#[case] suffix: &str) {
     let workspace = support::TempWorkspace::new().unwrap();
     workspace

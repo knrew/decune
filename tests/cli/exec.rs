@@ -482,7 +482,7 @@ fn exec_warns_and_runs_the_command_when_user_env_probe_fails() {
 // including a key that remoteEnv does not reference.
 #[rstest::rstest]
 #[case::plain("")]
-#[case::trailing_newline("\n")]
+#[case::trailing_carriage_return("\r")]
 fn exec_user_env_probe_failure_warning_omits_stdout_and_redacts_secrets(#[case] suffix: &str) {
     let workspace =
         ExecWorkspace::from_fixture("cli/workspaces/lifecycle/user-env-probe-failure-output");
