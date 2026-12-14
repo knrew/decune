@@ -301,7 +301,7 @@ async fn run_remove_workspace(workspace: PathBuf, images: bool, no_confirm: bool
         .await?;
     remove_compose_networks(&client, &fallback_projects).await?;
     results
-        .remove_managed(&client, volumes.removable(&managed))
+        .remove_managed(&client, workspace.id(), volumes.removable(&managed))
         .await?;
 
     finish_path_removal(
@@ -538,7 +538,11 @@ async fn run_remove_by_labels(
             .iter()
             .any(|name| retry_projects.contains(name.as_str()));
         results
-            .remove_managed(&client, volumes.removable(&plan.volumes))
+            .remove_managed(
+                &client,
+                &plan.workspace_id,
+                volumes.removable(&plan.volumes),
+            )
             .await?;
         remove_workspace_plan(&client, plan, keep_state).await?;
     }
@@ -1288,6 +1292,7 @@ struct VolumeResults {
 enum VolumeStatus {
     Mounted,
     InUse,
+    OwnershipChanged(String),
     External,
     Configured,
     Unknown(Option<String>),
@@ -1318,14 +1323,42 @@ impl VolumeResults {
             .extend(names.map(|name| (name.to_owned(), VolumeStatus::Mounted)));
     }
 
-    async fn remove_managed(&mut self, client: &DockerClient, names: BTreeSet<&str>) -> Result<()> {
+    async fn remove_managed(
+        &mut self,
+        client: &DockerClient,
+        workspace_id: &str,
+        names: BTreeSet<&str>,
+    ) -> Result<()> {
+        let cli = client.cli();
         for name in names {
-            match client.cli().remove_volume(name).await? {
+            self.by_name.remove(name);
+            let in_use = cli.volume_in_use(name).await?;
+            let Some(volume) = cli.inspect_volume_if_present(name).await? else {
+                continue;
+            };
+            if volume.name.as_deref() != Some(name) {
+                bail!("Failed to inspect Docker volume: {name}. Missing or mismatched name");
+            }
+            if volume.is_anonymous() {
+                continue;
+            }
+            let labels = volume.labels.as_ref();
+            if labels.and_then(managed_workspace_id_from_labels).as_deref() != Some(workspace_id) {
+                let reason = mounted_volume_reason(labels, Some(workspace_id));
+                self.by_name
+                    .insert(name.to_owned(), VolumeStatus::OwnershipChanged(reason));
+                continue;
+            }
+            let removal = if in_use {
+                VolumeRemoval::InUse
+            } else {
+                cli.remove_volume(name).await?
+            };
+            match removal {
                 VolumeRemoval::InUse => {
                     self.by_name.insert(name.to_owned(), VolumeStatus::InUse);
                 }
                 VolumeRemoval::Removed => {
-                    self.by_name.remove(name);
                     ui::done(&format!("Removed Docker volume: {name}"));
                 }
             }
@@ -1345,6 +1378,7 @@ impl VolumeResults {
                     }
                     mounted_volume_reason(volume.labels.as_ref(), target)
                 }
+                VolumeStatus::OwnershipChanged(reason) => reason,
                 VolumeStatus::External => {
                     "the current Compose configuration declares it external".to_owned()
                 }
