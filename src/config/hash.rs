@@ -550,16 +550,10 @@ fn write_config_features(writer: &mut CanonicalWriter, config: &ResolvedConfig) 
 }
 
 fn write_config_dotfiles(writer: &mut CanonicalWriter, config: &ResolvedConfig) {
-    if config.dotfile_entries.is_empty() {
-        writer.seq(config.dotfiles.iter(), write_enabled_dotfile);
-    } else {
-        writer.seq(config.dotfile_entries.iter(), |writer, entry| match entry {
-            ResolvedDotfileEntry::Enabled(dotfile) => {
-                write_enabled_dotfile(writer, dotfile);
-            }
-            ResolvedDotfileEntry::Disabled(dotfile) => write_disabled_dotfile(writer, dotfile),
-        });
-    }
+    writer.seq(config.dotfiles.iter(), |writer, entry| match entry {
+        ResolvedDotfileEntry::Enabled(dotfile) => write_enabled_dotfile(writer, dotfile),
+        ResolvedDotfileEntry::Disabled(dotfile) => write_disabled_dotfile(writer, dotfile),
+    });
 }
 
 fn write_disabled_dotfile(writer: &mut CanonicalWriter, dotfile: &ResolvedDotfileDisable) {

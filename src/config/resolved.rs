@@ -20,8 +20,7 @@ use crate::runtime::compose_isolation::{COMPOSE_CLONE_ISOLATION_INVALID, Ipv4Cid
 pub(crate) struct ResolvedConfig {
     pub(crate) shell: Option<String>,
     pub(crate) features: Vec<ResolvedFeature>,
-    pub(crate) dotfile_entries: Vec<ResolvedDotfileEntry>,
-    pub(crate) dotfiles: Vec<ResolvedDotfile>,
+    pub(crate) dotfiles: Vec<ResolvedDotfileEntry>,
     pub(crate) mounts: Vec<ResolvedMount>,
     pub(crate) ports: ResolvedPorts,
     pub(crate) compose: ResolvedCompose,
@@ -68,6 +67,15 @@ pub(crate) struct ResolvedDotfile {
 pub(crate) enum ResolvedDotfileEntry {
     Enabled(ResolvedDotfile),
     Disabled(ResolvedDotfileDisable),
+}
+
+impl ResolvedDotfileEntry {
+    pub(crate) fn target(&self) -> &str {
+        match self {
+            Self::Enabled(dotfile) => &dotfile.target,
+            Self::Disabled(dotfile) => &dotfile.target,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

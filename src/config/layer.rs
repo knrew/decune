@@ -304,7 +304,6 @@ impl LayerFeature {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LayerDotfile {
-    pub(crate) enabled: bool,
     pub(crate) source: Option<String>,
     pub(crate) target: String,
     pub(crate) read_only: bool,
@@ -316,8 +315,7 @@ pub(crate) struct LayerDotfile {
 impl LayerDotfile {
     fn from_raw(raw: RawDotfileConfig, origin: ConfigPathOrigin) -> Self {
         Self {
-            enabled: raw.enabled.unwrap_or(true),
-            source: raw.source,
+            source: raw.source.filter(|_| raw.enabled.unwrap_or(true)),
             target: raw.target,
             read_only: raw.read_only.unwrap_or(true),
             resolve_symlink: raw.resolve_symlink.unwrap_or(true),
