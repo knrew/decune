@@ -2806,6 +2806,9 @@ fn compose_remove_falls_back_to_labels_when_generated_override_is_stale() {
         .success()
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains(
+            "Could not identify Docker Compose volumes for project",
+        ))
+        .stderr(predicate::str::contains(
             "Falling back to Docker labels because Docker Compose project removal failed",
         ))
         .stderr(predicate::str::contains(
@@ -2825,7 +2828,8 @@ fn compose_remove_falls_back_to_labels_when_generated_override_is_stale() {
     let commands = fs::read_to_string(command_log).unwrap();
     assert!(commands.contains("compose"));
     assert!(commands.contains(&generated_override.display().to_string()));
-    assert!(commands.contains("down --volumes --remove-orphans"));
+    assert!(commands.contains("down --remove-orphans"), "{commands}");
+    assert!(!commands.contains("down --volumes"), "{commands}");
     assert!(commands.contains("rm --force --volumes compose-primary-id"));
     assert!(commands.contains("rm --force --volumes compose-sidecar-id"));
     assert!(!commands.contains("volume rm"));

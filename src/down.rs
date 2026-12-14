@@ -236,7 +236,7 @@ async fn plan_path_removal(
     let managed = workspace_volumes(client, workspace.id()).await?;
     if let Some(plan) = &plan {
         push_unique(&mut projects, plan.project.project_name.clone());
-        volumes.record_config(compose, plan).await;
+        volumes.record_config(compose, plan).await?;
     }
     let containers = volumes.collect_projects(client, &projects).await?;
     Ok(PathRemovalPlan {
@@ -279,8 +279,7 @@ async fn run_remove_workspace(workspace: PathBuf, images: bool, no_confirm: bool
     if let Some(plan) = plan {
         remove_generated_images |= plan.cleanup.workspace.remove_generated_images;
         results.record_mounts(containers.iter().flat_map(mounted_volumes));
-        let volumes_approved = no_confirm || !volumes.config_failed;
-        let remove_volumes = plan.cleanup.compose.remove_volumes && volumes_approved;
+        let remove_volumes = plan.cleanup.compose.remove_volumes && !volumes.config_failed;
         remove_compose_project(&compose, plan, remove_volumes, &mut fallback_projects).await;
         // Even a failed down can have removed some containers and volumes.
         containers = volumes
@@ -1040,7 +1039,7 @@ async fn project_volumes(client: &DockerClient, project: &str) -> Result<Vec<Str
         .with_context(|| format!("Failed to list Docker Compose volumes for project: {project}"))
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum VolumeDeclaration {
     #[default]
     Unknown,
@@ -1055,16 +1054,27 @@ struct ComposeVolumes {
 }
 
 impl ComposeVolumes {
-    async fn record_config(&mut self, compose: &DockerComposeCli, plan: &ComposeLifecyclePlan) {
+    async fn record_config(
+        &mut self,
+        compose: &DockerComposeCli,
+        plan: &ComposeLifecyclePlan,
+    ) -> Result<()> {
         match compose.config_output(&plan.project).await {
             Ok(config) => {
                 for (key, volume) in config.model.volumes() {
                     let name = volume.name.as_ref().unwrap_or(key);
-                    let declaration = self.protected.entry(name.clone()).or_default();
-                    if volume.external.is_external() {
-                        *declaration = VolumeDeclaration::External;
-                    } else if !matches!(declaration, VolumeDeclaration::External) {
-                        *declaration = VolumeDeclaration::Configured;
+                    let declaration = if volume.external.is_external() {
+                        VolumeDeclaration::External
+                    } else {
+                        VolumeDeclaration::Configured
+                    };
+                    let recorded = self.protected.entry(name.clone()).or_insert(declaration);
+                    if *recorded != declaration {
+                        bail!(
+                            "Docker Compose project {} has conflicting external settings for volume {name}. \
+                             To keep it, set external: true on every key that refers to it.",
+                            plan.project.project_name
+                        );
                     }
                 }
             }
@@ -1076,6 +1086,7 @@ impl ComposeVolumes {
                 self.config_failed = true;
             }
         }
+        Ok(())
     }
 
     async fn collect_projects(
@@ -1224,7 +1235,7 @@ impl ComposeVolumes {
         };
         // Compose reads its files again for down, after the user has reviewed the names.
         let mut current = Self::default();
-        current.record_config(compose, plan).await;
+        current.record_config(compose, plan).await?;
         if current.config_failed
             || current
                 .protected
