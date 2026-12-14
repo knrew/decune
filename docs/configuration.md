@@ -54,6 +54,8 @@ TOML ではテーブルを開始すると、次のテーブル見出しまでの
 
 `${localEnv:...}` 由来の値は、`devcontainer.json` の `containerEnv` / `remoteEnv` と同じように secret-sensitive value として追跡され、`[remote_env]` の `${containerEnv:...}` を介した参照でもこの追跡を引き継ぎます。ただし、`container_env` の実値はコンテナ内プロセスや Docker inspect から見えます。decune config とコンテナ環境は秘密情報の保存先として保証されません。
 
+`userEnvProbe` の警告や lifecycle command のエラーでは、末尾に改行がある値も含めて、追跡した値を伏せてから出力を抜粋します。詳しくは [specification.md 12.2 節](specification.md#122-外部コマンド実行と-redaction)を参照してください。
+
 `decune exec` では、状態に記録した secret-sensitive な `containerEnv` のキーについて、その値の全体だけを伏せます。`"Bearer ${localEnv:TOKEN}"` のように組み合わせた値では、`${localEnv:...}` 由来の部分文字列だけが単独で出た場合は伏せません。詳しいスキーマ、展開タイミング、reuse hash の扱いは [specification.md 5.17 節](specification.md#517-container_env--remote_env)と [6 章](specification.md#6-変数展開とパス解決)を参照してください。
 
 ## `[features]`

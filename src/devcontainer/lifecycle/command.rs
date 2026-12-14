@@ -258,32 +258,9 @@ pub(in crate::devcontainer::lifecycle) fn ensure_lifecycle_success(
     }
 
     bail!(
-        "Lifecycle stage {stage_name} failed: command `{}` exited with exit code {}. stdout tail: `{}` stderr tail: `{}`",
-        redact_values(&command_display(command), redactions),
-        output.exit_code,
-        redact_values(&output_tail(&output.stdout), redactions),
-        redact_values(&output_tail(&output.stderr), redactions),
+        "Lifecycle stage {stage_name} failed: {}",
+        output.failure_details(command, redactions),
     );
-}
-
-fn command_display(command: &[String]) -> String {
-    command.join(" ")
-}
-
-fn output_tail(output: &[u8]) -> String {
-    const MAX_TAIL_BYTES: usize = 4096;
-
-    let start = output.len().saturating_sub(MAX_TAIL_BYTES);
-    String::from_utf8_lossy(&output[start..]).trim().to_owned()
-}
-
-fn redact_values(value: &str, redactions: &[String]) -> String {
-    redactions
-        .iter()
-        .filter(|secret| !secret.is_empty())
-        .fold(value.to_owned(), |redacted, secret| {
-            redacted.replace(secret, "[REDACTED]")
-        })
 }
 
 #[cfg(test)]
