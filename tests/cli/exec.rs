@@ -969,25 +969,7 @@ fn exec_only_inspects_the_target_and_runs_the_command() {
 
 #[test]
 fn exec_keeps_container_and_remote_env_out_of_the_host_docker_cli() {
-    let workspace = ExecWorkspace::new();
-    workspace.write_file(
-        ".devcontainer.json",
-        r#"{ "image": "alpine:3.20", "userEnvProbe": "none" }"#,
-    );
-    workspace.write_file(
-        ".decune/config.toml",
-        r#"version = 1
-[container_env]
-HOME = "/container/home"
-PATH = "/opt/tools"
-DOCKER_CONTEXT = "container-only"
-[remote_env]
-PATH = "${containerEnv:PATH}:/remote"
-DOCKER_HOST = "unix:///container/docker.sock"
-LITERAL = "  '$HOME'=a=b  \r"
-"#,
-    );
-
+    let workspace = ExecWorkspace::from_fixture("cli/workspaces/exec/docker-cli-env");
     workspace.run(|workspace| {
         workspace.up_detach();
         workspace

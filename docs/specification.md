@@ -97,7 +97,7 @@ Docker のエンドポイント、コンテキスト、credential helper、Build
 
 コンテナの環境変数(`containerEnv`、`remoteEnv`、userEnvProbe の結果)は、ホストで起動する `docker create` と `docker exec` のプロセス環境に設定しない。実行ファイルの検索にはホストの `PATH` を使い、Docker の設定と接続先はホストの `HOME` や `DOCKER_CONTEXT` などに従う。
 
-`docker create` と `docker exec` には環境変数を 1 行に 1 件ずつ渡す。名前が空、`#` で始まる、空白文字・`=`・NUL のいずれかを含む、または値が LF か NUL を含む場合は、値を表示せずにエラーにする。値の中の空白、`=`、引用符、CR はそのまま渡す。
+`docker create` と `docker exec` には環境変数を 1 行に 1 件ずつ渡す。名前が空、`#` で始まる、空白文字・`=`・NUL のいずれかを含む、または値が LF か NUL を含む場合は、値を表示せずにエラーにする。値の中の空白、`=`、引用符、CR はそのまま渡す。1 件の長さには Docker CLI の `--env-file` の上限が適用される。Docker CLI 29.10.0 では、`名前=値` と行末の CRLF を合わせて 65,536 バイトまで渡せる。
 
 ### 2.4 Podman 互換性
 
