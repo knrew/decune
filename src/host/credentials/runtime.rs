@@ -10,7 +10,6 @@ use crate::{
     config::resolved::ResolvedConfig,
     docker::{
         exec::{ExecCommandSpec, exec_capture},
-        mounts::DockerMountSpec,
         user::ResolvedRemoteUser,
     },
     ui,
@@ -32,21 +31,7 @@ pub(crate) const GITHUB_CLI_CONFIG_TARGET: &str = "/run/decune/gh";
 pub(crate) const SSH_AGENT_SOCKET_TARGET: &str = "/run/decune/ssh-agent.sock";
 
 pub(crate) struct GitCredentialRuntime {
-    pub(super) mounts: Vec<DockerMountSpec>,
     pub(super) cleanup_paths: Vec<PathBuf>,
-}
-
-impl GitCredentialRuntime {
-    pub(crate) const fn empty() -> Self {
-        Self {
-            mounts: Vec::new(),
-            cleanup_paths: Vec::new(),
-        }
-    }
-
-    pub(crate) fn mounts(&self) -> &[DockerMountSpec] {
-        &self.mounts
-    }
 }
 
 impl Drop for GitCredentialRuntime {
@@ -59,32 +44,7 @@ impl Drop for GitCredentialRuntime {
 
 #[derive(Debug)]
 pub(crate) struct GithubCliRuntime {
-    pub(super) mounts: Vec<DockerMountSpec>,
-    pub(super) container_env: BTreeMap<String, String>,
     pub(super) token_file: Option<PathBuf>,
-}
-
-impl GithubCliRuntime {
-    pub(crate) const fn empty() -> Self {
-        Self {
-            mounts: Vec::new(),
-            container_env: BTreeMap::new(),
-            token_file: None,
-        }
-    }
-
-    pub(crate) fn mounts(&self) -> &[DockerMountSpec] {
-        &self.mounts
-    }
-
-    pub(crate) const fn container_env(&self) -> &BTreeMap<String, String> {
-        &self.container_env
-    }
-
-    #[cfg(test)]
-    pub(crate) fn token_file(&self) -> Option<&Path> {
-        self.token_file.as_deref()
-    }
 }
 
 impl Drop for GithubCliRuntime {
@@ -121,29 +81,6 @@ pub(super) fn cleanup_github_cli_token_file_best_effort(path: &Path) {
             "Failed to remove GitHub CLI token file: {}. Remove it manually: {error}",
             path.display()
         )),
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct SshAgentRuntime {
-    pub(super) mounts: Vec<DockerMountSpec>,
-    pub(super) container_env: BTreeMap<String, String>,
-}
-
-impl SshAgentRuntime {
-    pub(crate) const fn empty() -> Self {
-        Self {
-            mounts: Vec::new(),
-            container_env: BTreeMap::new(),
-        }
-    }
-
-    pub(crate) fn mounts(&self) -> &[DockerMountSpec] {
-        &self.mounts
-    }
-
-    pub(crate) const fn container_env(&self) -> &BTreeMap<String, String> {
-        &self.container_env
     }
 }
 

@@ -13,6 +13,7 @@ use crate::{
         container::ContainerInspect,
         dotfiles::materialize_dotfile_skeletons,
         image::{PullPolicy, ensure_image, image_container_tool_platform},
+        mounts::DockerMountSpec,
         ports::HostPortReservation,
         resource::{COMPOSE_NETWORK_LABEL, compose_project_name_from_labels},
     },
@@ -239,7 +240,7 @@ async fn fast_path_existing_container_decision(
         containers: input.existing_compose_containers,
         project_containers: input.existing_compose_project_containers,
         expected_config_hash: &plan.resources.config_hash,
-        mount_policy: credentials.mount_policy(),
+        required_mounts: &credentials.required_mounts,
         rebuild: input.options.reuse.rebuild,
         existing_project_published_ports: input.existing_project_published_ports,
         published_port_plan,
@@ -382,7 +383,7 @@ struct ComposeExistingContainerDecisionInput<'a> {
     containers: &'a [UpContainerSummary],
     project_containers: &'a [UpContainerSummary],
     expected_config_hash: &'a str,
-    mount_policy: &'a existing::CredentialRuntimeMountPolicy,
+    required_mounts: &'a [DockerMountSpec],
     rebuild: bool,
     existing_project_published_ports: &'a [ComposePublishedPortReservation],
     published_port_plan: &'a ComposePublishedPortPlan,
@@ -432,7 +433,7 @@ fn decide_existing_compose_container(
     let decision = decide_existing_container(
         input.containers,
         input.expected_config_hash,
-        input.mount_policy,
+        input.required_mounts,
         input.rebuild,
     )?;
     if !matches!(
@@ -1244,7 +1245,7 @@ async fn compose_start_run_options(
         containers: &context.existing_compose_containers,
         project_containers: &context.existing_compose_project_containers,
         expected_config_hash: &plan.resources.config_hash,
-        mount_policy: credentials.mount_policy(),
+        required_mounts: &credentials.required_mounts,
         rebuild: options.reuse.rebuild,
         existing_project_published_ports: &context.existing_project_published_ports,
         published_port_plan,
@@ -1602,7 +1603,7 @@ pub(super) async fn validate_compose_canonical_model(plan: &UpPlan) -> Result<()
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{mount_policy, reusable_container, up_options_for_fast_path};
+    use super::super::test_support::{reusable_container, up_options_for_fast_path};
     use super::*;
     use crate::runtime::compose_ports::{
         ComposePublishedPortAllocationReason, ComposePublishedPortPlanEntryType,
@@ -1671,12 +1672,11 @@ mod tests {
             entries: vec![plan_entry(18300, 18301)],
         };
 
-        let policy = mount_policy(&[]);
         let decision = decide_existing_compose_container(&ComposeExistingContainerDecisionInput {
             containers: std::slice::from_ref(&container),
             project_containers: std::slice::from_ref(&container),
             expected_config_hash: "stable-hash",
-            mount_policy: &policy,
+            required_mounts: &[],
             rebuild: false,
             existing_project_published_ports: &existing,
             published_port_plan: &plan,
@@ -1703,12 +1703,11 @@ mod tests {
             entries: vec![plan_entry(18300, 18300)],
         };
 
-        let policy = mount_policy(&[]);
         let decision = decide_existing_compose_container(&ComposeExistingContainerDecisionInput {
             containers: std::slice::from_ref(&container),
             project_containers: std::slice::from_ref(&container),
             expected_config_hash: "stable-hash",
-            mount_policy: &policy,
+            required_mounts: &[],
             rebuild: false,
             existing_project_published_ports: &existing,
             published_port_plan: &plan,
@@ -1740,12 +1739,11 @@ mod tests {
             entries: vec![entry],
         };
 
-        let policy = mount_policy(&[]);
         let decision = decide_existing_compose_container(&ComposeExistingContainerDecisionInput {
             containers: std::slice::from_ref(&container),
             project_containers: std::slice::from_ref(&container),
             expected_config_hash: "stable-hash",
-            mount_policy: &policy,
+            required_mounts: &[],
             rebuild: false,
             existing_project_published_ports: &[existing_binding],
             published_port_plan: &plan,
@@ -1775,12 +1773,11 @@ mod tests {
             entries: vec![entry],
         };
 
-        let policy = mount_policy(&[]);
         let decision = decide_existing_compose_container(&ComposeExistingContainerDecisionInput {
             containers: std::slice::from_ref(&container),
             project_containers: std::slice::from_ref(&container),
             expected_config_hash: "stable-hash",
-            mount_policy: &policy,
+            required_mounts: &[],
             rebuild: false,
             existing_project_published_ports: &[existing_binding],
             published_port_plan: &plan,

@@ -11,10 +11,7 @@ use crate::{
             UidGidSyncTargetKind,
         },
     },
-    up::{
-        UpContainerSummary, UpMountSummary, UpOptions, UpPlan,
-        existing::CredentialRuntimeMountPolicy,
-    },
+    up::{UpContainerSummary, UpOptions, UpPlan},
 };
 
 pub(super) fn generated_override_test_plan(mounts: Vec<DockerMountSpec>) -> UpPlan {
@@ -76,10 +73,6 @@ pub(super) fn reusable_container(config_hash: &str) -> UpContainerSummary {
         mounts: Some(Vec::new()),
         running: true,
     }
-}
-
-pub(super) fn mount_policy(required_mounts: &[UpMountSummary]) -> CredentialRuntimeMountPolicy {
-    CredentialRuntimeMountPolicy::new(required_mounts.to_vec())
 }
 
 pub(super) fn sync_plan() -> UidGidSyncPlan {

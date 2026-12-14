@@ -1,121 +1,64 @@
-use std::{
-    collections::BTreeMap,
-    env, fs, io,
-    os::unix::fs::FileTypeExt,
-    path::{Path, PathBuf},
-};
+use std::{env, fs, io, os::unix::fs::FileTypeExt, path::PathBuf};
 
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    config::{
-        resolved::ResolvedConfig,
-        types::{MountType, SshAgentMode},
-    },
-    docker::mounts::DockerMountSpec,
-    host::credentials::runtime::{SSH_AGENT_SOCKET_TARGET, SshAgentRuntime},
+    config::{resolved::ResolvedGitCredentials, types::SshAgentMode},
     ui,
 };
 
-pub(crate) fn prepare_ssh_agent_runtime(config: &ResolvedConfig) -> Result<SshAgentRuntime> {
-    let socket_path = env::var_os("SSH_AUTH_SOCK")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    prepare_ssh_agent_runtime_with_socket(config, socket_path.as_deref())
-}
-
-pub(crate) fn prepare_ssh_agent_runtime_with_socket(
-    config: &ResolvedConfig,
-    socket_path: Option<&Path>,
-) -> Result<SshAgentRuntime> {
-    if !config.credentials.git.enabled || config.credentials.git.ssh_agent == SshAgentMode::Off {
-        return Ok(SshAgentRuntime::empty());
-    }
-
-    let Some(socket_path) = socket_path else {
-        return ssh_agent_unavailable(config, "SSH_AUTH_SOCK is not available");
-    };
-
-    let socket_status = match inspect_ssh_agent_socket(socket_path) {
-        Ok(status) => status,
-        Err(error) => return ssh_agent_inspect_failed(config, error),
-    };
-    match socket_status {
-        SshAgentSocketStatus::Available => {}
-        SshAgentSocketStatus::Missing => {
-            return ssh_agent_unavailable(config, "SSH_AUTH_SOCK is not available");
-        }
-        SshAgentSocketStatus::NotSocket => {
-            return ssh_agent_unavailable(config, "SSH_AUTH_SOCK is not a Unix socket");
-        }
-    }
-
-    Ok(SshAgentRuntime {
-        mounts: vec![DockerMountSpec {
-            source: Some(socket_path.display().to_string()),
-            target: SSH_AGENT_SOCKET_TARGET.to_owned(),
-            mount_type: MountType::Bind,
-            read_only: false,
-            consistency: None,
-            bind_options: None,
-            volume_options: None,
-        }],
-        container_env: BTreeMap::from([(
-            "SSH_AUTH_SOCK".to_owned(),
-            SSH_AGENT_SOCKET_TARGET.to_owned(),
-        )]),
-    })
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SshAgentSocketStatus {
-    Available,
+#[derive(Debug)]
+pub enum SshAgentSocket {
+    Available(PathBuf),
     Missing,
     NotSocket,
 }
 
-fn inspect_ssh_agent_socket(socket_path: &Path) -> Result<SshAgentSocketStatus> {
-    let metadata = match fs::metadata(socket_path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(SshAgentSocketStatus::Missing);
+impl SshAgentSocket {
+    pub(crate) fn from_env(git: &ResolvedGitCredentials) -> Result<Self> {
+        let Some(path) = env::var_os("SSH_AUTH_SOCK").filter(|value| !value.is_empty()) else {
+            return Ok(Self::Missing);
+        };
+        Self::inspect(git, PathBuf::from(path))
+    }
+
+    fn inspect(git: &ResolvedGitCredentials, path: PathBuf) -> Result<Self> {
+        if !git.enabled || git.ssh_agent == SshAgentMode::Off {
+            return Ok(Self::Missing);
         }
-        Err(error) => {
-            return Err(error).with_context(|| {
-                format!(
+        match fs::metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_socket() => Ok(Self::Available(path)),
+            Ok(_) => Ok(Self::NotSocket),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::Missing),
+            Err(error) => {
+                let error = anyhow::Error::new(error).context(format!(
                     "Failed to inspect SSH_AUTH_SOCK path: {}",
-                    socket_path.display()
-                )
-            });
+                    path.display()
+                ));
+                if git.ssh_agent == SshAgentMode::Required {
+                    return Err(error).context(
+                        "SSH agent forwarding is required, but failed to inspect SSH_AUTH_SOCK",
+                    );
+                }
+                ui::warn(&format!("SSH agent forwarding is unavailable: {error:#}"));
+                Ok(Self::Missing)
+            }
         }
-    };
-
-    if metadata.file_type().is_socket() {
-        Ok(SshAgentSocketStatus::Available)
-    } else {
-        Ok(SshAgentSocketStatus::NotSocket)
     }
-}
 
-fn ssh_agent_unavailable(config: &ResolvedConfig, reason: &str) -> Result<SshAgentRuntime> {
-    match config.credentials.git.ssh_agent {
-        SshAgentMode::Required => bail!("SSH agent forwarding is required, but {reason}"),
-        SshAgentMode::Auto | SshAgentMode::Off => Ok(SshAgentRuntime::empty()),
-    }
-}
-
-fn ssh_agent_inspect_failed(
-    config: &ResolvedConfig,
-    error: anyhow::Error,
-) -> Result<SshAgentRuntime> {
-    match config.credentials.git.ssh_agent {
-        SshAgentMode::Required => Err(error)
-            .context("SSH agent forwarding is required, but failed to inspect SSH_AUTH_SOCK"),
-        SshAgentMode::Auto => {
-            ui::warn(&format!("SSH agent forwarding is unavailable: {error:#}"));
-            Ok(SshAgentRuntime::empty())
+    pub(super) fn forwarded(self, git: &ResolvedGitCredentials) -> Result<Option<PathBuf>> {
+        if !git.enabled || git.ssh_agent == SshAgentMode::Off {
+            return Ok(None);
         }
-        SshAgentMode::Off => Ok(SshAgentRuntime::empty()),
+        let reason = match self {
+            Self::Available(path) => return Ok(Some(path)),
+            Self::Missing => "SSH_AUTH_SOCK is not available",
+            Self::NotSocket => "SSH_AUTH_SOCK is not a Unix socket",
+        };
+        if git.ssh_agent == SshAgentMode::Required {
+            bail!("SSH agent forwarding is required, but {reason}");
+        }
+        Ok(None)
     }
 }
 
@@ -125,7 +68,7 @@ mod tests {
         ffi::OsString,
         fs,
         os::unix::{ffi::OsStringExt, net::UnixListener},
-        path::PathBuf,
+        path::{Path, PathBuf},
     };
 
     use tempfile::TempDir;
@@ -133,8 +76,28 @@ mod tests {
     use super::*;
     use crate::{
         config::{resolved::ResolvedConfig, types::SshAgentMode},
-        host::credentials::runtime::SSH_AGENT_SOCKET_TARGET,
+        host::credentials::{CredentialForwarding, CredentialMountPlan, SSH_AGENT_SOCKET_TARGET},
     };
+
+    fn ssh_plan(
+        config: &ResolvedConfig,
+        path: Option<&Path>,
+    ) -> Result<CredentialMountPlan<'static>> {
+        let socket = path.map_or(Ok(SshAgentSocket::Missing), |path| {
+            SshAgentSocket::inspect(&config.credentials.git, path.to_owned())
+        })?;
+        Ok(CredentialForwarding::resolve(&config.credentials, socket)?
+            .mount_plan(Path::new("/runtime"), false))
+    }
+
+    fn assert_no_ssh_agent(plan: &CredentialMountPlan<'_>) {
+        assert!(
+            plan.mounts()
+                .iter()
+                .all(|mount| mount.target != SSH_AGENT_SOCKET_TARGET)
+        );
+        assert!(plan.container_env().is_empty());
+    }
 
     #[test]
     fn ssh_agent_auto_adds_mount_and_container_env_when_socket_exists() {
@@ -142,14 +105,15 @@ mod tests {
         let socket_path = temp.path().join("agent.sock");
         let _listener = UnixListener::bind(&socket_path).unwrap();
 
-        let runtime =
-            prepare_ssh_agent_runtime_with_socket(&ResolvedConfig::default(), Some(&socket_path))
-                .unwrap();
+        let runtime = ssh_plan(&ResolvedConfig::default(), Some(&socket_path)).unwrap();
 
-        assert_eq!(runtime.mounts().len(), 1);
-        assert_eq!(runtime.mounts()[0].source.as_deref(), socket_path.to_str());
-        assert_eq!(runtime.mounts()[0].target, SSH_AGENT_SOCKET_TARGET);
-        assert!(!runtime.mounts()[0].read_only);
+        let mounts = runtime.mounts();
+        let mount = mounts
+            .iter()
+            .find(|mount| mount.target == SSH_AGENT_SOCKET_TARGET)
+            .unwrap();
+        assert_eq!(mount.source.as_deref(), socket_path.to_str());
+        assert!(!mount.read_only);
         assert_eq!(
             runtime
                 .container_env()
@@ -164,7 +128,7 @@ mod tests {
         let mut config = ResolvedConfig::default();
         config.credentials.git.ssh_agent = SshAgentMode::Required;
 
-        let error = prepare_ssh_agent_runtime_with_socket(&config, None).unwrap_err();
+        let error = ssh_plan(&config, None).unwrap_err();
 
         assert!(
             error
@@ -181,7 +145,7 @@ mod tests {
         let mut config = ResolvedConfig::default();
         config.credentials.git.ssh_agent = SshAgentMode::Required;
 
-        let error = prepare_ssh_agent_runtime_with_socket(&config, Some(&socket_path)).unwrap_err();
+        let error = ssh_plan(&config, Some(&socket_path)).unwrap_err();
 
         assert!(error.to_string().contains("not a Unix socket"));
     }
@@ -194,18 +158,16 @@ mod tests {
         let mut config = ResolvedConfig::default();
         config.credentials.git.ssh_agent = SshAgentMode::Required;
 
-        let error = prepare_ssh_agent_runtime_with_socket(&config, Some(&socket_path)).unwrap_err();
+        let error = ssh_plan(&config, Some(&socket_path)).unwrap_err();
 
         assert!(error.to_string().contains("not a Unix socket"));
     }
 
     #[test]
     fn ssh_agent_auto_omits_mount_and_container_env_when_socket_is_absent() {
-        let runtime =
-            prepare_ssh_agent_runtime_with_socket(&ResolvedConfig::default(), None).unwrap();
+        let runtime = ssh_plan(&ResolvedConfig::default(), None).unwrap();
 
-        assert_eq!(runtime.mounts(), []);
-        assert!(runtime.container_env().is_empty());
+        assert_no_ssh_agent(&runtime);
     }
 
     #[test]
@@ -214,24 +176,18 @@ mod tests {
         let socket_path = temp.path().join("agent.sock");
         fs::write(&socket_path, "").unwrap();
 
-        let runtime =
-            prepare_ssh_agent_runtime_with_socket(&ResolvedConfig::default(), Some(&socket_path))
-                .unwrap();
+        let runtime = ssh_plan(&ResolvedConfig::default(), Some(&socket_path)).unwrap();
 
-        assert_eq!(runtime.mounts(), []);
-        assert!(runtime.container_env().is_empty());
+        assert_no_ssh_agent(&runtime);
     }
 
     #[test]
     fn ssh_agent_auto_omits_mount_and_container_env_when_socket_inspection_fails() {
         let socket_path = invalid_path_with_nul();
 
-        let runtime =
-            prepare_ssh_agent_runtime_with_socket(&ResolvedConfig::default(), Some(&socket_path))
-                .unwrap();
+        let runtime = ssh_plan(&ResolvedConfig::default(), Some(&socket_path)).unwrap();
 
-        assert_eq!(runtime.mounts(), []);
-        assert!(runtime.container_env().is_empty());
+        assert_no_ssh_agent(&runtime);
     }
 
     #[test]
@@ -240,7 +196,7 @@ mod tests {
         let mut config = ResolvedConfig::default();
         config.credentials.git.ssh_agent = SshAgentMode::Required;
 
-        let error = prepare_ssh_agent_runtime_with_socket(&config, Some(&socket_path)).unwrap_err();
+        let error = ssh_plan(&config, Some(&socket_path)).unwrap_err();
         let message = format!("{error:#}");
 
         assert!(message.contains("SSH agent forwarding is required"));
@@ -255,10 +211,9 @@ mod tests {
         let mut config = ResolvedConfig::default();
         config.credentials.git.ssh_agent = SshAgentMode::Off;
 
-        let runtime = prepare_ssh_agent_runtime_with_socket(&config, Some(&socket_path)).unwrap();
+        let runtime = ssh_plan(&config, Some(&socket_path)).unwrap();
 
-        assert_eq!(runtime.mounts(), []);
-        assert!(runtime.container_env().is_empty());
+        assert_no_ssh_agent(&runtime);
     }
 
     #[test]
@@ -269,14 +224,14 @@ mod tests {
         let _listener = UnixListener::bind(&real_socket_path).unwrap();
         std::os::unix::fs::symlink(&real_socket_path, &symlink_socket_path).unwrap();
 
-        let runtime = prepare_ssh_agent_runtime_with_socket(
-            &ResolvedConfig::default(),
-            Some(&symlink_socket_path),
-        )
-        .unwrap();
+        let runtime = ssh_plan(&ResolvedConfig::default(), Some(&symlink_socket_path)).unwrap();
 
         assert_eq!(
-            runtime.mounts()[0].source.as_deref(),
+            runtime
+                .mounts()
+                .iter()
+                .find(|mount| mount.target == SSH_AGENT_SOCKET_TARGET)
+                .and_then(|mount| mount.source.as_deref()),
             symlink_socket_path.to_str()
         );
     }

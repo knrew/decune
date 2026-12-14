@@ -3,7 +3,7 @@ use std::{
     fs, io,
     io::Write,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -12,19 +12,21 @@ use anyhow::{Context, Result};
 use crate::{
     config::{
         resolved::{ResolvedConfig, ResolvedGithubCredentials},
-        types::{GithubCredentialsMode, MountType},
+        types::GithubCredentialsMode,
     },
     docker::{
         exec::{ExecCommandSpec, exec_capture, exec_capture_output},
-        mounts::DockerMountSpec,
         user::ResolvedRemoteUser,
     },
     host::{
-        credentials::runtime::{
-            GITHUB_CLI_CONFIG_TARGET, GITHUB_CLI_LEGACY_TOKEN_DIR_NAME,
-            GITHUB_CLI_LEGACY_TOKEN_FILE_NAME, GITHUB_CLI_SECRET_DIR_NAME,
-            GITHUB_CLI_TOKEN_FILE_NAME, GITHUB_CLI_TOKEN_TARGET, GithubCliRuntime,
-            cleanup_github_cli_token_file_best_effort, shell_quote,
+        credentials::{
+            CredentialMountPlan,
+            runtime::{
+                GITHUB_CLI_CONFIG_TARGET, GITHUB_CLI_LEGACY_TOKEN_DIR_NAME,
+                GITHUB_CLI_LEGACY_TOKEN_FILE_NAME, GITHUB_CLI_SECRET_DIR_NAME,
+                GITHUB_CLI_TOKEN_FILE_NAME, GITHUB_CLI_TOKEN_TARGET, GithubCliRuntime,
+                cleanup_github_cli_token_file_best_effort, shell_quote,
+            },
         },
         runtime::prepare_private_runtime_dir,
     },
@@ -33,37 +35,16 @@ use crate::{
 
 const GITHUB_CLI_FEATURE_CANONICAL_ID: &str = "ghcr.io/devcontainers/features/github-cli";
 
-pub(crate) fn prepare_github_cli_runtime(
-    config: &ResolvedConfig,
-    runtime_dir: &Path,
-) -> Result<GithubCliRuntime> {
-    if !github_cli_credentials_enabled(&config.credentials.github) {
-        remove_github_cli_token_file(runtime_dir)?;
-        return Ok(GithubCliRuntime::empty());
-    }
-
-    let token = host_github_auth_token();
-    prepare_github_cli_runtime_with_token(config, runtime_dir, token.as_deref())
-}
-
-pub(crate) fn prepare_github_cli_runtime_with_token(
-    config: &ResolvedConfig,
-    runtime_dir: &Path,
+pub fn prepare_github_cli_runtime(
+    plan: &CredentialMountPlan<'_>,
     token: Option<&str>,
 ) -> Result<GithubCliRuntime> {
-    if !github_cli_credentials_enabled(&config.credentials.github) {
+    let runtime_dir = plan.runtime_dir;
+    let Some(token_file) = &plan.github_token_file else {
         remove_github_cli_token_file(runtime_dir)?;
-        return Ok(GithubCliRuntime::empty());
-    }
-
-    let Some(token) = token else {
-        remove_github_cli_token_file(runtime_dir)?;
-        return Ok(GithubCliRuntime::empty());
+        return Ok(GithubCliRuntime { token_file: None });
     };
-    let Some(token) = normalize_github_token(token) else {
-        remove_github_cli_token_file(runtime_dir)?;
-        return Ok(GithubCliRuntime::empty());
-    };
+    let token = token.context("Missing GitHub CLI token for the planned token file")?;
     ui::notice(
         "GitHub credential forwarding is enabled; disable [credentials.github] for untrusted repositories.",
     );
@@ -85,13 +66,12 @@ pub(crate) fn prepare_github_cli_runtime_with_token(
         )
     })?;
 
-    let token_file = secret_dir.join(GITHUB_CLI_TOKEN_FILE_NAME);
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .open(&token_file)
+        .open(token_file)
         .with_context(|| {
             format!(
                 "Failed to create GitHub CLI token file: {}",
@@ -110,7 +90,7 @@ pub(crate) fn prepare_github_cli_runtime_with_token(
             token_file.display()
         )
     })?;
-    fs::set_permissions(&token_file, fs::Permissions::from_mode(0o600)).with_context(|| {
+    fs::set_permissions(token_file, fs::Permissions::from_mode(0o600)).with_context(|| {
         format!(
             "Failed to set GitHub CLI token file permissions: {}",
             token_file.display()
@@ -118,32 +98,14 @@ pub(crate) fn prepare_github_cli_runtime_with_token(
     })?;
 
     Ok(GithubCliRuntime {
-        mounts: vec![
-            DockerMountSpec {
-                source: Some(token_file.display().to_string()),
-                target: GITHUB_CLI_TOKEN_TARGET.to_owned(),
-                mount_type: MountType::Bind,
-                read_only: true,
-                consistency: None,
-                bind_options: None,
-                volume_options: None,
-            },
-            DockerMountSpec {
-                source: None,
-                target: GITHUB_CLI_CONFIG_TARGET.to_owned(),
-                mount_type: MountType::Tmpfs,
-                read_only: false,
-                consistency: None,
-                bind_options: None,
-                volume_options: None,
-            },
-        ],
-        container_env: BTreeMap::from([(
-            "GH_CONFIG_DIR".to_owned(),
-            GITHUB_CLI_CONFIG_TARGET.to_owned(),
-        )]),
-        token_file: Some(token_file),
+        token_file: Some(token_file.to_owned()),
     })
+}
+
+pub(super) fn github_token_path(runtime_dir: &Path) -> PathBuf {
+    runtime_dir
+        .join(GITHUB_CLI_SECRET_DIR_NAME)
+        .join(GITHUB_CLI_TOKEN_FILE_NAME)
 }
 
 pub(crate) fn remove_github_cli_token_file(runtime_dir: &Path) -> Result<()> {
@@ -188,9 +150,7 @@ pub(crate) fn cleanup_github_cli_token_file(runtime_dir: &Path) {
 
 fn github_cli_token_cleanup_paths(runtime_dir: &Path) -> [std::path::PathBuf; 2] {
     [
-        runtime_dir
-            .join(GITHUB_CLI_SECRET_DIR_NAME)
-            .join(GITHUB_CLI_TOKEN_FILE_NAME),
+        github_token_path(runtime_dir),
         runtime_dir
             .join(GITHUB_CLI_LEGACY_TOKEN_DIR_NAME)
             .join(GITHUB_CLI_LEGACY_TOKEN_FILE_NAME),
@@ -442,7 +402,7 @@ fn github_cli_setup_git_script(credentials: &ResolvedGithubCredentials, gh_path:
     )
 }
 
-fn github_cli_credentials_enabled(credentials: &ResolvedGithubCredentials) -> bool {
+pub(super) fn github_cli_credentials_enabled(credentials: &ResolvedGithubCredentials) -> bool {
     credentials.enabled && credentials.mode == GithubCredentialsMode::GhTokenFile
 }
 
@@ -453,7 +413,7 @@ fn github_cli_feature_is_configured(config: &ResolvedConfig) -> bool {
         .any(|feature| feature.canonical_id == GITHUB_CLI_FEATURE_CANONICAL_ID)
 }
 
-fn host_github_auth_token() -> Option<String> {
+pub fn host_github_auth_token() -> Option<String> {
     host_github_auth_token_from(Path::new("gh"))
 }
 
@@ -517,9 +477,25 @@ mod tests {
 
     use super::*;
     use crate::{
-        config::{resolved::ResolvedConfig, types::GithubCredentialsMode},
-        host::credentials::runtime::{GITHUB_CLI_CONFIG_TARGET, GITHUB_CLI_TOKEN_TARGET},
+        config::{
+            resolved::ResolvedConfig,
+            types::{GithubCredentialsMode, MountType},
+        },
+        docker::mounts::DockerMountSpec,
+        host::credentials::{CredentialForwarding, SshAgentSocket},
     };
+
+    fn prepare_github(
+        config: &ResolvedConfig,
+        runtime_dir: &Path,
+        token: Option<&str>,
+    ) -> Result<(GithubCliRuntime, Vec<DockerMountSpec>)> {
+        let token = token.and_then(normalize_github_token);
+        let plan = CredentialForwarding::resolve(&config.credentials, SshAgentSocket::Missing)?
+            .mount_plan(runtime_dir, token.is_some());
+        let runtime = prepare_github_cli_runtime(&plan, token.as_deref())?;
+        Ok((runtime, plan.mounts()))
+    }
 
     #[test]
     fn missing_host_gh_is_treated_as_absent_token() {
@@ -559,7 +535,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let runtime_dir = temp.path().join("runtime");
 
-        let runtime = prepare_github_cli_runtime_with_token(
+        let (runtime, mounts) = prepare_github(
             &ResolvedConfig::default(),
             &runtime_dir,
             Some("test-secret\n"),
@@ -568,23 +544,21 @@ mod tests {
 
         assert_eq!(mode(&runtime_dir), 0o700);
         assert_eq!(mode(&runtime_dir.join("secrets")), 0o700);
-        assert_eq!(mode(runtime.token_file().unwrap()), 0o600);
+        assert_eq!(mode(runtime.token_file.as_deref().unwrap()), 0o600);
         assert_eq!(
-            fs::read_to_string(runtime.token_file().unwrap()).unwrap(),
+            fs::read_to_string(runtime.token_file.as_deref().unwrap()).unwrap(),
             "test-secret\n"
         );
-        assert_eq!(runtime.mounts().len(), 2);
+        assert_eq!(mounts.len(), 3);
         assert!(
-            runtime
-                .mounts()
+            mounts
                 .iter()
                 .any(|mount| mount.target == GITHUB_CLI_TOKEN_TARGET
                     && mount.mount_type == MountType::Bind
                     && mount.read_only)
         );
         assert!(
-            runtime
-                .mounts()
+            mounts
                 .iter()
                 .any(|mount| mount.target == GITHUB_CLI_CONFIG_TARGET && !mount.read_only)
         );
@@ -598,7 +572,7 @@ mod tests {
         fs::create_dir_all(&target).unwrap();
         symlink(&target, &runtime_dir).unwrap();
 
-        let error = prepare_github_cli_runtime_with_token(
+        let error = prepare_github(
             &ResolvedConfig::default(),
             &runtime_dir,
             Some("test-secret\n"),
@@ -618,13 +592,13 @@ mod tests {
         let runtime_dir = temp.path().join("runtime");
         let token_path;
         {
-            let runtime = prepare_github_cli_runtime_with_token(
+            let (runtime, _) = prepare_github(
                 &ResolvedConfig::default(),
                 &runtime_dir,
                 Some("test-secret\n"),
             )
             .unwrap();
-            token_path = runtime.token_file().unwrap().to_owned();
+            token_path = runtime.token_file.as_deref().unwrap().to_owned();
             assert!(token_path.exists());
         }
 
@@ -640,33 +614,31 @@ mod tests {
         let first_source;
         let first_token_path;
         {
-            let runtime = prepare_github_cli_runtime_with_token(
+            let (runtime, mounts) = prepare_github(
                 &ResolvedConfig::default(),
                 &runtime_dir,
                 Some("first-secret\n"),
             )
             .unwrap();
-            first_source = runtime
-                .mounts()
+            first_source = mounts
                 .iter()
                 .find(|mount| mount.target == GITHUB_CLI_TOKEN_TARGET)
                 .and_then(|mount| mount.source.clone())
                 .unwrap();
-            first_token_path = runtime.token_file().unwrap().to_owned();
+            first_token_path = runtime.token_file.as_deref().unwrap().to_owned();
         }
 
         assert!(first_token_path.exists());
         assert_eq!(fs::read_to_string(&first_token_path).unwrap(), "");
         assert!(Path::new(&first_source).parent().unwrap().is_dir());
 
-        let runtime = prepare_github_cli_runtime_with_token(
+        let (runtime, mounts) = prepare_github(
             &ResolvedConfig::default(),
             &runtime_dir,
             Some("second-secret\n"),
         )
         .unwrap();
-        let second_source = runtime
-            .mounts()
+        let second_source = mounts
             .iter()
             .find(|mount| mount.target == GITHUB_CLI_TOKEN_TARGET)
             .and_then(|mount| mount.source.as_deref())
@@ -674,7 +646,7 @@ mod tests {
 
         assert_eq!(second_source, first_source);
         assert_eq!(
-            fs::read_to_string(runtime.token_file().unwrap()).unwrap(),
+            fs::read_to_string(runtime.token_file.as_deref().unwrap()).unwrap(),
             "second-secret\n"
         );
     }
@@ -729,6 +701,16 @@ mod tests {
         assert!(secret_dir.is_dir());
     }
 
+    fn assert_no_github_mounts(runtime: &GithubCliRuntime, mounts: &[DockerMountSpec]) {
+        assert!(runtime.token_file.is_none());
+        assert!(
+            mounts
+                .iter()
+                .all(|mount| mount.target != GITHUB_CLI_TOKEN_TARGET
+                    && mount.target != GITHUB_CLI_CONFIG_TARGET)
+        );
+    }
+
     #[test]
     fn github_runtime_removes_stale_token_file_when_disabled() {
         let temp = TempDir::new().unwrap();
@@ -737,12 +719,10 @@ mod tests {
         let mut config = ResolvedConfig::default();
         config.credentials.github.enabled = false;
 
-        let runtime =
-            prepare_github_cli_runtime_with_token(&config, &runtime_dir, Some("test-secret\n"))
-                .unwrap();
+        let (runtime, mounts) =
+            prepare_github(&config, &runtime_dir, Some("test-secret\n")).unwrap();
 
-        assert_eq!(runtime.mounts(), []);
-        assert!(runtime.token_file().is_none());
+        assert_no_github_mounts(&runtime, &mounts);
         assert!(!token_file.exists());
         assert_eq!(fs::read_to_string(marker_file).unwrap(), "keep\n");
     }
@@ -755,12 +735,10 @@ mod tests {
         let mut config = ResolvedConfig::default();
         config.credentials.github.mode = GithubCredentialsMode::Off;
 
-        let runtime =
-            prepare_github_cli_runtime_with_token(&config, &runtime_dir, Some("test-secret\n"))
-                .unwrap();
+        let (runtime, mounts) =
+            prepare_github(&config, &runtime_dir, Some("test-secret\n")).unwrap();
 
-        assert_eq!(runtime.mounts(), []);
-        assert!(runtime.token_file().is_none());
+        assert_no_github_mounts(&runtime, &mounts);
         assert!(!token_file.exists());
         assert_eq!(fs::read_to_string(marker_file).unwrap(), "keep\n");
     }
@@ -771,12 +749,10 @@ mod tests {
         let runtime_dir = temp.path().join("runtime");
         let (token_file, marker_file) = seed_stale_github_token_file(&runtime_dir);
 
-        let runtime =
-            prepare_github_cli_runtime_with_token(&ResolvedConfig::default(), &runtime_dir, None)
-                .unwrap();
+        let (runtime, mounts) =
+            prepare_github(&ResolvedConfig::default(), &runtime_dir, None).unwrap();
 
-        assert_eq!(runtime.mounts(), []);
-        assert!(runtime.token_file().is_none());
+        assert_no_github_mounts(&runtime, &mounts);
         assert!(!token_file.exists());
         assert_eq!(fs::read_to_string(marker_file).unwrap(), "keep\n");
     }
@@ -787,15 +763,10 @@ mod tests {
         let runtime_dir = temp.path().join("runtime");
         let (token_file, marker_file) = seed_stale_github_token_file(&runtime_dir);
 
-        let runtime = prepare_github_cli_runtime_with_token(
-            &ResolvedConfig::default(),
-            &runtime_dir,
-            Some("\n"),
-        )
-        .unwrap();
+        let (runtime, mounts) =
+            prepare_github(&ResolvedConfig::default(), &runtime_dir, Some("\n")).unwrap();
 
-        assert_eq!(runtime.mounts(), []);
-        assert!(runtime.token_file().is_none());
+        assert_no_github_mounts(&runtime, &mounts);
         assert!(!token_file.exists());
         assert_eq!(fs::read_to_string(marker_file).unwrap(), "keep\n");
     }
@@ -807,12 +778,10 @@ mod tests {
         let mut config = ResolvedConfig::default();
         config.credentials.github.enabled = false;
 
-        let runtime =
-            prepare_github_cli_runtime_with_token(&config, &runtime_dir, Some("test-secret\n"))
-                .unwrap();
+        let (runtime, mounts) =
+            prepare_github(&config, &runtime_dir, Some("test-secret\n")).unwrap();
 
-        assert_eq!(runtime.mounts(), []);
-        assert!(runtime.token_file().is_none());
+        assert_no_github_mounts(&runtime, &mounts);
     }
 
     #[test]
@@ -822,12 +791,10 @@ mod tests {
         let mut config = ResolvedConfig::default();
         config.credentials.github.mode = GithubCredentialsMode::Off;
 
-        let runtime =
-            prepare_github_cli_runtime_with_token(&config, &runtime_dir, Some("test-secret\n"))
-                .unwrap();
+        let (runtime, mounts) =
+            prepare_github(&config, &runtime_dir, Some("test-secret\n")).unwrap();
 
-        assert_eq!(runtime.mounts(), []);
-        assert!(runtime.token_file().is_none());
+        assert_no_github_mounts(&runtime, &mounts);
     }
 
     #[test]
