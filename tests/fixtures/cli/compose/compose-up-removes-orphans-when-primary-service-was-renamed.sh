@@ -10,6 +10,9 @@ if [ "${1:-}" = compose ]; then
       printf '{"services":{"app":{"image":"alpine:3.20"}}}\n'
       exit 0
       ;;
+    *" build "*)
+      exit 0
+      ;;
     *" up -d "*)
       printf '%s\n' "$*" >>"$DECUNE_FAKE_COMMAND_LOG"
       exit 0

@@ -2436,7 +2436,7 @@ fn compose_up_detects_primary_service_command_exit_before_lifecycle() {
 }
 
 #[test]
-fn compose_up_removes_orphans_when_primary_service_was_renamed() {
+fn compose_up_requires_rebuild_to_remove_a_renamed_primary_service() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
@@ -2473,6 +2473,16 @@ fn compose_up_removes_orphans_when_primary_service_was_renamed() {
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
         .args(["up", "--detach"])
+        .arg(&workspace_root)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("decune rebuild"));
+    assert!(!command_log.exists());
+
+    decune_with_fake_container_tools(&host_tools)
+        .env("PATH", &fake_path)
+        .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
+        .args(["rebuild", "--detach"])
         .arg(&workspace_root)
         .assert()
         .success()
