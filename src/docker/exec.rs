@@ -377,6 +377,20 @@ mod tests {
     }
 
     #[test]
+    fn user_env_probe_warning_redacts_values_before_trimming_whitespace() {
+        let output = ExecOutput {
+            stdout: Vec::new(),
+            stderr: b" leading-secret and trailing-secret\n".to_vec(),
+            exit_code: 23,
+        };
+        let secrets = [" leading-secret".to_owned(), "trailing-secret\n".to_owned()];
+
+        let warning = user_env_probe_failure_warning("container", &Ok(output), &secrets);
+
+        assert!(warning.ends_with("stderr tail: `[REDACTED] and [REDACTED]`"));
+    }
+
+    #[test]
     fn user_env_probe_warning_keeps_only_complete_characters_within_the_byte_limit() {
         let suffix = "x".repeat(4095);
         let output = ExecOutput {
