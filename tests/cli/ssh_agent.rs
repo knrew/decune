@@ -1,7 +1,7 @@
 use crate::harness::*;
 
 #[test]
-fn up_detach_mounts_ssh_agent_socket_and_sets_container_env() {
+fn up_detach_reuses_container_only_for_the_same_ssh_agent_socket() {
     let workspace = support::TempWorkspace::new().unwrap();
     let socket_workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
@@ -33,42 +33,31 @@ fn up_detach_mounts_ssh_agent_socket_and_sets_container_env() {
     let socket_path = socket_workspace.path().join("agent.sock");
     let _listener = UnixListener::bind(&socket_path).unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let other_socket = socket_workspace.path().join("other.sock");
+    let _other_listener = UnixListener::bind(&other_socket).unwrap();
 
-    runtime.block_on(async {
-        cleanup_workspace_containers(&workspace_root).unwrap();
-    });
+    with_clean_workspace_containers(&workspace_root, || {
+        let up = |socket: &Path, message: &'static str| {
+            decune()
+                .env("SSH_AUTH_SOCK", socket)
+                .args(["up", "--detach"])
+                .arg(&workspace_root)
+                .assert()
+                .success()
+                .stdout(predicate::str::is_empty())
+                .stderr(predicate::str::contains(message));
 
-    let result = std::panic::catch_unwind(|| {
-        decune()
-            .env("SSH_AUTH_SOCK", &socket_path)
-            .args(["up", "--detach"])
-            .arg(&workspace_root)
-            .assert()
-            .success()
-            .stdout(predicate::str::is_empty())
-            .stderr(predicate::str::contains("Started dev container"));
-
-        runtime.block_on(async {
             let inspect = inspect_single_workspace_container(&workspace_root).unwrap();
-            let env = inspect.config.unwrap_or_default().env.unwrap_or_default();
-            assert!(
-                env.iter()
-                    .any(|entry| entry == "SSH_AUTH_SOCK=/run/decune/ssh-agent.sock")
-            );
-        });
+            assert!(inspect_has_env(
+                &inspect,
+                "SSH_AUTH_SOCK=/run/decune/ssh-agent.sock"
+            ));
+            inspect.id.unwrap()
+        };
+        let id = up(&socket_path, "Started dev container");
+        assert_eq!(up(&socket_path, "Reusing running dev container"), id);
+        assert_ne!(up(&other_socket, "Started dev container"), id);
     });
-
-    runtime.block_on(async {
-        cleanup_workspace_containers(&workspace_root).unwrap();
-    });
-
-    if let Err(payload) = result {
-        std::panic::resume_unwind(payload);
-    }
 }
 
 #[test]

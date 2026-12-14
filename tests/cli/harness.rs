@@ -127,6 +127,7 @@ thread_local! {
     static RUNTIME_DIR: tempfile::TempDir = tempfile::tempdir_in("/tmp").must();
     static TEST_WORKSPACE: support::TempWorkspace = {
         let workspace = support::TempWorkspace::new().must();
+        workspace.write_file(".gitconfig", "").must();
         workspace
             .write_executable("bin/gh", "#!/bin/sh\nexit 1\n")
             .must();
@@ -145,7 +146,8 @@ pub fn decune_process() -> ProcessCommand {
             .env("XDG_CONFIG_HOME", workspace.create_dir("config").must())
             .env("XDG_STATE_HOME", workspace.create_dir("state").must())
             .env("XDG_CACHE_HOME", workspace.create_dir("cache").must())
-            .env("GH_CONFIG_DIR", workspace.create_dir("gh").must());
+            .env("GH_CONFIG_DIR", workspace.create_dir("gh").must())
+            .env("GIT_CONFIG_GLOBAL", workspace.path().join(".gitconfig"));
     });
     RUNTIME_DIR.with(|dir| {
         command.env("XDG_RUNTIME_DIR", dir.path());
@@ -161,6 +163,11 @@ pub fn decune_process() -> ProcessCommand {
             locks::docker_resource_lock_path(),
         )
         .env_remove("SSH_AUTH_SOCK")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_CONFIG_SYSTEM")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS")
         .env_remove("GH_TOKEN")
         .env_remove("GITHUB_TOKEN")
         .env_remove("GH_ENTERPRISE_TOKEN")
@@ -248,19 +255,6 @@ pub fn write_multiple_dotfile_skeleton_sources(workspace: &support::TempWorkspac
         )
         .must();
     }
-}
-
-pub(crate) fn symlink_host_executable_into_path(name: &str, path_dir: &Path) -> PathBuf {
-    let source = find_host_executable(name).must_msg(format_args!(
-        "host executable was not found in PATH: {name}"
-    ));
-    let target = path_dir.join(name);
-    std::os::unix::fs::symlink(&source, &target).must_msg(format_args!(
-        "failed to symlink host executable {} to {}",
-        source.display(),
-        target.display()
-    ));
-    target
 }
 
 pub(crate) fn fake_command_path(
@@ -388,7 +382,19 @@ mod tests {
     }
 
     #[test]
-    fn decune_commands_remove_host_credentials() {
+    fn decune_commands_use_an_empty_global_git_config_per_test_thread() {
+        let config = || PathBuf::from(command_env(&decune(), "GIT_CONFIG_GLOBAL"));
+        let current = config();
+        assert_eq!(fs::metadata(&current).must().len(), 0);
+        assert_eq!(current, config());
+        let other = std::thread::spawn(config).join().unwrap();
+        assert_ne!(current, other);
+        assert!(!other.exists());
+        assert_eq!(command_env(&decune(), "GIT_CONFIG_NOSYSTEM"), "1");
+    }
+
+    #[test]
+    fn decune_commands_remove_host_credentials_and_git_overrides() {
         for envs in [decune().get_envs(), decune_process().get_envs()] {
             let env = envs.collect::<BTreeMap<_, _>>();
             for key in [
@@ -397,6 +403,10 @@ mod tests {
                 "GITHUB_TOKEN",
                 "GH_ENTERPRISE_TOKEN",
                 "GITHUB_ENTERPRISE_TOKEN",
+                "GIT_CONFIG",
+                "GIT_CONFIG_SYSTEM",
+                "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_PARAMETERS",
             ] {
                 assert!(
                     matches!(env.get(std::ffi::OsStr::new(key)), Some(None)),

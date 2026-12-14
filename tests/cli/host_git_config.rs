@@ -259,6 +259,7 @@ fn up_detach_copies_host_global_gitconfig_when_https_is_off_without_leaking_secr
     with_clean_workspace_containers_and_images(&workspace_root, || {
         decune()
             .env("HOME", host_home.path())
+            .env("GIT_CONFIG_GLOBAL", host_home.path().join(".gitconfig"))
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -369,6 +370,7 @@ fn up_detach_keeps_copied_host_gitconfig_after_dotfile_gitconfig_setup() {
     with_clean_workspace_containers_and_images(&workspace_root, || {
         decune()
             .env("HOME", host_home.path())
+            .env("GIT_CONFIG_GLOBAL", host_home.path().join(".gitconfig"))
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -453,6 +455,7 @@ fn up_detach_does_not_expose_host_gitconfig_when_remote_user_uid_differs_from_ho
     let result = std::panic::catch_unwind(|| {
         decune()
             .env("HOME", host_home.path())
+            .env("GIT_CONFIG_GLOBAL", host_home.path().join(".gitconfig"))
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
