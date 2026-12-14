@@ -27,7 +27,7 @@ pub(super) fn expanded_dotfiles<'a>(
                 replace_dotfile_by_target(&mut expanded, ExpandedDotfile { dotfile, target });
             }
             ResolvedDotfileEntry::Disabled(_) => {
-                expanded.retain(|existing| existing.target != target)
+                expanded.retain(|existing| existing.target != target);
             }
         }
     }

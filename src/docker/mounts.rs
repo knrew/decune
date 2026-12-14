@@ -103,65 +103,105 @@ pub(crate) fn config_mount_specs_with_host_path_create(
     variables: &VariableContext,
     host_path_create: HostPathCreateMode,
 ) -> Result<Vec<DockerMountSpec>> {
-    let mut mounts = Vec::new();
-
-    for mount in config
-        .mounts
-        .iter()
-        .filter(|mount| mount.origin == ConfigPathOrigin::Global)
-    {
-        replace_mount_by_target(
-            &mut mounts,
-            resolved_mount_spec(mount, workspace_root, variables, host_path_create)?,
-        );
+    let mut mounts: Vec<DockerMountSpec> = Vec::new();
+    for candidate in mount_candidates(config, variables) {
+        let candidate = candidate?;
+        let existing = mounts
+            .iter()
+            .position(|mount| mount.target == candidate.target());
+        let spec = candidate.resolve_source(workspace_root, variables, host_path_create)?;
+        match existing {
+            Some(index) => mounts[index] = spec,
+            None => mounts.push(spec),
+        }
     }
-
-    for mount in &config.devcontainer.mounts {
-        replace_mount_by_target(
-            &mut mounts,
-            devcontainer_mount_spec_with_host_path_create(
-                mount,
-                workspace_root,
-                variables,
-                host_path_create,
-            )?,
-        );
-    }
-
-    for mount in config
-        .mounts
-        .iter()
-        .filter(|mount| mount.origin == ConfigPathOrigin::Project)
-    {
-        replace_mount_by_target(
-            &mut mounts,
-            resolved_mount_spec(mount, workspace_root, variables, host_path_create)?,
-        );
-    }
-
     Ok(mounts)
 }
 
-fn replace_mount_by_target(mounts: &mut Vec<DockerMountSpec>, mount: DockerMountSpec) {
-    match mounts
-        .iter()
-        .position(|existing| existing.target == mount.target)
-    {
-        Some(index) => mounts[index] = mount,
-        None => mounts.push(mount),
+enum MountCandidate<'a> {
+    Decune {
+        mount: &'a ResolvedMount,
+        target: String,
+    },
+    ImageMetadata(ParsedMount),
+    FeatureMetadata(ParsedMount),
+    Devcontainer(ParsedMount),
+}
+
+fn mount_candidates<'a>(
+    config: &'a ResolvedConfig,
+    variables: &'a VariableContext,
+) -> impl Iterator<Item = Result<MountCandidate<'a>>> {
+    let decune = |origin| {
+        config
+            .mounts
+            .iter()
+            .filter(move |mount| mount.origin == origin)
+            .map(|mount| {
+                let target = expand_variables(&mount.target, variables)
+                    .with_context(|| format!("Failed to expand mount target: {}", mount.target))?;
+                Ok(MountCandidate::Decune {
+                    mount,
+                    target: validate_target(&target)?,
+                })
+            })
+    };
+    let metadata = |mounts: &'a [LayerDevcontainerMount],
+                    origin: fn(ParsedMount) -> MountCandidate<'a>| {
+        mounts
+            .iter()
+            .map(move |mount| parse_devcontainer_mount(mount, variables).map(origin))
+    };
+    let devcontainer = &config.devcontainer;
+    decune(ConfigPathOrigin::Global)
+        .chain(metadata(
+            &devcontainer.image_mounts,
+            MountCandidate::ImageMetadata,
+        ))
+        .chain(metadata(
+            &devcontainer.feature_mounts,
+            MountCandidate::FeatureMetadata,
+        ))
+        .chain(metadata(&devcontainer.mounts, MountCandidate::Devcontainer))
+        .chain(decune(ConfigPathOrigin::Project))
+}
+
+impl MountCandidate<'_> {
+    fn target(&self) -> &str {
+        match self {
+            Self::Decune { target, .. } => target,
+            Self::ImageMetadata(mount)
+            | Self::FeatureMetadata(mount)
+            | Self::Devcontainer(mount) => &mount.target,
+        }
+    }
+
+    fn resolve_source(
+        self,
+        workspace_root: &Path,
+        variables: &VariableContext,
+        host_path_create: HostPathCreateMode,
+    ) -> Result<DockerMountSpec> {
+        match self {
+            Self::Decune { mount, target } => {
+                resolved_mount_spec(mount, target, workspace_root, variables, host_path_create)
+            }
+            Self::ImageMetadata(mount)
+            | Self::FeatureMetadata(mount)
+            | Self::Devcontainer(mount) => {
+                devcontainer_mount_spec(mount, workspace_root, variables, host_path_create)
+            }
+        }
     }
 }
 
 fn resolved_mount_spec(
     mount: &ResolvedMount,
+    target: String,
     workspace_root: &Path,
     variables: &VariableContext,
     host_path_create: HostPathCreateMode,
 ) -> Result<DockerMountSpec> {
-    let target = expand_variables(&mount.target, variables)
-        .with_context(|| format!("Failed to expand mount target: {}", mount.target))?;
-    let target = validate_target(&target)?;
-
     match mount.mount_type {
         MountType::Bind => {
             let source = mount
@@ -216,9 +256,21 @@ pub(crate) fn devcontainer_mount_spec_with_host_path_create(
     variables: &VariableContext,
     host_path_create: HostPathCreateMode,
 ) -> Result<DockerMountSpec> {
-    let parsed = parse_devcontainer_mount(mount, variables)?;
-    let target = validate_target(&parsed.target)?;
+    devcontainer_mount_spec(
+        parse_devcontainer_mount(mount, variables)?,
+        workspace_root,
+        variables,
+        host_path_create,
+    )
+}
 
+fn devcontainer_mount_spec(
+    parsed: ParsedMount,
+    workspace_root: &Path,
+    variables: &VariableContext,
+    host_path_create: HostPathCreateMode,
+) -> Result<DockerMountSpec> {
+    let target = parsed.target;
     match parsed.mount_type {
         MountType::Bind => {
             let source = parsed
@@ -288,18 +340,17 @@ fn parse_devcontainer_mount(
     mount: &LayerDevcontainerMount,
     variables: &VariableContext,
 ) -> Result<ParsedMount> {
-    match mount {
-        LayerDevcontainerMount::String(value) => parse_devcontainer_mount_fields(
+    let fields = match mount {
+        LayerDevcontainerMount::String(value) => {
             expand_mount_fields(docker_mount_string_fields(value)?, variables)
-                .with_context(|| format!("Failed to parse devcontainer mount: {value}"))?,
-            true,
-        ),
-        LayerDevcontainerMount::Object(values) => parse_devcontainer_mount_fields(
+                .with_context(|| format!("Failed to parse devcontainer mount: {value}"))?
+        }
+        LayerDevcontainerMount::Object(values) => {
             expand_mount_fields(devcontainer_mount_object_fields(values)?, variables)
-                .context("Failed to parse devcontainer mount object")?,
-            true,
-        ),
-    }
+                .context("Failed to parse devcontainer mount object")?
+        }
+    };
+    parse_devcontainer_mount_fields(fields)
 }
 
 fn docker_mount_string_fields(input: &str) -> Result<BTreeMap<String, MountFieldValue>> {
@@ -436,24 +487,19 @@ fn expand_mount_fields(
 
 fn parse_devcontainer_mount_fields(
     mut fields: BTreeMap<String, MountFieldValue>,
-    docker_options: bool,
 ) -> Result<ParsedMount> {
     let mount_type = mount_type_field(&mut fields)?;
     let target =
         string_field(&mut fields, "target")?.ok_or_else(|| anyhow!("Mount target is required"))?;
     let source = string_field(&mut fields, "source")?;
     let read_only = bool_field(&mut fields, "readonly")?.unwrap_or(false);
-    let consistency = if docker_options {
-        consistency_field(&mut fields)?
-    } else {
-        None
-    };
-    let bind_options = if docker_options && mount_type == MountType::Bind {
+    let consistency = consistency_field(&mut fields)?;
+    let bind_options = if mount_type == MountType::Bind {
         bind_options(&mut fields)?
     } else {
         None
     };
-    let volume_options = if docker_options && mount_type == MountType::Volume {
+    let volume_options = if mount_type == MountType::Volume {
         volume_options(&mut fields)?
     } else {
         None
@@ -468,7 +514,7 @@ fn parse_devcontainer_mount_fields(
 
     Ok(ParsedMount {
         source,
-        target,
+        target: validate_target(&target)?,
         mount_type,
         read_only,
         consistency,
@@ -673,8 +719,10 @@ mod tests {
 
     use super::*;
     use crate::config::{
-        layer::LayerDevcontainerMount,
+        ConfigHashInput, ConfigLayer, ConfigMergeInput, config_hash,
+        layer::{LayerDevcontainerMetadata, LayerDevcontainerMount},
         path::ConfigPathOrigin,
+        resolve_config,
         resolved::ResolvedConfig,
         types::{MountCreate, MountType},
         variables::{VariableContext, VariableContextInput},
@@ -694,14 +742,8 @@ mod tests {
         })
     }
 
-    #[test]
-    fn mount_conflicts_keep_layer_order_and_reuse_hash() {
-        use crate::config::{
-            ConfigHashInput, ConfigLayer, ConfigMergeInput, config_hash,
-            layer::LayerDevcontainerMetadata, resolve_config,
-        };
-
-        let metadata = |sources: &[&str]| ConfigLayer {
+    fn volume_metadata(sources: &[&str]) -> ConfigLayer {
+        ConfigLayer {
             devcontainer: Some(LayerDevcontainerMetadata {
                 mounts: sources
                     .iter()
@@ -714,22 +756,27 @@ mod tests {
                 ..LayerDevcontainerMetadata::default()
             }),
             ..ConfigLayer::default()
-        };
-        let volume = |source: &str, target: &str, origin| {
-            let toml = format!(
-                r#"
+        }
+    }
+
+    fn volume_layer(source: &str, target: &str, origin: ConfigPathOrigin) -> ConfigLayer {
+        let toml = format!(
+            r#"
 version = 1
 [[mounts]]
 type = "volume"
 source = "{source}"
 target = "{target}"
 "#
-            );
-            ConfigLayer::from_raw_decune_with_origin(toml::from_str(&toml).unwrap(), origin)
-        };
+        );
+        ConfigLayer::from_raw_decune_with_origin(toml::from_str(&toml).unwrap(), origin)
+    }
+
+    #[test]
+    fn mount_conflicts_keep_layer_order_and_reuse_hash() {
         let mut input = ConfigMergeInput {
-            global: Some(volume("global", "/cache", ConfigPathOrigin::Global)),
-            image_metadata: vec![metadata(&["image"])],
+            image_metadata: vec![volume_metadata(&["image"])],
+            global: Some(volume_layer("global", "/cache", ConfigPathOrigin::Global)),
             ..ConfigMergeInput::default()
         };
         let root = Path::new("/workspace");
@@ -744,19 +791,69 @@ target = "{target}"
             config_hash(&hash_input)
         };
         resolve(&input, "image");
-        input.feature_metadata.push(metadata(&["feature"]));
+        input.feature_metadata.push(volume_metadata(&["feature"]));
         resolve(&input, "feature");
-        input.devcontainer = Some(metadata(&["devcontainer"]));
+        input.devcontainer = Some(volume_metadata(&["devcontainer"]));
         resolve(&input, "devcontainer");
-        input.project = Some(volume("project", "/./cache", ConfigPathOrigin::Project));
+        input.project = Some(volume_layer(
+            "project",
+            "/./cache",
+            ConfigPathOrigin::Project,
+        ));
         let hash = resolve(&input, "project");
+        let config = resolve_config(input.clone());
+        let variables = variables(root);
+        let candidates = mount_candidates(&config, &variables)
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert!(
+            candidates
+                .iter()
+                .all(|candidate| candidate.target() == "/cache")
+        );
+        let [
+            MountCandidate::Decune { mount: global, .. },
+            MountCandidate::ImageMetadata(_),
+            MountCandidate::FeatureMetadata(_),
+            MountCandidate::Devcontainer(_),
+            MountCandidate::Decune { mount: project, .. },
+        ] = candidates.as_slice()
+        else {
+            panic!("expected five mount sources for /cache");
+        };
+        assert_eq!(global.origin, ConfigPathOrigin::Global);
+        assert_eq!(project.origin, ConfigPathOrigin::Project);
         let flattened = ConfigMergeInput {
             image_metadata: vec![],
             feature_metadata: vec![],
-            devcontainer: Some(metadata(&["image", "feature", "devcontainer"])),
+            devcontainer: Some(volume_metadata(&["image", "feature", "devcontainer"])),
             ..input
         };
         assert_eq!(hash, resolve(&flattened, "project"));
+    }
+
+    #[test]
+    fn disabled_mount_only_removes_the_matching_decune_declaration() {
+        let config = resolve_config(ConfigMergeInput {
+            global: Some(volume_layer("global", "/cache", ConfigPathOrigin::Global)),
+            devcontainer: Some(volume_metadata(&["devcontainer"])),
+            project: Some(ConfigLayer::from_raw_decune(
+                toml::from_str(
+                    r#"version = 1
+[[mounts]]
+target = "/cache"
+enabled = false
+"#,
+                )
+                .unwrap(),
+            )),
+            ..Default::default()
+        });
+        assert_eq!(config.mounts, Vec::new());
+        let root = Path::new("/workspace");
+        let mounts = config_mount_specs(&config, root, &variables(root)).unwrap();
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].source.as_deref(), Some("devcontainer"));
     }
 
     #[test]
@@ -764,12 +861,6 @@ target = "{target}"
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path();
         let config = ResolvedConfig {
-            devcontainer: crate::config::resolved::ResolvedDevcontainer {
-                mounts: vec![LayerDevcontainerMount::String(
-                    "type=bind,source=first,target=/cache,bind-create-src".to_owned(),
-                )],
-                ..Default::default()
-            },
             mounts: vec![ResolvedMount {
                 source: Some("second".to_owned()),
                 target: "/./cache".to_owned(),
@@ -779,6 +870,12 @@ target = "{target}"
                 create: Some(MountCreate::Directory),
                 origin: ConfigPathOrigin::Project,
             }],
+            devcontainer: crate::config::resolved::ResolvedDevcontainer {
+                mounts: vec![LayerDevcontainerMount::String(
+                    "type=bind,source=first,target=/cache,bind-create-src".to_owned(),
+                )],
+                ..Default::default()
+            },
             ..ResolvedConfig::default()
         };
 

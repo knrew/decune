@@ -21,21 +21,21 @@ pub(crate) fn resolve_config(input: ConfigMergeInput) -> ResolvedConfig {
     let mut accumulator = MergeAccumulator::default();
 
     for layer in input.image_metadata {
-        accumulator.apply_layer(layer, PortSourcePriority::ImageMetadata);
+        accumulator.apply_layer(layer, LayerSource::ImageMetadata);
     }
 
     for layer in input.feature_metadata {
-        accumulator.apply_layer(layer, PortSourcePriority::ImageMetadata);
+        accumulator.apply_layer(layer, LayerSource::FeatureMetadata);
     }
 
-    for (layer, source_priority) in [
-        (input.global, PortSourcePriority::Global),
-        (input.devcontainer, PortSourcePriority::Devcontainer),
-        (input.project, PortSourcePriority::Project),
-        (input.cli, PortSourcePriority::Cli),
+    for (layer, source) in [
+        (input.global, LayerSource::Global),
+        (input.devcontainer, LayerSource::Devcontainer),
+        (input.project, LayerSource::Project),
+        (input.cli, LayerSource::Cli),
     ] {
         if let Some(layer) = layer {
-            accumulator.apply_layer(layer, source_priority);
+            accumulator.apply_layer(layer, source);
         }
     }
 
@@ -65,7 +65,7 @@ fn merge_feature_devcontainer_metadata_into_resolved(
     target: &mut ResolvedDevcontainer,
     devcontainer: LayerDevcontainerMetadata,
 ) {
-    target.mounts.splice(0..0, devcontainer.mounts);
+    target.feature_mounts.splice(0..0, devcontainer.mounts);
     for (key, value) in devcontainer.container_env {
         target.container_env.entry(key).or_insert(value);
     }
@@ -162,7 +162,17 @@ impl MergedPort {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum PortSourcePriority {
+    Metadata,
+    Global,
+    Devcontainer,
+    Project,
+    Cli,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LayerSource {
     ImageMetadata,
+    FeatureMetadata,
     Global,
     Devcontainer,
     Project,
@@ -170,7 +180,7 @@ enum PortSourcePriority {
 }
 
 impl MergeAccumulator {
-    fn apply_layer(&mut self, layer: ConfigLayer, source_priority: PortSourcePriority) {
+    fn apply_layer(&mut self, layer: ConfigLayer, source: LayerSource) {
         if let Some(shell) = layer.shell {
             self.shell = Some(shell);
         }
@@ -187,6 +197,15 @@ impl MergeAccumulator {
             self.merge_mount(mount);
         }
 
+        let source_priority = match source {
+            LayerSource::ImageMetadata | LayerSource::FeatureMetadata => {
+                PortSourcePriority::Metadata
+            }
+            LayerSource::Global => PortSourcePriority::Global,
+            LayerSource::Devcontainer => PortSourcePriority::Devcontainer,
+            LayerSource::Project => PortSourcePriority::Project,
+            LayerSource::Cli => PortSourcePriority::Cli,
+        };
         for port in layer.ports {
             self.merge_port(port, source_priority);
         }
@@ -203,7 +222,7 @@ impl MergeAccumulator {
         self.merge_container(&layer.container);
 
         if let Some(devcontainer) = layer.devcontainer {
-            self.merge_devcontainer(devcontainer);
+            self.merge_devcontainer(devcontainer, source);
         }
 
         self.merge_credentials(&layer.credentials);
@@ -426,7 +445,7 @@ impl MergeAccumulator {
         }
     }
 
-    fn merge_devcontainer(&mut self, devcontainer: LayerDevcontainerMetadata) {
+    fn merge_devcontainer(&mut self, devcontainer: LayerDevcontainerMetadata, source: LayerSource) {
         if let Some(source) = devcontainer.source {
             self.devcontainer.source = Some(source);
         }
@@ -435,7 +454,15 @@ impl MergeAccumulator {
             self.devcontainer.override_feature_install_order =
                 devcontainer.override_feature_install_order;
         }
-        self.devcontainer.mounts.extend(devcontainer.mounts);
+        let mounts = match source {
+            LayerSource::ImageMetadata => &mut self.devcontainer.image_mounts,
+            LayerSource::FeatureMetadata => &mut self.devcontainer.feature_mounts,
+            LayerSource::Devcontainer
+            | LayerSource::Global
+            | LayerSource::Project
+            | LayerSource::Cli => &mut self.devcontainer.mounts,
+        };
+        mounts.extend(devcontainer.mounts);
         if let Some(workspace_mount) = devcontainer.workspace_mount {
             self.devcontainer.workspace_mount = Some(workspace_mount);
         }

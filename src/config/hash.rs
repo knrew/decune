@@ -701,9 +701,7 @@ fn write_devcontainer(
             );
         });
         writer.field("mounts", |writer| {
-            writer.seq(devcontainer.mounts.iter(), |writer, mount| {
-                write_devcontainer_mount(writer, mount);
-            });
+            writer.seq(devcontainer.all_mounts(), write_devcontainer_mount);
         });
         writer.field("workspace_mount", |writer| {
             writer.option_string(devcontainer.workspace_mount.as_deref());
