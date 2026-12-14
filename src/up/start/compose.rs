@@ -324,6 +324,18 @@ struct ComposePrimaryServiceMetadata {
 }
 
 impl ComposeStartupContext {
+    fn primary_service_changed(&self) -> bool {
+        self.existing_compose_project_containers
+            .iter()
+            .any(|primary| {
+                existing::existing_container_config_hash(primary).is_some()
+                    && self
+                        .existing_compose_containers
+                        .iter()
+                        .all(|container| container.id != primary.id)
+            })
+    }
+
     fn compose_published_ports(
         &self,
         preserve_existing_bindings: bool,
@@ -542,6 +554,9 @@ pub(super) async fn start_compose_project(
 ) -> Result<Startup> {
     let client = DockerClient::connect_from_env();
     let context = prepare_compose_startup_context(&client, &workspace, &mut plan, &options).await?;
+    if !options.reuse.rebuild && context.primary_service_changed() {
+        bail!(existing::CONFIG_CHANGED_ERROR);
+    }
 
     if let Some(started) = Box::pin(try_reuse_running_compose_container_before_image_prepare(
         &client,
@@ -670,14 +685,6 @@ async fn prepare_compose_startup_context(
         list_compose_project_containers(client, workspace.id(), &project_name).await?;
     let existing_compose_containers =
         list_compose_primary_containers(client, workspace.id(), &project_name, &service).await?;
-    if !options.reuse.rebuild
-        && compose_primary_service_changed(
-            &existing_compose_project_containers,
-            &existing_compose_containers,
-        )
-    {
-        bail!(existing::CONFIG_CHANGED_ERROR);
-    }
     let published_port_planning_enabled = plan.config.compose.published_ports.automatic_relocation
         || !published_port_mappings.is_empty();
     let (existing_project_published_ports, external_host_reservations) =
@@ -707,18 +714,6 @@ async fn prepare_compose_startup_context(
         name_rewrite_plan,
         subnet_plan,
         endpoint_plan,
-    })
-}
-
-fn compose_primary_service_changed(
-    project_containers: &[UpContainerSummary],
-    service_containers: &[UpContainerSummary],
-) -> bool {
-    project_containers.iter().any(|primary| {
-        existing::existing_container_config_hash(primary).is_some()
-            && service_containers
-                .iter()
-                .all(|container| container.id != primary.id)
     })
 }
 
