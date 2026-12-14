@@ -87,6 +87,8 @@ decune <COMMAND> [OPTIONS] [WORKSPACE]
 - `decune remove` / `decune rm`: decune が管理する Dev Container 環境を削除
 - `decune clean`: stale な decune-managed data を確認・削除
 
+`decune --skill` で [AI エージェント向けのスキル](docs/usage.md#ai-エージェント向けスキル)を表示できます。
+
 リポジトリを削除した後も、[`decune status` の ID で環境を個別に停止・削除できます](docs/usage.md#リポジトリを削除した後に環境を停止削除する)。
 
 使い方と例は [docs/usage.md](docs/usage.md#コマンド)、各コマンドの正確な契約と全オプションは [docs/specification.md](docs/specification.md#3-cli) を参照してください。
