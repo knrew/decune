@@ -95,6 +95,10 @@ decune は decune-generated Compose override で Compose の `!override` タグ�
 
 Docker のエンドポイント、コンテキスト、credential helper、BuildKit、Compose の profiles などは Docker CLI / Docker Compose CLI の標準挙動を継承する。decune は `DOCKER_HOST`、`DOCKER_CONTEXT`、`DOCKER_CONFIG`、`COMPOSE_PROFILES` などのホスト環境変数を原則としてそのまま子プロセスに渡す。
 
+コンテナの環境変数(`containerEnv`、`remoteEnv`、userEnvProbe の結果)は、ホストで起動する `docker create` と `docker exec` のプロセス環境に設定しない。実行ファイルの検索にはホストの `PATH` を使い、Docker の設定と接続先はホストの `HOME` や `DOCKER_CONTEXT` などに従う。
+
+`docker create` と `docker exec` には環境変数を 1 行に 1 件ずつ渡す。名前が空、`#` で始まる、空白文字・`=`・NUL のいずれかを含む、または値が LF か NUL を含む場合は、値を表示せずにエラーにする。値の中の空白、`=`、引用符、CR はそのまま渡す。1 件の長さには Docker CLI の `--env-file` の上限が適用される。Docker CLI 29.10.0 では、`名前=値` と行末の CRLF を合わせて 65,536 バイトまで渡せる。
+
 ### 2.4 Podman 互換性
 
 - Docker CLI は Docker デーモンと同じホスト / リモートのコンテキストを指す。
@@ -306,6 +310,7 @@ decune rm     [--no-confirm] [--images] --all-workspaces
 
 - image/Dockerfile モードでは、decune が管理するコンテナとボリューム、状態 / ランタイムデータを削除する。Compose のために保持するボリュームは除く。`--images` 指定時だけ生成イメージを削除する。
 - image/Dockerfile モードで新規作成した名前付きボリューム(10.2 節)は、所有元のワークスペースを削除するときに、使用中でも保持対象でもなければデータごと削除する。ほかのワークスペースで同じ名前を指定しても所有元は変わらない。
+- decune の管理ラベルに基づいてボリュームを削除する直前に、Docker に再度問い合わせる。匿名ボリュームは削除しない。`decune.managed=true` がない場合や、`decune.workspace_id` が候補を選んだときの所有元と一致しない場合も削除しない。`--all-workspaces` で新しい所有元も削除対象の場合や、`--no-confirm` で確認を省略した場合も同じとする。ボリュームがすでになければ処理を続ける。問い合わせに失敗した場合は、そのボリュームを削除せず、操作と対象を示してエラーにする。
 - Compose モードでパスを使う場合は、現在の Compose 構成を使う。decune-generated Compose override があれば構成に含める。削除前に `docker compose config --format json` で名前付きボリュームの Docker 上の名前と `external` の指定を確認し、`docker compose down --volumes --remove-orphans` でプロジェクトを削除する。Compose が削除対象と判断したプロジェクトのボリュームは削除する。作成後に `external: true` に変更したものも含め、external なボリューム / ネットワークは削除しない。
 - `--workspace-id` と `--all-workspaces` では現在の設定を読まない。これらの指定時や、設定ファイルの欠落や不整合などで Compose による削除ができない場合は、状態または Docker ラベルから管理対象のプロジェクトを特定する。プロジェクトのコンテナとネットワークは削除するが、名前付きボリュームは保持する。`com.docker.compose.project` ラベルだけでは現在も削除対象かどうかを判断できないためである。
 - 現在の Compose 構成、プロジェクトのラベル、コンテナのマウントのいずれかから特定した名前付きボリュームは、`external` の指定や `docker compose down` の成否にかかわらず、残っていれば保持する。
@@ -336,7 +341,7 @@ decune rm     [--no-confirm] [--images] --all-workspaces
 
 削除処理の終了時には、削除したコンテナがマウントしていた名前付きボリューム、削除候補、Compose のために保持するボリュームのうち、残ったものの名前と理由を標準エラーに表示する。確認できた範囲で、decune の管理対象外、別のワークスペースの所有、`external: true`、使用中、削除可否を確認できない場合を区別する。`--no-confirm` でも結果を表示する。`--all-workspaces` では全ワークスペースの処理後にまとめ、同じ名前は一度だけ表示する。
 
-確認前の一覧と終了時の結果には、匿名ボリューム、bind mount のホスト側のパス、削除したコンテナがマウントしていない管理対象外のボリュームを含めない。マウントしていたことだけを理由にボリュームを削除対象に加えない。
+確認前の一覧と終了時の結果には、匿名ボリューム、bind mount のホスト側のパスを含めない。管理対象外のボリュームは、削除候補と同名か、削除したコンテナがマウントしていた場合に限り、終了時の結果に含める。マウントしていたことだけを理由にボリュームを削除対象に加えない。
 
 ### 3.8 `clean`
 
@@ -992,7 +997,7 @@ PATH = "${containerEnv:PATH}:/workspace/bin"
 ```
 
 - 値は文字列だけを受理する。空文字列は環境変数を空に設定する値であり、下位レイヤーのキーを削除しない。
-- 環境変数名は `containerEnv` / `remoteEnv` と同じ扱いとし、追加の検証を行わない。
+- 環境変数名と値は `containerEnv` / `remoteEnv` と同じ扱いとする。`docker create` と `docker exec` に渡す環境変数には 2.3 節の制約がある。
 - `[containerEnv]` / `[remoteEnv]`、`[env.container]` / `[env.remote]` は未知のキーとしてエラーにする。
 - `[container_env]` はコンテナ作成時の環境変数として扱う。image-based / Dockerfile-based configuration ではコンテナへ渡し、Docker Compose-based configuration では primary service の `environment` を上書きする。
 - `[remote_env]` はコンテナ内の lifecycle command、コンテナ側の decune hook、リモートシェル、`exec` のコマンドへ適用する。コンテナ作成時の環境変数とホスト側の decune hook には追加しない。

@@ -103,7 +103,7 @@ pub(crate) fn devcontainer_keepalive_command() -> (Vec<String>, Vec<String>) {
         vec!["/bin/sh".to_owned()],
         vec![
             "-c".to_owned(),
-            "trap 'exit 0' TERM\nwhile sleep 1 & wait $!; do :; done".to_owned(),
+            "trap 'exit 0' TERM\nwhile command -p sleep 1 & wait $!; do :; done".to_owned(),
         ],
     )
 }

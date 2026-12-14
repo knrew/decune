@@ -1255,19 +1255,23 @@ last_started_at = "unix:1"
     assert!(!commands.contains("user-owned"), "{commands}");
 }
 
+fn remove_all_with_volume_references(temp: &support::TempWorkspace, log: &Path) -> TestCommand {
+    let mut command = isolated_decune(temp);
+    command
+        .env(
+            "PATH",
+            fake_docker_path(temp, "cli/remove/volume-references.sh"),
+        )
+        .env("DECUNE_FAKE_COMMAND_LOG", log)
+        .args(["remove", "--all-workspaces", "--no-confirm"]);
+    command
+}
+
 #[test]
 fn remove_all_workspaces_releases_target_references_and_reports_volume_errors() {
     let temp = support::TempWorkspace::new().must();
-    let docker = fake_docker_path(&temp, "cli/remove/volume-references.sh");
     let log = temp.path().join("docker.log");
-    let run = || {
-        let mut command = isolated_decune(&temp);
-        command
-            .env("PATH", &docker)
-            .env("DECUNE_FAKE_COMMAND_LOG", &log)
-            .args(["remove", "--all-workspaces", "--no-confirm"]);
-        command
-    };
+    let run = || remove_all_with_volume_references(&temp, &log);
     let success = run()
         .assert()
         .success()
@@ -1308,6 +1312,61 @@ fn remove_all_workspaces_releases_target_references_and_reports_volume_errors() 
             ))
             .stderr(predicate::str::contains(error));
     }
+}
+
+#[rstest::rstest]
+#[case::unmanaged("null", Some("not managed by decune"))]
+#[case::management_removed(
+    r#"{"decune.managed":"false","decune.workspace_id":"aaaaaaaaaaaa"}"#,
+    Some("not managed by decune")
+)]
+#[case::other_owner(
+    r#"{"decune.managed":"true","decune.workspace_id":"bbbbbbbbbbbb"}"#,
+    Some("bbbbbbbbbbbb")
+)]
+#[case::anonymous(
+    r#"{"decune.managed":"true","decune.workspace_id":"aaaaaaaaaaaa","com.docker.volume.anonymous":""}"#,
+    None
+)]
+fn remove_all_workspaces_keeps_replaced_volume(#[case] labels: &str, #[case] reason: Option<&str>) {
+    let temp = support::TempWorkspace::new().must();
+    let log = temp.path().join("docker.log");
+    let result = remove_all_with_volume_references(&temp, &log)
+        .env("DECUNE_FAKE_SHARED_LABELS", labels)
+        .assert()
+        .success();
+    let commands = fs::read_to_string(log).must();
+    assert!(!commands.contains("volume rm --force shared"), "{commands}");
+    let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+    if let Some(reason) = reason {
+        let kept = stderr
+            .lines()
+            .find(|line| line.contains("Keeping Docker volume shared:"));
+        assert!(kept.is_some_and(|line| line.contains(reason)), "{stderr}");
+    } else {
+        assert!(!stderr.contains("shared"), "{stderr}");
+    }
+}
+
+#[rstest::rstest]
+#[case::gone("Error: No such volume: shared", 0)]
+#[case::unavailable("volume store unavailable", 1)]
+fn remove_all_workspaces_handles_volume_inspect_failure(#[case] error: &str, #[case] code: i32) {
+    let temp = support::TempWorkspace::new().must();
+    let log = temp.path().join("docker.log");
+    let result = remove_all_with_volume_references(&temp, &log)
+        .env("DECUNE_FAKE_INSPECT_ERROR", error)
+        .assert()
+        .code(code);
+    if code == 0 {
+        result.stderr(predicate::str::contains("shared").not());
+    } else {
+        result
+            .stderr(predicate::str::contains("inspect Docker volume: shared"))
+            .stderr(predicate::str::contains(error));
+    }
+    let commands = fs::read_to_string(log).must();
+    assert!(!commands.contains("volume rm --force shared"), "{commands}");
 }
 
 #[test]
