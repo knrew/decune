@@ -66,8 +66,8 @@ if [ "${1:-}" = volume ] && [ "${2:-}" = ls ]; then
 fi
 
 if [ "${1:-}" = volume ] && [ "${2:-}" = inspect ]; then
-  if [ "$*" = 'volume inspect -- shared-volume' ]; then
-    printf '[{"Name":"shared-volume","Labels":{"decune.managed":"true","decune.workspace_id":"aaaaaaaaaaaa"}}]\n'
+  if [ "$*" = 'volume inspect -- shared-volume' ] || [ "$*" = 'volume inspect -- standalone-volume' ]; then
+    printf '[{"Name":"%s","Labels":{"decune.managed":"true","decune.workspace_id":"aaaaaaaaaaaa"}}]\n' "$4"
   elif [ "$3" = -- ]; then
     printf '[{"Name":"%s"}]\n' "$4"
   else

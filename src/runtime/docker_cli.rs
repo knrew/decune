@@ -633,9 +633,6 @@ impl DockerCli {
     }
 
     pub(crate) async fn remove_volume(&self, volume: &str) -> Result<VolumeRemoval> {
-        if self.volume_in_use(volume).await? {
-            return Ok(VolumeRemoval::InUse);
-        }
         let command = docker_cmd(["volume", "rm", "--force", volume]);
         let output = self
             .runner

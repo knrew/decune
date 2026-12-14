@@ -2589,6 +2589,7 @@ fn compose_remove_also_removes_leftover_image_mode_container(#[case] failure: &s
 
     let result = decune_with_fake_container_tools(&host_tools)
         .env("DECUNE_FAKE_COMPOSE_FAILURE", failure)
+        .env("DECUNE_FAKE_WORKSPACE_ID", &id)
         .env("XDG_STATE_HOME", host_tools.path().join("state"))
         .env("PATH", &fake_path)
         .env("DECUNE_FAKE_COMMAND_LOG", &command_log)
@@ -2625,6 +2626,12 @@ fn compose_remove_also_removes_leftover_image_mode_container(#[case] failure: &s
         "{stderr}"
     );
     assert!(!stderr.contains("unmounted-external"), "{stderr}");
+    if failure.is_empty() {
+        assert!(
+            stderr.contains("Keeping Docker volume replaced-data: not managed by decune"),
+            "{stderr}"
+        );
+    }
     if failure != "config" {
         assert!(generated_override.exists(), "{stderr}");
     }
