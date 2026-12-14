@@ -1848,6 +1848,57 @@ fn compose_integration_mounts_multiple_dotfile_skeleton_entries() {
 
 #[test]
 #[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
+fn compose_integration_changing_primary_service_requires_rebuild() {
+    let workspace = compose_fixture_workspace("sidecar");
+    let root = workspace.path();
+    let set_service = |service: &str| {
+        let config = serde_json::json!({
+            "dockerComposeFile": "compose.yaml",
+            "service": service,
+            "workspaceFolder": "/"
+        });
+        workspace
+            .workspace
+            .write_file(".devcontainer/devcontainer.json", config.to_string())
+            .must();
+    };
+    set_service("app");
+    run_decune_up_detach(root, &[]);
+    let before = compose_project_containers(root).must();
+    assert_eq!(running_services(&before), ["app", "db"]);
+    compose_primary_container_output(root, ["touch", "/tmp/marker"]);
+
+    set_service("db");
+    decune()
+        .args(["up", "--detach"])
+        .arg(root)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("decune rebuild"));
+
+    let after = compose_project_containers(root).must();
+    assert_eq!(running_services(&after), ["app", "db"]);
+    for container in before {
+        assert!(after.iter().any(|current| current.id == container.id));
+    }
+    compose_primary_container_output(root, ["test", "-f", "/tmp/marker"]);
+
+    decune()
+        .args(["rebuild", "--detach"])
+        .arg(root)
+        .assert()
+        .success();
+    decune()
+        .arg("exec")
+        .arg(root)
+        .args(["--", "touch", "/tmp/new-primary"])
+        .assert()
+        .success();
+    compose_service_container_output(root, "db", ["test", "-f", "/tmp/new-primary"]);
+}
+
+#[test]
+#[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
 fn compose_integration_warns_on_reuse_when_compose_env_interpolation_changes() {
     let workspace = compose_fixture_workspace("env-interpolation");
     let state_home = support::TempWorkspace::new().unwrap();
