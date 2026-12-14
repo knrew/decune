@@ -967,11 +967,42 @@ fn exec_only_inspects_the_target_and_runs_the_command() {
     });
 }
 
-// With userEnvProbe, `exec` runs the probe with the recorded login shell after the inspect.
-// It calls no Compose command and does not read passwd.
-//
-// The command itself runs with the probed `PATH`, which can resolve `docker` without the
-// wrapper, so only the calls up to the probe are checked in order.
+#[test]
+fn exec_keeps_container_and_remote_env_out_of_the_host_docker_cli() {
+    let workspace = ExecWorkspace::new();
+    workspace.write_file(
+        ".devcontainer.json",
+        r#"{ "image": "alpine:3.20", "userEnvProbe": "none" }"#,
+    );
+    workspace.write_file(
+        ".decune/config.toml",
+        r#"version = 1
+[container_env]
+HOME = "/container/home"
+DOCKER_CONTEXT = "container-only"
+[remote_env]
+PATH = "/opt/tools"
+DOCKER_HOST = "unix:///container/docker.sock"
+"#,
+    );
+
+    workspace.run(|workspace| {
+        workspace.up_detach();
+        workspace
+            .exec(&[
+                "/bin/busybox",
+                "printenv",
+                "HOME",
+                "DOCKER_CONTEXT",
+                "PATH",
+                "DOCKER_HOST",
+            ])
+            .assert()
+            .success()
+            .stdout("/container/home\ncontainer-only\n/opt/tools\nunix:///container/docker.sock\n");
+    });
+}
+
 #[test]
 fn exec_runs_user_env_probe_without_compose_or_passwd_calls() {
     let workspace = ExecWorkspace::from_fixture(RECORDED_CONTEXT_FIXTURE);
@@ -981,7 +1012,7 @@ fn exec_runs_user_env_probe_without_compose_or_passwd_calls() {
 
         let calls = logged_docker_calls(workspace);
 
-        assert!(calls.len() >= 2, "{calls:#?}");
+        assert_eq!(calls.len(), 3, "{calls:#?}");
         assert_eq!(calls[0], format!("container inspect -- {container}"));
         assert_eq!(
             calls[1],
@@ -989,11 +1020,18 @@ fn exec_runs_user_env_probe_without_compose_or_passwd_calls() {
                 "exec --user decune {container} /usr/local/bin/decune-recorded-login-shell -lc env"
             )
         );
+        assert!(calls[2].starts_with("exec --interactive "), "{calls:#?}");
+        assert!(
+            calls[2].ends_with(&format!(" {container} true")),
+            "{calls:#?}"
+        );
         for call in &calls {
             assert!(
                 call.starts_with("container inspect ") || call.starts_with("exec "),
                 "{calls:#?}"
             );
+            assert!(!call.contains(EXEC_SECRET));
+            assert!(!call.contains("local-at-exec"));
             assert!(!call.contains("compose"), "{calls:#?}");
             assert!(!call.contains("passwd"), "{calls:#?}");
         }
