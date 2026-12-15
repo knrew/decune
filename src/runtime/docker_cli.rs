@@ -7,7 +7,7 @@ use crate::{
     config::types::{MountType, PortProtocol},
     docker::{
         container::{ContainerCreateSpec, ContainerInspect},
-        image::{DockerImageInspect, DockerImageSummary},
+        image::{DockerImageInspect, DockerImageSummary, image_reference_has_tag_or_digest},
         mounts::DockerMountSpec,
         ports::DockerPublishPort,
         resource::{
@@ -1005,12 +1005,34 @@ fn is_volume_in_use_error(stderr: &str, volume: &str) -> bool {
     }
 }
 
+fn familiar_image_reference(image: &str) -> &str {
+    let name = image
+        .strip_prefix("docker.io/")
+        .or_else(|| image.strip_prefix("index.docker.io/"))
+        .unwrap_or(image);
+    name.strip_prefix("library/")
+        .filter(|repo| !repo.contains('/'))
+        .unwrap_or(name)
+}
+
 fn is_no_such_docker_resource_only(
     output: &RuntimeOutput,
     resource_kind: &str,
     resource_refs: &[String],
 ) -> bool {
-    let stderr = output.stderr_string_lossy().to_ascii_lowercase();
+    let stderr = output.stderr_string_lossy();
+    if let ("image", [image]) = (resource_kind, resource_refs)
+        && let Some((prefix, reported)) = stderr.trim().split_once("No such image: ")
+        && matches!(prefix, "" | "Error: " | "Error response from daemon: ")
+    {
+        let requested = familiar_image_reference(image);
+        let reported = familiar_image_reference(reported);
+        return reported == requested
+            || (!image_reference_has_tag_or_digest(requested)
+                && reported.strip_suffix(":latest") == Some(requested));
+    }
+
+    let stderr = stderr.to_ascii_lowercase();
     let resource_refs = resource_refs
         .iter()
         .map(|resource_ref| resource_ref.to_ascii_lowercase())

@@ -375,8 +375,7 @@ const fn should_pull_image(policy: PullPolicy, presence: LocalImagePresence) -> 
         )
 }
 
-#[cfg(test)]
-fn image_reference_has_tag_or_digest(image: &str) -> bool {
+pub fn image_reference_has_tag_or_digest(image: &str) -> bool {
     if image.contains('@') {
         return true;
     }
