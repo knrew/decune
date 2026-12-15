@@ -31,8 +31,10 @@ fn up_reuses_feature_created_numeric_user() {
     });
 }
 
-#[test]
-fn up_uses_recorded_config_when_new_feature_creates_new_user() {
+#[rstest::rstest]
+#[case::remote_user("remoteUser")]
+#[case::container_user("containerUser")]
+fn up_uses_recorded_config_when_new_feature_creates_new_user(#[case] user_key: &str) {
     let workspace = local_user_feature_workspace();
     let config = ".devcontainer/devcontainer.json";
     workspace
@@ -53,7 +55,12 @@ fn up_uses_recorded_config_when_new_feature_creates_new_user() {
         workspace
             .write_file(
                 config,
-                r#"{"image":"alpine:3.20","remoteUser":"newdev","features":{"./features/local-marker":{}}}"#,
+                serde_json::json!({
+                    "image": "alpine:3.20",
+                    (user_key): "newdev",
+                    "features": {"./features/local-marker": {}}
+                })
+                .to_string(),
             )
             .unwrap();
         up().success()
@@ -77,6 +84,43 @@ fn up_uses_recorded_config_when_new_feature_creates_new_user() {
             "Run decune rebuild to recreate it.",
         ));
         assert_container_is_not_running(&id);
+    });
+}
+
+#[test]
+fn up_reuses_feature_container_when_dockerfile_metadata_selects_the_remote_user() {
+    let workspace = local_user_feature_workspace();
+    workspace
+        .write_file(
+            ".devcontainer/Dockerfile",
+            r#"FROM alpine:3.20
+LABEL devcontainer.metadata='{"remoteUser":"root"}'
+"#,
+        )
+        .unwrap();
+    workspace
+        .write_file(
+            ".devcontainer/devcontainer.json",
+            r#"{
+                "build": {"dockerfile": "Dockerfile"},
+                "containerUser": "newdev",
+                "features": {"./features/local-marker": {}},
+                "postStartCommand": "test \"$(id -un)\" = root"
+            }"#,
+        )
+        .unwrap();
+    with_clean_workspace_containers_and_images(workspace.path(), || {
+        let up = || {
+            decune()
+                .args(["up", "--detach", "--no-global-config"])
+                .arg(workspace.path())
+                .assert()
+        };
+        up().success();
+        up().success()
+            .stderr(predicate::str::contains("Reusing running dev container"))
+            .stderr(predicate::str::contains("Building Docker image").not())
+            .stderr(predicate::str::contains("configuration changed").not());
     });
 }
 

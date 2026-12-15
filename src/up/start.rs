@@ -26,8 +26,8 @@ use crate::{
         image::{image_container_tool_platform, image_startup_command},
         mounts::{DockerMountSpec, normalize_container_path},
         user::{
-            UidGidSyncPlan, docker_user_lookup_key, is_numeric_user_identity,
-            uid_gid_sync_runtime_user,
+            RemoteUserSource, UidGidSyncPlan, docker_user_lookup_key, is_numeric_user_identity,
+            resolve_effective_users, uid_gid_sync_runtime_user,
         },
     },
     host::{
@@ -230,14 +230,12 @@ async fn try_start_existing_image_container(
     )
     .await?;
     let refresh = options.build.pull || options.build.no_cache;
-    // A Feature can create the new remote user. The previous image cannot resolve it.
+    // A Feature can create the new user, so compare names before probing the old image.
     if !refresh
         && plan_requires_workspace_layer(&existing_plan)
-        && let Some(user) =
-            super::uid_gid::effective_user_input_from_plan(&existing_plan).devcontainer_remote
-        && !is_numeric_user_identity(user)
+        && let Some(user) = configured_remote_user_name(&existing_plan)?
         && let Some(saved) = existing::recorded_user(workspace, primary)?
-        && docker_user_lookup_key(user) != docker_user_lookup_key(&saved.name)
+        && docker_user_lookup_key(&user) != docker_user_lookup_key(&saved.name)
     {
         return recorded_startup(client, workspace, &existing_plan, options, containers).await;
     }
@@ -273,6 +271,15 @@ async fn try_start_existing_image_container(
         .with_context(|| format!("Missing Docker image for existing container {}", primary.id))?;
     let platform = existing_image.inspect.container_tool_platform()?;
     reuse_image_container(client, workspace, existing_plan, containers, platform).await
+}
+
+fn configured_remote_user_name(plan: &UpPlan) -> Result<Option<String>> {
+    let input = super::uid_gid::effective_user_input_from_plan(plan);
+    let remote = resolve_effective_users(input)?.remote_user;
+    Ok(
+        (remote.source == RemoteUserSource::Explicit && !is_numeric_user_identity(&remote.user))
+            .then_some(remote.user),
+    )
 }
 
 async fn reuse_image_container(

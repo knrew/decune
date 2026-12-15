@@ -26,7 +26,6 @@ pub(in crate::up) use startup_command::effective_startup_command;
 use compose_override_hash::compose_generated_override_hash_input;
 use feature::prepare_feature_metadata_for_plan;
 use github_cli::{ImageLookupPreparation, maybe_auto_add_github_cli_feature_to_plan};
-use image::dockerfile_image_metadata_for_plan;
 #[cfg(test)]
 use resources::finalized_compose_published_ports;
 use resources::{finalize_mounts_and_resources_for_plan, resolve_users_and_home};

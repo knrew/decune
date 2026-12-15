@@ -5,7 +5,7 @@ use crate::{
     devcontainer::features::remove_feature_lock_file,
     docker::{
         client::DockerClient,
-        image::{remove_image, tag_image},
+        image::{image_devcontainer_metadata_layers_with_forward_ports, remove_image, tag_image},
     },
     runtime::{
         compose_cli::ComposeConfigService,
@@ -27,9 +27,8 @@ use crate::{
 };
 
 use super::{
-    ImageLookupPreparation, dockerfile_image_metadata_for_plan,
-    finalize_mounts_and_resources_for_plan, maybe_auto_add_github_cli_feature_to_plan,
-    prepare_feature_metadata_for_plan,
+    ImageLookupPreparation, finalize_mounts_and_resources_for_plan,
+    maybe_auto_add_github_cli_feature_to_plan, prepare_feature_metadata_for_plan,
 };
 
 pub(in crate::up) async fn finalize_up_plan_mounts(
@@ -216,9 +215,16 @@ async fn prepare_lookup_image_after_metadata(
     build_for_lookup: Option<(bool, bool)>,
     options: FinalizeUpPlanMountsOptions<'_>,
 ) -> Result<(UpPlan, Option<LookupImageState>)> {
-    let dockerfile_metadata =
-        dockerfile_image_metadata_for_plan(client, &plan, &lookup_state.image, options.forwarding)
-            .await?;
+    // Existing containers already supplied their image metadata during reuse planning.
+    if plan.build_context.is_none() || lookup_state.using_existing_remote_user_image {
+        return Ok((plan, Some(lookup_state)));
+    }
+    let dockerfile_metadata = image_devcontainer_metadata_layers_with_forward_ports(
+        client,
+        &lookup_state.image,
+        options.forwarding == ForwardingResolution::Resolve,
+    )
+    .await?;
     if dockerfile_metadata.layers.is_empty() {
         return Ok((plan, Some(lookup_state)));
     }
@@ -253,7 +259,7 @@ async fn refresh_lookup_image_after_metadata(
     lookup_state: &mut LookupImageState,
     build_for_lookup: Option<(bool, bool)>,
 ) -> Result<bool> {
-    if !plan_requires_workspace_layer(plan) || lookup_state.using_existing_remote_user_image {
+    if !plan_requires_workspace_layer(plan) {
         return Ok(true);
     }
 

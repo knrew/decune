@@ -33,25 +33,25 @@ pub(in crate::up) async fn build_existing_container_decision_plan(
     preliminary_plan: &UpPlan,
     resolution: UpPlanResolution,
 ) -> Result<UpPlan> {
-    if preliminary_plan.build_context.is_some() {
-        return build_up_plan_with_forwarding_resolution(
-            workspace,
-            explicit_config_path,
-            cli_layer,
-            resolution.forwarding,
-            resolution.update_features,
-            resolution.skip_global_config,
-        );
-    }
-
     let include_forward_ports = resolution.forwarding == ForwardingResolution::Resolve;
-    let image_metadata = source_metadata_with_existing_image_fallback(
-        client,
-        &preliminary_plan.base_image,
-        existing_image,
-        include_forward_ports,
-    )
-    .await?;
+    let source = &preliminary_plan.base_image;
+    // A Dockerfile's metadata can specify a remoteUser that takes precedence over containerUser.
+    let image_metadata = if preliminary_plan.build_context.is_some() {
+        image_devcontainer_metadata_layers_with_forward_ports(
+            client,
+            existing_image.unwrap_or(source),
+            include_forward_ports,
+        )
+        .await?
+    } else {
+        source_metadata_with_existing_image_fallback(
+            client,
+            source,
+            existing_image,
+            include_forward_ports,
+        )
+        .await?
+    };
     if image_metadata.layers.is_empty() {
         return build_up_plan_with_forwarding_resolution(
             workspace,
@@ -192,27 +192,6 @@ async fn source_metadata_with_existing_image_fallback(
         client,
         existing_image.unwrap_or(source),
         include_forward_ports,
-    )
-    .await
-}
-
-pub(super) async fn dockerfile_image_metadata_for_plan(
-    client: &DockerClient,
-    plan: &UpPlan,
-    image: &str,
-    forwarding: ForwardingResolution,
-) -> Result<ImageMetadataLayers> {
-    if plan.build_context.is_none() {
-        return Ok(ImageMetadataLayers {
-            layers: Vec::new(),
-            has_forward_ports: false,
-        });
-    }
-
-    image_devcontainer_metadata_layers_with_forward_ports(
-        client,
-        image,
-        forwarding == ForwardingResolution::Resolve,
     )
     .await
 }
