@@ -185,7 +185,8 @@ async fn command_probe_container_env(
     image: &str,
     options: FinalizeUpPlanMountsOptions<'_>,
 ) -> Result<BTreeMap<String, String>> {
-    let (users, remote_user_home) = resolve_users_and_home(client, image, plan, options).await?;
+    let (users, remote_user_home) =
+        resolve_users_and_home(client, workspace, image, plan, options).await?;
     let remote_user_name = users.remote_user.user;
     let workspace_location = resolve_workspace_location(
         workspace,

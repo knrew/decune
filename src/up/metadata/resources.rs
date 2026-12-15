@@ -10,14 +10,16 @@ use crate::{
     docker::{
         build::build_hash_input,
         client::DockerClient,
+        image::{LocalImagePresence, local_image_presence},
         mounts::DockerMountSpec,
         ports::{HostPortReservation, resolve_forward_ports_with_host_reservations},
         resource::DockerResources,
         user::{
-            EffectiveUserResolveInput, EffectiveUsers, HostPlatform, UidGidSyncPlan,
-            current_host_user_ids, image_config_user, resolve_effective_users,
-            resolve_effective_users_from_image, resolve_effective_users_with_compose_service_user,
-            resolve_remote_user_from_image, resolve_uid_gid_sync_plan_from_image,
+            EffectiveUserResolveInput, EffectiveUsers, HostPlatform, UidGidSyncDecision,
+            UidGidSyncPlan, current_host_user_ids, decide_uid_gid_sync, image_config_user,
+            is_numeric_user_identity, resolve_effective_users, resolve_effective_users_from_image,
+            resolve_effective_users_with_compose_service_user, resolve_remote_user_from_image,
+            resolve_uid_gid_sync_plan_from_image,
         },
     },
     runtime::compose_ports::{
@@ -27,6 +29,8 @@ use crate::{
     },
     ui,
     up::{
+        build::plan_requires_workspace_layer,
+        existing,
         mounts::{
             WorkspaceLocationValidation, WorkspaceMountPlan, mount_variable_context,
             resolve_workspace_location, workspace_mount_plan_from_resolved,
@@ -63,24 +67,7 @@ pub(super) async fn finalize_mounts_and_resources_for_plan(
     )
     .then(|| plan.base_image.clone());
     let (effective_users, remote_home) =
-        resolve_users_and_home(client, lookup_image, &plan, options).await?;
-    let uid_gid_sync_plan = resolve_uid_gid_sync_plan_from_image(
-        client,
-        lookup_image,
-        &effective_users,
-        plan.config.devcontainer.update_remote_user_uid,
-        HostPlatform::current(),
-        current_host_user_ids(),
-    )
-    .await?;
-    if let Some(warning) = uid_gid_sync_warning(
-        &plan.config_layers,
-        &uid_gid_sync_plan,
-        plan.config.devcontainer.update_remote_user_uid,
-        HostPlatform::current(),
-    ) {
-        ui::warn(&warning);
-    }
+        resolve_users_and_home(client, workspace, lookup_image, &plan, options).await?;
     let runtime_mounts = finalized_runtime_mounts(
         workspace,
         &mut plan,
@@ -108,11 +95,22 @@ pub(super) async fn finalize_mounts_and_resources_for_plan(
         startup_command,
         &compose_published_port_override,
     )?;
+    let (uid_gid_sync_plan, pre_sync) = resolve_plan_uid_gid_sync(
+        client,
+        workspace,
+        &plan,
+        lookup_image,
+        &effective_users,
+        &hash_input,
+        options.existing_container.is_some(),
+    )
+    .await?;
     let finalized_resources = finalized_resources(
         workspace,
         &plan,
         hash_input,
         &uid_gid_sync_plan,
+        pre_sync,
         compose_base_image,
     )?;
 
@@ -139,6 +137,52 @@ pub(super) async fn finalize_mounts_and_resources_for_plan(
         compose_published_port_plan,
         compose_published_port_override,
     })
+}
+
+async fn resolve_plan_uid_gid_sync(
+    client: &DockerClient,
+    workspace: &Workspace,
+    plan: &UpPlan,
+    lookup_image: &str,
+    effective_users: &EffectiveUsers,
+    hash_input: &ConfigHashInput<'_>,
+    reuse: bool,
+) -> Result<(UidGidSyncPlan, Option<DockerResources>)> {
+    let update_uid = plan.config.devcontainer.update_remote_user_uid;
+    let platform = HostPlatform::current();
+    let host = current_host_user_ids();
+    let sync = decide_uid_gid_sync(effective_users, update_uid, platform, host);
+    let pre_sync = matches!(sync, UidGidSyncDecision::Sync(_)).then(|| {
+        DockerResources::from_workspace(
+            workspace,
+            config_hash(hash_input),
+            plan.resources.labels["devcontainer.config_file"].clone(),
+        )
+    });
+    // A numeric UID may no longer exist after sync. Look it up in the Feature layer
+    // that supplied the passwd entry without changing the image used to probe commands.
+    let sync_image = if reuse
+        && plan_requires_workspace_layer(plan)
+        && let UidGidSyncDecision::Sync(target) = &sync
+        && is_numeric_user_identity(&target.user)
+        && let Some(resources) = &pre_sync
+        && local_image_presence(client, &resources.image_tag).await? == LocalImagePresence::Present
+    {
+        &resources.image_tag
+    } else {
+        lookup_image
+    };
+    let uid_gid_sync_plan = resolve_uid_gid_sync_plan_from_image(client, sync_image, sync).await?;
+    if let Some(warning) = uid_gid_sync_warning(
+        &plan.config_layers,
+        &uid_gid_sync_plan,
+        update_uid,
+        platform,
+    ) {
+        ui::warn(&warning);
+    }
+    let resources = pre_sync.filter(|_| uid_gid_sync_plan_requires_layer(&uid_gid_sync_plan));
+    Ok((uid_gid_sync_plan, resources))
 }
 
 struct FinalizedRuntimeMounts {
@@ -276,6 +320,7 @@ fn finalized_resources(
     plan: &UpPlan,
     mut hash_input: ConfigHashInput<'_>,
     uid_gid_sync_plan: &UidGidSyncPlan,
+    pre_uid_gid_sync_resources: Option<DockerResources>,
     compose_base_image: Option<String>,
 ) -> Result<FinalizedResources> {
     let config_file = plan
@@ -284,14 +329,6 @@ fn finalized_resources(
         .get("devcontainer.config_file")
         .cloned()
         .unwrap_or_default();
-    let pre_uid_gid_sync_resources =
-        uid_gid_sync_plan_requires_layer(uid_gid_sync_plan).then(|| {
-            DockerResources::from_workspace(
-                workspace,
-                config_hash(&hash_input),
-                config_file.clone(),
-            )
-        });
     hash_input.uid_gid_sync = uid_gid_sync_hash_input(
         uid_gid_sync_plan,
         plan.config.devcontainer.update_remote_user_uid,
@@ -355,6 +392,7 @@ pub(super) fn finalized_compose_published_ports(
 
 pub(super) async fn resolve_users_and_home(
     client: &DockerClient,
+    workspace: &Workspace,
     image: &str,
     plan: &UpPlan,
     options: FinalizeUpPlanMountsOptions<'_>,
@@ -381,5 +419,13 @@ pub(super) async fn resolve_users_and_home(
         resolve_effective_users_from_image(client, image, input).await?
     };
     let remote = resolve_remote_user_from_image(client, image, &users).await?;
+    if remote.home.is_none()
+        && is_numeric_user_identity(&users.remote_user.user)
+        && plan_requires_workspace_layer(plan)
+        && let Some(container) = options.existing_container
+        && let Some(saved) = existing::recorded_user(workspace, container)?
+    {
+        return Ok((users, saved.home));
+    }
     Ok((users, remote.home))
 }

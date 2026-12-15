@@ -29,7 +29,7 @@ pub(in crate::up) async fn build_existing_container_decision_plan(
     workspace: &Workspace,
     explicit_config_path: Option<&Path>,
     cli_layer: ConfigLayer,
-    existing_image: &str,
+    existing_image: Option<&str>,
     preliminary_plan: &UpPlan,
     resolution: UpPlanResolution,
 ) -> Result<UpPlan> {
@@ -48,7 +48,7 @@ pub(in crate::up) async fn build_existing_container_decision_plan(
     let image_metadata = source_metadata_with_existing_image_fallback(
         client,
         &preliminary_plan.base_image,
-        Some(existing_image),
+        existing_image,
         include_forward_ports,
     )
     .await?;
@@ -217,29 +217,16 @@ pub(super) async fn dockerfile_image_metadata_for_plan(
     .await
 }
 
-pub(in crate::up) async fn existing_remote_user_image_for_decision(
+pub(in crate::up) async fn existing_remote_user_image_for_decision<'a>(
     client: &DockerClient,
     plan: &UpPlan,
-    existing_image: String,
+    existing_image: &'a str,
     refresh: bool,
-) -> Result<Option<String>> {
-    if plan.build_context.is_some() || effective_users_depend_on_image_config_user(plan) {
-        return Ok(Some(existing_image));
-    }
-
-    if !refresh && plan_requires_workspace_layer(plan) {
-        // UID sync can replace the configured numeric user in the final image.
-        let config = &plan.config.devcontainer;
-        let user = config
-            .remote_user
-            .as_deref()
-            .or(config.container_user.as_deref());
-        if config.update_remote_user_uid
-            && user.is_some_and(crate::docker::user::is_numeric_user_identity)
-            && local_image_presence(client, &plan.base_image).await? == LocalImagePresence::Present
-        {
-            return Ok(Some(plan.base_image.clone()));
-        }
+) -> Result<Option<&'a str>> {
+    if plan.build_context.is_some()
+        || effective_users_depend_on_image_config_user(plan)
+        || (!refresh && plan_requires_workspace_layer(plan))
+    {
         return Ok(Some(existing_image));
     }
 

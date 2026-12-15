@@ -236,18 +236,18 @@ pub(super) async fn image_for_reuse(
     client: &DockerClient,
     workspace: &Workspace,
     container: &UpContainerSummary,
-) -> Result<ExistingImage> {
+) -> Result<Option<ExistingImage>> {
     if let Some(id) = container
         .image_id
         .as_deref()
         .and_then(crate::text::non_empty_trimmed)
         && let Some(inspect) = client.cli().inspect_image_if_present(id).await?
     {
-        return Ok(ExistingImage {
+        return Ok(Some(ExistingImage {
             reference: id.to_owned(),
             inspect,
             user: None,
-        });
+        }));
     }
 
     // The containerd image store can lose the original index digest when a tag moves.
@@ -266,16 +266,19 @@ pub(super) async fn image_for_reuse(
                 container.id
             )
         })?;
-    let inspect = client
+    let Some(inspect) = client
         .cli()
-        .inspect_image(&reference)
+        .inspect_image_if_present(&reference)
         .await
         .with_context(|| {
             format!(
                 "Failed to inspect image {reference} for existing container {}",
                 container.id
             )
-        })?;
+        })?
+    else {
+        return Ok(None);
+    };
     let image_user = inspect
         .config
         .as_ref()
@@ -288,21 +291,27 @@ pub(super) async fn image_for_reuse(
             .as_deref()
             .and_then(crate::text::non_empty_trimmed)
             .unwrap_or("root");
-        state::load_state_file(workspace.paths().state_dir())?
-            .and_then(|state| state.exec_context)
-            .filter(|context| {
-                context.container_id == container.id && context.remote_user == container_user
-            })
-            .map(|context| ExistingImageUser {
-                name: context.remote_user,
-                home: context.remote_user_home,
-            })
+        recorded_user(workspace, container)?.filter(|user| user.name == container_user)
     };
-    Ok(ExistingImage {
+    Ok(Some(ExistingImage {
         reference,
         inspect,
         user,
-    })
+    }))
+}
+
+pub(super) fn recorded_user(
+    workspace: &Workspace,
+    container: &UpContainerSummary,
+) -> Result<Option<ExistingImageUser>> {
+    Ok(state::load_state_file(workspace.paths().state_dir())?
+        .filter(|saved| !config_changed(container, &saved.config_hash))
+        .and_then(|saved| saved.exec_context)
+        .filter(|context| context.container_id == container.id)
+        .map(|context| ExistingImageUser {
+            name: context.remote_user,
+            home: context.remote_user_home,
+        }))
 }
 
 pub(crate) fn existing_container_config_hash(container: &UpContainerSummary) -> Option<&str> {

@@ -18,7 +18,12 @@ fn up_reuses_feature_created_numeric_user() {
     workspace
         .write_file(
             ".devcontainer/devcontainer.json",
-            r#"{"image":"alpine:3.20","remoteUser":"20001:20001","features":{"./features/local-marker":{}}}"#,
+            r#"{
+                "image": "alpine:3.20",
+                "remoteUser": "20001:20001",
+                "containerEnv": {"USER_HOME": "${remoteUserHome}"},
+                "features": {"./features/local-marker": {}}
+            }"#,
         )
         .unwrap();
     with_clean_workspace_containers_and_images(workspace.path(), || {

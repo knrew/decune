@@ -67,9 +67,6 @@ pub(super) async fn recorded_startup(
     let Some(primary) = containers.first() else {
         return Ok(None);
     };
-    if !config_changed(primary, &plan.resources.config_hash) {
-        return Ok(None);
-    }
     let published_ports = &options.cli_layer.compose.published_ports;
     ensure!(
         containers.len() == 1

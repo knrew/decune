@@ -37,7 +37,6 @@ pub(in crate::up) async fn finalize_up_plan_mounts(
     workspace: &Workspace,
     mut plan: UpPlan,
     remote_user_image: Option<&str>,
-    existing_container_config_hash: Option<&str>,
     build_for_lookup: Option<(bool, bool)>,
     options: FinalizeUpPlanMountsOptions<'_>,
 ) -> Result<FinalizeUpPlanResult> {
@@ -76,7 +75,9 @@ pub(in crate::up) async fn finalize_up_plan_mounts(
         workspace,
         plan,
         lookup,
-        existing_container_config_hash,
+        options
+            .existing_container
+            .and_then(crate::up::existing::existing_container_config_hash),
         options,
     ))
     .await?;
@@ -379,6 +380,7 @@ pub(in crate::up) struct ComposePublishedPortFinalization<'a> {
 #[derive(Debug, Clone, Copy)]
 pub(in crate::up) struct FinalizeUpPlanMountsOptions<'a> {
     pub(in crate::up) forwarding: ForwardingResolution,
+    pub(in crate::up) existing_container: Option<&'a crate::up::UpContainerSummary>,
     pub(in crate::up) existing_image_user: Option<&'a crate::up::existing::ExistingImageUser>,
     pub(in crate::up) update_features: bool,
     pub(in crate::up) compose_canonical_model: Option<&'a JsonValue>,
@@ -391,6 +393,7 @@ impl Default for FinalizeUpPlanMountsOptions<'_> {
     fn default() -> Self {
         Self {
             forwarding: ForwardingResolution::Resolve,
+            existing_container: None,
             existing_image_user: None,
             update_features: false,
             compose_canonical_model: None,
@@ -455,7 +458,6 @@ mod tests {
                 &workspace,
                 plan,
                 None,
-                None,
                 Some((false, false)),
                 FinalizeUpPlanMountsOptions::default(),
             ))
@@ -518,7 +520,6 @@ mod tests {
                     &client,
                     &workspace,
                     plan,
-                    None,
                     None,
                     Some((false, false)),
                     FinalizeUpPlanMountsOptions::default(),
@@ -595,7 +596,6 @@ mod tests {
                     &client,
                     &workspace,
                     plan,
-                    None,
                     None,
                     Some((false, false)),
                     FinalizeUpPlanMountsOptions::default(),

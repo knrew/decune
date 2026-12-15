@@ -146,10 +146,10 @@ async fn try_reuse_running_compose_container_before_image_prepare(
         workspace,
         plan,
         Some(&existing_image.reference),
-        primary.and_then(existing::existing_container_config_hash),
         None,
         FinalizeUpPlanMountsOptions {
             forwarding: input.forwarding_resolution,
+            existing_container: primary,
             existing_image_user: existing_image.user.as_ref(),
             update_features: input.options.build.update_features,
             compose_canonical_model: Some(&input.user_config.canonical_model),
@@ -159,16 +159,17 @@ async fn try_reuse_running_compose_container_before_image_prepare(
         },
     ))
     .await?;
-    if let Some(recorded) = recorded_startup(
-        client,
-        workspace,
-        &finalized.plan,
-        input.options,
-        containers,
-    )
-    .await?
-    {
-        return Ok(Some(recorded));
+    if primary.is_some_and(|container| {
+        existing::config_changed(container, &finalized.plan.resources.config_hash)
+    }) {
+        return recorded_startup(
+            client,
+            workspace,
+            &finalized.plan,
+            input.options,
+            containers,
+        )
+        .await;
     }
     let mut plan = finalized.plan;
     let published_port_plan = finalized.compose_published_port_plan;
@@ -562,9 +563,13 @@ pub(super) async fn start_compose_project(
     }
     prepare_compose_user_images(&context, &options).await?;
     let existing_image = match context.existing_compose_containers.first() {
-        Some(primary) if !options.reuse.rebuild => {
-            Some(existing::image_for_reuse(&client, &workspace, primary).await?)
-        }
+        Some(primary) if !options.reuse.rebuild => Some(
+            existing::image_for_reuse(&client, &workspace, primary)
+                .await?
+                .with_context(|| {
+                    format!("Missing Docker image for existing container {}", primary.id)
+                })?,
+        ),
         _ => None,
     };
 
@@ -1137,13 +1142,13 @@ async fn finalize_compose_start_plan(
         workspace,
         plan,
         lookup_image,
-        primary.and_then(existing::existing_container_config_hash),
         Some((
             options.build.pull && !context.primary_service_has_build,
             options.build.no_cache,
         )),
         FinalizeUpPlanMountsOptions {
             forwarding: forwarding_resolution,
+            existing_container: primary,
             existing_image_user: existing_image.and_then(|image| image.user.as_ref()),
             update_features: options.build.update_features,
             compose_canonical_model: Some(&context.user_config.canonical_model),
