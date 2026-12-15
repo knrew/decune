@@ -1,5 +1,125 @@
 use crate::harness::*;
 
+fn local_user_feature_workspace() -> support::TempWorkspace {
+    let workspace = support::TempWorkspace::new().unwrap();
+    workspace.copy_fixture_dir("compose/features").unwrap();
+    workspace
+        .write_file(
+            ".devcontainer/features/local-marker/install.sh",
+            "set -eu\naddgroup -g 20001 newdev\nadduser -u 20001 -G newdev -D newdev\n",
+        )
+        .unwrap();
+    workspace
+}
+
+#[test]
+fn up_reuses_feature_created_numeric_user() {
+    let workspace = local_user_feature_workspace();
+    workspace
+        .write_file(
+            ".devcontainer/devcontainer.json",
+            r#"{"image":"alpine:3.20","remoteUser":"20001:20001","features":{"./features/local-marker":{}}}"#,
+        )
+        .unwrap();
+    with_clean_workspace_containers_and_images(workspace.path(), || {
+        assert_reuse_with_missing_image_id(workspace.path());
+    });
+}
+
+#[test]
+fn up_uses_recorded_config_when_new_feature_creates_new_user() {
+    let workspace = local_user_feature_workspace();
+    let config = ".devcontainer/devcontainer.json";
+    workspace
+        .write_file(config, r#"{"image":"alpine:3.20"}"#)
+        .unwrap();
+    with_clean_workspace_containers_and_images(workspace.path(), || {
+        let up = || {
+            decune()
+                .args(["up", "--detach", "--no-global-config"])
+                .arg(workspace.path())
+                .assert()
+        };
+        up().success();
+        let id = inspect_single_workspace_container(workspace.path())
+            .unwrap()
+            .id
+            .unwrap();
+        workspace
+            .write_file(
+                config,
+                r#"{"image":"alpine:3.20","remoteUser":"newdev","features":{"./features/local-marker":{}}}"#,
+            )
+            .unwrap();
+        up().success()
+            .stderr(predicate::str::contains(
+                "Warning: Dev container configuration changed",
+            ))
+            .stderr(predicate::str::contains("Building Docker image").not());
+        assert_eq!(
+            inspect_single_workspace_container(workspace.path())
+                .unwrap()
+                .id
+                .unwrap(),
+            id
+        );
+        decune()
+            .arg("down")
+            .arg(workspace.path())
+            .assert()
+            .success();
+        up().failure().stderr(predicate::str::contains(
+            "Run decune rebuild to recreate it.",
+        ));
+        assert_container_is_not_running(&id);
+    });
+}
+
+#[test]
+fn up_uses_recorded_config_when_both_image_references_are_missing() {
+    let workspace = support::TempWorkspace::new().unwrap();
+    workspace.copy_fixture_dir("compose/features").unwrap();
+    let config = ".devcontainer/devcontainer.json";
+    let settings = serde_json::json!({
+        "image": "alpine:3.20",
+        "remoteUser": "root",
+        "features": {"./features/local-marker": {}}
+    });
+    workspace.write_file(config, settings.to_string()).unwrap();
+    with_clean_workspace_containers_and_images(workspace.path(), || {
+        decune()
+            .args(["up", "--detach", "--no-global-config"])
+            .arg(workspace.path())
+            .assert()
+            .success();
+        let first = inspect_single_workspace_container(workspace.path()).unwrap();
+        let tag = first.config.unwrap().image.unwrap();
+        assert_ne!(tag, "alpine:3.20");
+        let mut settings = settings;
+        settings["containerEnv"] = serde_json::json!({"CHANGED":"1"});
+        workspace.write_file(config, settings.to_string()).unwrap();
+        let tools = support::TempWorkspace::new().unwrap();
+        decune()
+            .args(["up", "--detach", "--no-global-config"])
+            .arg(workspace.path())
+            .env(
+                "PATH",
+                fake_docker_path(&tools, "cli/fake-bin/docker-missing-image-id.sh"),
+            )
+            .env("DECUNE_TEST_MISSING_IMAGE_ID", first.image.unwrap())
+            .env("DECUNE_TEST_MISSING_IMAGE_TAG", tag)
+            .assert()
+            .success()
+            .stderr(predicate::str::contains(
+                "Warning: Dev container configuration changed",
+            ))
+            .stderr(predicate::str::contains("Building Docker image").not());
+        let current = inspect_single_workspace_container(workspace.path()).unwrap();
+        assert_eq!(current.id.unwrap(), first.id.unwrap());
+        assert_eq!(current.state.unwrap().running, Some(true));
+    });
+}
+
 #[rstest::rstest]
 #[case::root("root")]
 #[case::numeric("20001:20001")]

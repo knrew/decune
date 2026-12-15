@@ -1690,22 +1690,52 @@ mod tests {
         assert!(error.to_string().contains("volume store unavailable"));
     }
 
-    #[test]
-    fn inspect_image_if_present_propagates_unrelated_not_found_errors() {
-        let runner = FakeRuntimeCommand::new(vec![Ok(runtime_output(
-            b"",
-            b"Error response from daemon: snapshot not found\n",
-            1,
-        ))]);
+    #[rstest::rstest]
+    #[case("ubuntu", "ubuntu:latest")]
+    #[case("docker.io/library/ubuntu:24.04", "ubuntu:24.04")]
+    #[case("docker.io/team/base", "team/base:latest")]
+    #[case("localhost:5000/base", "localhost:5000/base:latest")]
+    #[case("sha256:abcd", "sha256:abcd")]
+    fn inspect_image_if_present_accepts_normalized_missing_image(
+        #[case] image: &str,
+        #[case] reported: &str,
+    ) {
+        let stderr = format!("Error response from daemon: No such image: {reported}\n");
+        let runner = FakeRuntimeCommand::new(vec![Ok(runtime_output(b"", stderr.as_bytes(), 1))]);
+        let client = DockerCli::new(Arc::new(runner));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+
+        let inspect = runtime
+            .block_on(client.inspect_image_if_present(image))
+            .unwrap();
+        assert!(inspect.is_none());
+    }
+
+    #[rstest::rstest]
+    #[case("sha256:abcd", "snapshot not found")]
+    #[case("ubuntu", "No such image: other:latest")]
+    #[case("ubuntu:24.04", "No such image: ubuntu:latest")]
+    #[case("ubuntu:24.04", "No such image: ubuntu:24.04:latest")]
+    #[case("docker.io/team/base:RC", "No such image: team/base:rc")]
+    #[case("registry.example/ubuntu", "No such image: ubuntu:latest")]
+    #[case("ubuntu", "No such image: ubuntu:latest\npermission denied")]
+    fn inspect_image_if_present_propagates_unrelated_not_found_errors(
+        #[case] image: &str,
+        #[case] message: &str,
+    ) {
+        let stderr = format!("Error response from daemon: {message}\n");
+        let runner = FakeRuntimeCommand::new(vec![Ok(runtime_output(b"", stderr.as_bytes(), 1))]);
         let client = DockerCli::new(Arc::new(runner));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
         let error = runtime
-            .block_on(client.inspect_image_if_present("sha256:abcd"))
+            .block_on(client.inspect_image_if_present(image))
             .unwrap_err();
 
-        assert!(error.to_string().contains("snapshot not found"));
+        assert!(error.to_string().contains(message));
     }
 
     #[test]
