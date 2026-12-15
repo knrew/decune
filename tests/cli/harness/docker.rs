@@ -169,7 +169,7 @@ pub(crate) fn assert_container_is_not_running(container_id: &str) {
     assert_eq!(inspect.state.and_then(|state| state.running), Some(false));
 }
 
-pub(crate) fn assert_reuse_with_missing_image_id(workspace: &Path) {
+pub fn assert_reuse_with_missing_image_id(workspace: &Path) {
     use super::{decune, fake_docker_path, support};
     use predicates::prelude::*;
 

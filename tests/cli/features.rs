@@ -1,16 +1,26 @@
 use crate::harness::*;
 
-#[test]
-fn up_reuses_feature_container_with_missing_image_id() {
+#[rstest::rstest]
+#[case::root("root")]
+#[case::numeric("20001:20001")]
+fn up_reuses_feature_container_with_missing_image_id(#[case] user: &str) {
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.copy_fixture_dir("compose/features").unwrap();
+    let base = format!("{}:base", workspace_image_repository(workspace.path()));
     workspace
         .write_file(
             ".devcontainer/devcontainer.json",
-            r#"{"image":"alpine:3.20","remoteUser":"root","features":{"./features/local-marker":{}}}"#,
+            serde_json::json!({
+                "image": base,
+                "remoteUser": user,
+                "features": {"./features/local-marker": {}}
+            })
+            .to_string(),
         )
         .unwrap();
     with_clean_workspace_containers_and_images(workspace.path(), || {
+        create_nonroot_image_with_devcontainer_metadata_label_and_cmd(&base, "{}", vec!["true"])
+            .unwrap();
         assert_reuse_with_missing_image_id(workspace.path());
     });
 }
