@@ -93,12 +93,14 @@ impl DockerCli {
         &self,
         image: &str,
     ) -> Result<Option<DockerImageInspect>> {
-        match self.inspect_image(image).await {
-            Ok(inspect) => Ok(Some(inspect)),
-            Err(error) if error.to_string().contains("No such image") => Ok(None),
-            Err(error) if error.to_string().contains("not found") => Ok(None),
-            Err(error) => Err(error),
-        }
+        self.inspect_resource_if_present(
+            "inspect Docker image",
+            image,
+            docker_cmd(["image", "inspect", image]),
+            "image",
+            false,
+        )
+        .await
     }
 
     pub(crate) async fn list_images(&self, reference: &str) -> Result<Vec<DockerImageSummary>> {
@@ -1686,6 +1688,24 @@ mod tests {
             .unwrap_err();
 
         assert!(error.to_string().contains("volume store unavailable"));
+    }
+
+    #[test]
+    fn inspect_image_if_present_propagates_unrelated_not_found_errors() {
+        let runner = FakeRuntimeCommand::new(vec![Ok(runtime_output(
+            b"",
+            b"Error response from daemon: snapshot not found\n",
+            1,
+        ))]);
+        let client = DockerCli::new(Arc::new(runner));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let error = runtime
+            .block_on(client.inspect_image_if_present("sha256:abcd"))
+            .unwrap_err();
+
+        assert!(error.to_string().contains("snapshot not found"));
     }
 
     #[test]

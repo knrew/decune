@@ -171,15 +171,21 @@ pub(crate) async fn image_container_tool_platform(
         .inspect_image(image)
         .await
         .with_context(|| format!("Failed to inspect Docker image platform: {image}"))?;
-    let os = inspect
-        .os
-        .as_deref()
-        .context("Docker image inspect did not include an OS")?;
-    let arch = inspect
-        .architecture
-        .as_deref()
-        .context("Docker image inspect did not include an architecture")?;
-    ContainerToolPlatform::from_docker_os_arch(os, arch)
+    inspect.container_tool_platform()
+}
+
+impl DockerImageInspect {
+    pub(crate) fn container_tool_platform(&self) -> Result<ContainerToolPlatform> {
+        let os = self
+            .os
+            .as_deref()
+            .context("Docker image inspect did not include an OS")?;
+        let arch = self
+            .architecture
+            .as_deref()
+            .context("Docker image inspect did not include an architecture")?;
+        ContainerToolPlatform::from_docker_os_arch(os, arch)
+    }
 }
 
 pub(crate) fn image_tags_for_repository(

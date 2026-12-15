@@ -116,9 +116,7 @@ use container::{
     ensure_container_running_now, prepare_image_for_create, start_container_and_verify_running,
     startup_verification_for_plan,
 };
-use credentials::{
-    CredentialRuntime, add_credential_runtime_mounts, container_tool_platform_for_plan,
-};
+use credentials::{CredentialRuntime, add_credential_runtime_mounts};
 use feature_entrypoint::{
     ensure_feature_entrypoints_completed, prepare_feature_entrypoint_sentinel_runtime,
 };
@@ -207,44 +205,44 @@ async fn try_start_existing_image_container(
     plan_resolution: UpPlanResolution,
     containers: &[UpContainerSummary],
 ) -> Result<Option<Startup>> {
-    if options.reuse.rebuild || containers.is_empty() {
+    let Some(primary) = containers.first() else {
+        return Ok(None);
+    };
+    if options.reuse.rebuild {
         return Ok(None);
     }
 
+    let existing_image = existing::image_for_reuse(client, workspace, primary).await?;
     let existing_plan = build_existing_container_decision_plan(
         client,
         workspace,
         options.config_path.as_deref(),
         options.cli_layer.clone(),
-        containers
-            .first()
-            .and_then(existing::existing_container_image_id),
+        &existing_image.reference,
         preliminary_plan,
         plan_resolution,
     )
     .await?;
-    let existing_container_image = containers
-        .first()
-        .and_then(existing::existing_container_image_id);
-    let existing_remote_user_image =
-        existing_remote_user_image_for_decision(client, &existing_plan, existing_container_image)
-            .await?;
+    let refresh = options.build.pull || options.build.no_cache;
+    let lookup_image = existing_remote_user_image_for_decision(
+        client,
+        &existing_plan,
+        existing_image.reference,
+        refresh,
+    )
+    .await?;
     let finalized = Box::pin(finalize_up_plan_mounts(
         client,
         workspace,
         existing_plan,
-        existing_remote_user_image,
-        containers
-            .first()
-            .and_then(existing::existing_container_config_hash),
-        Some((options.build.pull, options.build.no_cache)),
+        lookup_image.as_deref(),
+        existing::existing_container_config_hash(primary),
+        refresh.then_some((options.build.pull, options.build.no_cache)),
         FinalizeUpPlanMountsOptions {
             forwarding: forwarding_resolution,
+            existing_image_user: existing_image.user.as_ref(),
             update_features: options.build.update_features,
-            compose_canonical_model: None,
-            compose_primary_service_user: None,
-            compose_primary_service: None,
-            compose_published_ports: None,
+            ..Default::default()
         },
     ))
     .await?;
@@ -254,8 +252,7 @@ async fn try_start_existing_image_container(
     {
         return Ok(Some(recorded));
     }
-    let platform =
-        container_tool_platform_for_plan(client, &existing_plan, existing_container_image).await?;
+    let platform = existing_image.inspect.container_tool_platform()?;
     let (existing_plan, credentials) =
         add_credential_runtime_mounts(existing_plan, workspace.paths().runtime_dir(), platform)?;
 
@@ -389,10 +386,7 @@ async fn finalize_image_start_plan(
         FinalizeUpPlanMountsOptions {
             forwarding: forwarding_resolution,
             update_features: options.build.update_features,
-            compose_canonical_model: None,
-            compose_primary_service_user: None,
-            compose_primary_service: None,
-            compose_published_ports: None,
+            ..Default::default()
         },
     ))
     .await?;

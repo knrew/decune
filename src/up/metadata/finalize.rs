@@ -379,6 +379,7 @@ pub(in crate::up) struct ComposePublishedPortFinalization<'a> {
 #[derive(Debug, Clone, Copy)]
 pub(in crate::up) struct FinalizeUpPlanMountsOptions<'a> {
     pub(in crate::up) forwarding: ForwardingResolution,
+    pub(in crate::up) existing_image_user: Option<&'a crate::up::existing::ExistingImageUser>,
     pub(in crate::up) update_features: bool,
     pub(in crate::up) compose_canonical_model: Option<&'a JsonValue>,
     pub(in crate::up) compose_primary_service_user: Option<&'a str>,
@@ -390,6 +391,7 @@ impl Default for FinalizeUpPlanMountsOptions<'_> {
     fn default() -> Self {
         Self {
             forwarding: ForwardingResolution::Resolve,
+            existing_image_user: None,
             update_features: false,
             compose_canonical_model: None,
             compose_primary_service_user: None,
@@ -414,7 +416,6 @@ mod tests {
             },
         },
         up::{
-            ForwardingResolution,
             plan::build_up_plan,
             test_support::{build_uid_gid_user_image, test_workspace, write_devcontainer},
         },
@@ -456,14 +457,7 @@ mod tests {
                 None,
                 None,
                 Some((false, false)),
-                FinalizeUpPlanMountsOptions {
-                    forwarding: ForwardingResolution::Resolve,
-                    update_features: false,
-                    compose_canonical_model: None,
-                    compose_primary_service_user: None,
-                    compose_primary_service: None,
-                    compose_published_ports: None,
-                },
+                FinalizeUpPlanMountsOptions::default(),
             ))
             .await
             .unwrap();
@@ -527,14 +521,7 @@ mod tests {
                     None,
                     None,
                     Some((false, false)),
-                    FinalizeUpPlanMountsOptions {
-                        forwarding: ForwardingResolution::Resolve,
-                        update_features: false,
-                        compose_canonical_model: None,
-                        compose_primary_service_user: None,
-                        compose_primary_service: None,
-                        compose_published_ports: None,
-                    },
+                    FinalizeUpPlanMountsOptions::default(),
                 ))
                 .await?;
                 let plan = finalized.plan;
@@ -611,14 +598,7 @@ mod tests {
                     None,
                     None,
                     Some((false, false)),
-                    FinalizeUpPlanMountsOptions {
-                        forwarding: ForwardingResolution::Resolve,
-                        update_features: false,
-                        compose_canonical_model: None,
-                        compose_primary_service_user: None,
-                        compose_primary_service: None,
-                        compose_published_ports: None,
-                    },
+                    FinalizeUpPlanMountsOptions::default(),
                 ))
                 .await?;
                 let plan = finalized.plan;

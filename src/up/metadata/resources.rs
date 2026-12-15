@@ -14,10 +14,10 @@ use crate::{
         ports::{HostPortReservation, resolve_forward_ports_with_host_reservations},
         resource::DockerResources,
         user::{
-            EffectiveUserResolveInput, HostPlatform, UidGidSyncPlan, current_host_user_ids,
-            image_config_user, resolve_effective_users_from_image,
-            resolve_effective_users_with_compose_service_user, resolve_remote_user_from_image,
-            resolve_uid_gid_sync_plan_from_image,
+            EffectiveUserResolveInput, EffectiveUsers, HostPlatform, UidGidSyncPlan,
+            current_host_user_ids, image_config_user, resolve_effective_users,
+            resolve_effective_users_from_image, resolve_effective_users_with_compose_service_user,
+            resolve_remote_user_from_image, resolve_uid_gid_sync_plan_from_image,
         },
     },
     runtime::compose_ports::{
@@ -37,8 +37,9 @@ use crate::{
         },
         types::{ForwardingResolution, MountResolution, UpPlan},
         uid_gid::{
-            effective_user_input_from_plan, plan_requires_uid_gid_sync_layer,
-            uid_gid_sync_hash_input, uid_gid_sync_plan_requires_layer, uid_gid_sync_warning,
+            effective_user_input_from_plan, effective_users_depend_on_image_config_user,
+            plan_requires_uid_gid_sync_layer, uid_gid_sync_hash_input,
+            uid_gid_sync_plan_requires_layer, uid_gid_sync_warning,
         },
     },
     workspace::Workspace,
@@ -61,15 +62,8 @@ pub(super) async fn finalize_mounts_and_resources_for_plan(
         Some(ResolvedDevcontainerSource::Compose(_))
     )
     .then(|| plan.base_image.clone());
-    let effective_users = resolve_effective_users_for_image(
-        client,
-        lookup_image,
-        effective_user_input_from_plan(&plan),
-        options.compose_primary_service_user,
-    )
-    .await?;
-    let remote_user =
-        resolve_remote_user_from_image(client, lookup_image, &effective_users).await?;
+    let (effective_users, remote_home) =
+        resolve_users_and_home(client, lookup_image, &plan, options).await?;
     let uid_gid_sync_plan = resolve_uid_gid_sync_plan_from_image(
         client,
         lookup_image,
@@ -87,8 +81,12 @@ pub(super) async fn finalize_mounts_and_resources_for_plan(
     ) {
         ui::warn(&warning);
     }
-    let runtime_mounts =
-        finalized_runtime_mounts(workspace, &mut plan, remote_user.user, remote_user.home)?;
+    let runtime_mounts = finalized_runtime_mounts(
+        workspace,
+        &mut plan,
+        effective_users.remote_user.user.clone(),
+        remote_home,
+    )?;
     plan.forward_ports = match options.forwarding {
         ForwardingResolution::Resolve => {
             let reservations =
@@ -355,22 +353,33 @@ pub(super) fn finalized_compose_published_ports(
     Ok((port_plan, port_override))
 }
 
-pub(super) async fn resolve_effective_users_for_image(
+pub(super) async fn resolve_users_and_home(
     client: &DockerClient,
     image: &str,
-    input: EffectiveUserResolveInput<'_>,
-    compose_primary_service_user: Option<&str>,
-) -> Result<crate::docker::user::EffectiveUsers> {
-    let Some(compose_primary_service_user) = compose_primary_service_user else {
-        return resolve_effective_users_from_image(client, image, input).await;
-    };
-    let image_config_user = image_config_user(client, image).await?;
-
-    resolve_effective_users_with_compose_service_user(
-        EffectiveUserResolveInput {
-            image_config: image_config_user.as_deref(),
+    plan: &UpPlan,
+    options: FinalizeUpPlanMountsOptions<'_>,
+) -> Result<(EffectiveUsers, Option<String>)> {
+    let input = effective_user_input_from_plan(plan);
+    let users = if let Some(service_user) = options.compose_primary_service_user {
+        let image_config_user = image_config_user(client, image).await?;
+        resolve_effective_users_with_compose_service_user(
+            EffectiveUserResolveInput {
+                image_config: image_config_user.as_deref(),
+                ..input
+            },
+            Some(service_user),
+        )?
+    } else if let Some(user) = options.existing_image_user
+        && effective_users_depend_on_image_config_user(plan)
+    {
+        let users = resolve_effective_users(EffectiveUserResolveInput {
+            image_config: Some(&user.name),
             ..input
-        },
-        Some(compose_primary_service_user),
-    )
+        })?;
+        return Ok((users, user.home.clone()));
+    } else {
+        resolve_effective_users_from_image(client, image, input).await?
+    };
+    let remote = resolve_remote_user_from_image(client, image, &users).await?;
+    Ok((users, remote.home))
 }

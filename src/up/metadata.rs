@@ -29,7 +29,7 @@ use github_cli::{ImageLookupPreparation, maybe_auto_add_github_cli_feature_to_pl
 use image::dockerfile_image_metadata_for_plan;
 #[cfg(test)]
 use resources::finalized_compose_published_ports;
-use resources::{finalize_mounts_and_resources_for_plan, resolve_effective_users_for_image};
+use resources::{finalize_mounts_and_resources_for_plan, resolve_users_and_home};
 use startup_command::startup_command_hash_input;
 
 #[cfg(test)]

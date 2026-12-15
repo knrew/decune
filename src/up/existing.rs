@@ -1,11 +1,13 @@
 use crate::{
-    docker::mounts::normalize_container_path,
+    docker::{client::DockerClient, image::DockerImageInspect, mounts::normalize_container_path},
     host::credentials::{
         DECUNE_RUNTIME_TARGET, GITHUB_CLI_CONFIG_TARGET, GITHUB_CLI_LEGACY_TOKEN_DIR_TARGET,
         GITHUB_CLI_TOKEN_TARGET, SSH_AGENT_SOCKET_TARGET,
     },
+    state,
+    workspace::Workspace,
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 #[cfg(test)]
 use crate::{config::types::MountType, docker::container::ContainerInspect};
@@ -218,11 +220,89 @@ fn mount_type_from_summary(value: Option<&str>) -> Option<MountType> {
     }
 }
 
-pub(crate) fn existing_container_image_id(container: &UpContainerSummary) -> Option<&str> {
-    container
+pub(super) struct ExistingImage {
+    pub(super) reference: String,
+    pub(super) inspect: DockerImageInspect,
+    pub(super) user: Option<ExistingImageUser>,
+}
+
+#[derive(Debug)]
+pub(super) struct ExistingImageUser {
+    pub(super) name: String,
+    pub(super) home: Option<String>,
+}
+
+pub(super) async fn image_for_reuse(
+    client: &DockerClient,
+    workspace: &Workspace,
+    container: &UpContainerSummary,
+) -> Result<ExistingImage> {
+    if let Some(id) = container
         .image_id
         .as_deref()
-        .filter(|image_id| !image_id.trim().is_empty())
+        .and_then(crate::text::non_empty_trimmed)
+        && let Some(inspect) = client.cli().inspect_image_if_present(id).await?
+    {
+        return Ok(ExistingImage {
+            reference: id.to_owned(),
+            inspect,
+            user: None,
+        });
+    }
+
+    // The containerd image store can lose the original index digest when a tag moves.
+    let config = client
+        .cli()
+        .inspect_container(&container.id)
+        .await?
+        .config
+        .with_context(|| format!("Missing Docker config for container {}", container.id))?;
+    let reference = config
+        .image
+        .filter(|image| !image.trim().is_empty())
+        .with_context(|| {
+            format!(
+                "Missing Docker image reference for container {}",
+                container.id
+            )
+        })?;
+    let inspect = client
+        .cli()
+        .inspect_image(&reference)
+        .await
+        .with_context(|| {
+            format!(
+                "Failed to inspect image {reference} for existing container {}",
+                container.id
+            )
+        })?;
+    let image_user = inspect
+        .config
+        .as_ref()
+        .and_then(|image| image.user.as_deref());
+    let user = if config.user.as_deref() == image_user {
+        None
+    } else {
+        let container_user = config
+            .user
+            .as_deref()
+            .and_then(crate::text::non_empty_trimmed)
+            .unwrap_or("root");
+        state::load_state_file(workspace.paths().state_dir())?
+            .and_then(|state| state.exec_context)
+            .filter(|context| {
+                context.container_id == container.id && context.remote_user == container_user
+            })
+            .map(|context| ExistingImageUser {
+                name: context.remote_user,
+                home: context.remote_user_home,
+            })
+    };
+    Ok(ExistingImage {
+        reference,
+        inspect,
+        user,
+    })
 }
 
 pub(crate) fn existing_container_config_hash(container: &UpContainerSummary) -> Option<&str> {

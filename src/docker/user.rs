@@ -737,7 +737,7 @@ fn docker_user_lookup_key(user: &str) -> &str {
     user.split_once(':').map_or(user, |(name, _)| name).trim()
 }
 
-fn is_numeric_user_identity(user: &str) -> bool {
+pub fn is_numeric_user_identity(user: &str) -> bool {
     let user = docker_user_lookup_key(user);
     !user.is_empty() && user.chars().all(|ch| ch.is_ascii_digit())
 }

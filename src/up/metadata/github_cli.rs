@@ -13,7 +13,6 @@ use crate::{
     docker::{
         client::DockerClient,
         container::{ContainerCreateSpec, ContainerHostConfig, create_container, start_container},
-        user::resolve_remote_user_from_image,
     },
     host::credentials::host_github_auth_token_available,
     ui,
@@ -23,7 +22,6 @@ use crate::{
         plan::{base_image_source, final_image_source},
         start::wait_for_container_exit_code,
         types::{MountResolution, UpPlan},
-        uid_gid::effective_user_input_from_plan,
     },
     workspace::Workspace,
 };
@@ -31,7 +29,7 @@ use crate::{
 use super::{
     FinalizeUpPlanMountsOptions, GITHUB_CLI_FEATURE_CANONICAL_ID, GITHUB_CLI_FEATURE_REF,
     IMAGE_COMMAND_PROBE_SEQUENCE, finalize_mounts_and_resources_for_plan,
-    prepare_feature_metadata_for_plan, resolve_effective_users_for_image,
+    prepare_feature_metadata_for_plan, resolve_users_and_home,
 };
 
 pub(super) struct ImageLookupPreparation<'a> {
@@ -98,7 +96,7 @@ pub(super) async fn maybe_auto_add_github_cli_feature_to_plan(
         workspace,
         &plan,
         &command_probe_image.image,
-        options.compose_primary_service_user,
+        options,
     )
     .await?;
     let image_has_gh =
@@ -185,18 +183,10 @@ async fn command_probe_container_env(
     workspace: &Workspace,
     plan: &UpPlan,
     image: &str,
-    compose_primary_service_user: Option<&str>,
+    options: FinalizeUpPlanMountsOptions<'_>,
 ) -> Result<BTreeMap<String, String>> {
-    let effective_users = resolve_effective_users_for_image(
-        client,
-        image,
-        effective_user_input_from_plan(plan),
-        compose_primary_service_user,
-    )
-    .await?;
-    let remote_user = resolve_remote_user_from_image(client, image, &effective_users).await?;
-    let remote_user_name = remote_user.user.clone();
-    let remote_user_home = remote_user.home.clone();
+    let (users, remote_user_home) = resolve_users_and_home(client, image, plan, options).await?;
+    let remote_user_name = users.remote_user.user;
     let workspace_location = resolve_workspace_location(
         workspace,
         &plan.config,
@@ -214,8 +204,8 @@ async fn command_probe_container_env(
     let mount_variables = mount_variable_context(
         workspace,
         &workspace_location.workspace_folder,
-        remote_user.user,
-        remote_user.home,
+        remote_user_name,
+        remote_user_home,
     );
 
     expand_container_env_tracked(&plan.config.devcontainer.container_env, &mount_variables)
