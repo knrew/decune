@@ -43,6 +43,7 @@ pub(crate) struct ContainerSummary {
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct ContainerInspectResponse {
     pub(crate) id: Option<String>,
+    pub(crate) image: Option<String>,
     pub(crate) name: Option<String>,
     pub(crate) config: Option<ContainerConfig>,
     pub(crate) host_config: Option<HostConfig>,
@@ -166,6 +167,48 @@ pub(crate) fn assert_container_is_not_running(container_id: &str) {
     let inspect = inspect_container(container_id).must();
 
     assert_eq!(inspect.state.and_then(|state| state.running), Some(false));
+}
+
+pub(crate) fn assert_reuse_with_missing_image_id(workspace: &Path) {
+    use super::{decune, fake_docker_path, support};
+    use predicates::prelude::*;
+
+    decune()
+        .args(["up", "--detach", "--no-global-config"])
+        .arg(workspace)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Building Docker image"))
+        .stderr(predicate::str::contains("Started dev container"));
+    let first = inspect_single_workspace_container(workspace).must();
+    let id = first.id.must();
+    let image_id = first.image.must();
+    let tools = support::TempWorkspace::new().must();
+    let path = fake_docker_path(&tools, "cli/fake-bin/docker-missing-image-id.sh");
+    let up = |message: &str| {
+        decune()
+            .args(["up", "--detach", "--no-global-config"])
+            .arg(workspace)
+            .env("PATH", &path)
+            .env("DECUNE_TEST_MISSING_IMAGE_ID", &image_id)
+            .assert()
+            .success()
+            .stderr(predicate::str::contains(message))
+            .stderr(predicate::str::contains("Building Docker image").not());
+        let current = inspect_single_workspace_container(workspace).must();
+        assert_eq!(current.id.as_ref(), Some(&id));
+        assert_eq!(current.state.and_then(|state| state.running), Some(true));
+    };
+    up("Reusing running dev container");
+    decune().arg("down").arg(workspace).assert().success();
+    assert_container_is_not_running(&id);
+    up("Started existing dev container");
+
+    let config = workspace.join(".devcontainer/devcontainer.json");
+    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&config).must()).must();
+    json["containerEnv"] = serde_json::json!({"CHANGED": "1"});
+    std::fs::write(config, json.to_string()).must();
+    up("Warning: Dev container configuration changed");
 }
 
 pub(crate) fn inspect_single_workspace_container(

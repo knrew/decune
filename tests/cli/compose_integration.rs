@@ -2105,6 +2105,13 @@ fn compose_integration_features_apply_to_primary_service() {
 
 #[test]
 #[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
+fn compose_integration_reuses_feature_container_with_missing_image_id() {
+    let workspace = compose_fixture_workspace("features");
+    assert_reuse_with_missing_image_id(workspace.path());
+}
+
+#[test]
+#[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
 fn compose_integration_reuses_running_feature_container_without_rebuilding() {
     let workspace = compose_fixture_workspace("features");
     let state_home = support::TempWorkspace::new().unwrap();

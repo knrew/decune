@@ -1,6 +1,21 @@
 use crate::harness::*;
 
 #[test]
+fn up_reuses_feature_container_with_missing_image_id() {
+    let workspace = support::TempWorkspace::new().unwrap();
+    workspace.copy_fixture_dir("compose/features").unwrap();
+    workspace
+        .write_file(
+            ".devcontainer/devcontainer.json",
+            r#"{"image":"alpine:3.20","remoteUser":"root","features":{"./features/local-marker":{}}}"#,
+        )
+        .unwrap();
+    with_clean_workspace_containers_and_images(workspace.path(), || {
+        assert_reuse_with_missing_image_id(workspace.path());
+    });
+}
+
+#[test]
 fn up_detach_applies_local_feature_layer_and_container_env() {
     let workspace = support::TempWorkspace::new().unwrap();
     workspace
