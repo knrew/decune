@@ -57,15 +57,6 @@ impl CredentialRuntime {
     }
 }
 
-pub(super) async fn container_tool_platform_for_plan(
-    client: &DockerClient,
-    plan: &UpPlan,
-    existing_container_image: Option<&str>,
-) -> Result<ContainerToolPlatform> {
-    let image = existing_container_image.unwrap_or(&plan.image);
-    image_container_tool_platform(client, image).await
-}
-
 pub(super) fn add_credential_runtime_mounts(
     plan: UpPlan,
     runtime_dir: &Path,

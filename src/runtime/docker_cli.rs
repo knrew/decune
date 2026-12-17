@@ -7,7 +7,7 @@ use crate::{
     config::types::{MountType, PortProtocol},
     docker::{
         container::{ContainerCreateSpec, ContainerInspect},
-        image::{DockerImageInspect, DockerImageSummary},
+        image::{DockerImageInspect, DockerImageSummary, image_reference_has_tag_or_digest},
         mounts::DockerMountSpec,
         ports::DockerPublishPort,
         resource::{
@@ -93,12 +93,14 @@ impl DockerCli {
         &self,
         image: &str,
     ) -> Result<Option<DockerImageInspect>> {
-        match self.inspect_image(image).await {
-            Ok(inspect) => Ok(Some(inspect)),
-            Err(error) if error.to_string().contains("No such image") => Ok(None),
-            Err(error) if error.to_string().contains("not found") => Ok(None),
-            Err(error) => Err(error),
-        }
+        self.inspect_resource_if_present(
+            "inspect Docker image",
+            image,
+            docker_cmd(["image", "inspect", image]),
+            "image",
+            false,
+        )
+        .await
     }
 
     pub(crate) async fn list_images(&self, reference: &str) -> Result<Vec<DockerImageSummary>> {
@@ -1003,12 +1005,34 @@ fn is_volume_in_use_error(stderr: &str, volume: &str) -> bool {
     }
 }
 
+fn familiar_image_reference(image: &str) -> &str {
+    let name = image
+        .strip_prefix("docker.io/")
+        .or_else(|| image.strip_prefix("index.docker.io/"))
+        .unwrap_or(image);
+    name.strip_prefix("library/")
+        .filter(|repo| !repo.contains('/'))
+        .unwrap_or(name)
+}
+
 fn is_no_such_docker_resource_only(
     output: &RuntimeOutput,
     resource_kind: &str,
     resource_refs: &[String],
 ) -> bool {
-    let stderr = output.stderr_string_lossy().to_ascii_lowercase();
+    let stderr = output.stderr_string_lossy();
+    if let ("image", [image]) = (resource_kind, resource_refs)
+        && let Some((prefix, reported)) = stderr.trim().split_once("No such image: ")
+        && matches!(prefix, "" | "Error: " | "Error response from daemon: ")
+    {
+        let requested = familiar_image_reference(image);
+        let reported = familiar_image_reference(reported);
+        return reported == requested
+            || (!image_reference_has_tag_or_digest(requested)
+                && reported.strip_suffix(":latest") == Some(requested));
+    }
+
+    let stderr = stderr.to_ascii_lowercase();
     let resource_refs = resource_refs
         .iter()
         .map(|resource_ref| resource_ref.to_ascii_lowercase())
@@ -1686,6 +1710,54 @@ mod tests {
             .unwrap_err();
 
         assert!(error.to_string().contains("volume store unavailable"));
+    }
+
+    #[rstest::rstest]
+    #[case("ubuntu", "ubuntu:latest")]
+    #[case("docker.io/library/ubuntu:24.04", "ubuntu:24.04")]
+    #[case("docker.io/team/base", "team/base:latest")]
+    #[case("localhost:5000/base", "localhost:5000/base:latest")]
+    #[case("sha256:abcd", "sha256:abcd")]
+    fn inspect_image_if_present_accepts_normalized_missing_image(
+        #[case] image: &str,
+        #[case] reported: &str,
+    ) {
+        let stderr = format!("Error response from daemon: No such image: {reported}\n");
+        let runner = FakeRuntimeCommand::new(vec![Ok(runtime_output(b"", stderr.as_bytes(), 1))]);
+        let client = DockerCli::new(Arc::new(runner));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+
+        let inspect = runtime
+            .block_on(client.inspect_image_if_present(image))
+            .unwrap();
+        assert!(inspect.is_none());
+    }
+
+    #[rstest::rstest]
+    #[case("sha256:abcd", "snapshot not found")]
+    #[case("ubuntu", "No such image: other:latest")]
+    #[case("ubuntu:24.04", "No such image: ubuntu:latest")]
+    #[case("ubuntu:24.04", "No such image: ubuntu:24.04:latest")]
+    #[case("docker.io/team/base:RC", "No such image: team/base:rc")]
+    #[case("registry.example/ubuntu", "No such image: ubuntu:latest")]
+    #[case("ubuntu", "No such image: ubuntu:latest\npermission denied")]
+    fn inspect_image_if_present_propagates_unrelated_not_found_errors(
+        #[case] image: &str,
+        #[case] message: &str,
+    ) {
+        let stderr = format!("Error response from daemon: {message}\n");
+        let runner = FakeRuntimeCommand::new(vec![Ok(runtime_output(b"", stderr.as_bytes(), 1))]);
+        let client = DockerCli::new(Arc::new(runner));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let error = runtime
+            .block_on(client.inspect_image_if_present(image))
+            .unwrap_err();
+
+        assert!(error.to_string().contains(message));
     }
 
     #[test]

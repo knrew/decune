@@ -270,12 +270,9 @@ pub(crate) async fn resolve_remote_user_from_image(
 pub(crate) async fn resolve_uid_gid_sync_plan_from_image(
     client: &DockerClient,
     image: &str,
-    effective_users: &EffectiveUsers,
-    update_remote_user_uid: bool,
-    host_platform: HostPlatform,
-    host: HostUserIds,
+    decision: UidGidSyncDecision,
 ) -> Result<UidGidSyncPlan> {
-    match decide_uid_gid_sync(effective_users, update_remote_user_uid, host_platform, host) {
+    match decision {
         UidGidSyncDecision::Noop(reason) => Ok(UidGidSyncPlan::Noop { reason }),
         UidGidSyncDecision::Sync(target) => {
             let container = create_remote_user_lookup_container(client, image).await?;
@@ -733,11 +730,11 @@ fn normalize_user(value: Option<&str>) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn docker_user_lookup_key(user: &str) -> &str {
+pub fn docker_user_lookup_key(user: &str) -> &str {
     user.split_once(':').map_or(user, |(name, _)| name).trim()
 }
 
-fn is_numeric_user_identity(user: &str) -> bool {
+pub fn is_numeric_user_identity(user: &str) -> bool {
     let user = docker_user_lookup_key(user);
     !user.is_empty() && user.chars().all(|ch| ch.is_ascii_digit())
 }
@@ -1631,10 +1628,7 @@ mod tests {
             resolve_uid_gid_sync_plan_from_image(
                 client,
                 image,
-                &users,
-                true,
-                HostPlatform::Linux,
-                host,
+                decide_uid_gid_sync(&users, true, HostPlatform::Linux, host),
             )
             .await?,
             case.target_kind,
@@ -1759,10 +1753,7 @@ mod tests {
                     resolve_uid_gid_sync_plan_from_image(
                         &client,
                         &named_image,
-                        &named_users,
-                        true,
-                        HostPlatform::Linux,
-                        host,
+                        decide_uid_gid_sync(&named_users, true, HostPlatform::Linux, host),
                     )
                     .await?,
                     UidGidSyncPlan::Noop {
@@ -1791,10 +1782,7 @@ mod tests {
                     resolve_uid_gid_sync_plan_from_image(
                         &client,
                         &numeric_image,
-                        &numeric_users,
-                        true,
-                        HostPlatform::Linux,
-                        host,
+                        decide_uid_gid_sync(&numeric_users, true, HostPlatform::Linux, host),
                     )
                     .await?,
                     UidGidSyncPlan::Noop {
@@ -1843,10 +1831,7 @@ mod tests {
                     resolve_uid_gid_sync_plan_from_image(
                         &client,
                         &image,
-                        &users,
-                        true,
-                        HostPlatform::Linux,
-                        host,
+                        decide_uid_gid_sync(&users, true, HostPlatform::Linux, host),
                     )
                     .await?,
                     UidGidSyncPlan::Noop {
@@ -1889,10 +1874,12 @@ mod tests {
                 let error = resolve_uid_gid_sync_plan_from_image(
                     &client,
                     "alpine:3.20",
-                    &users,
-                    true,
-                    HostPlatform::Linux,
-                    HostUserIds { uid: 501, gid: 20 },
+                    decide_uid_gid_sync(
+                        &users,
+                        true,
+                        HostPlatform::Linux,
+                        HostUserIds { uid: 501, gid: 20 },
+                    ),
                 )
                 .await
                 .expect_err("missing explicit sync target user must be an error");
