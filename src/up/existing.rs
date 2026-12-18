@@ -1,5 +1,9 @@
 use crate::{
-    docker::{client::DockerClient, image::DockerImageInspect, mounts::normalize_container_path},
+    docker::{
+        client::DockerClient,
+        image::DockerImageInspect,
+        mounts::{DockerMountSpec, normalize_container_path},
+    },
     host::credentials::{
         DECUNE_RUNTIME_TARGET, GITHUB_CLI_CONFIG_TARGET, GITHUB_CLI_LEGACY_TOKEN_DIR_TARGET,
         GITHUB_CLI_TOKEN_TARGET, SSH_AGENT_SOCKET_TARGET,
@@ -22,41 +26,6 @@ const DECUNE_MANAGED_RUNTIME_MOUNT_TARGETS: &[&str] = &[
     GITHUB_CLI_CONFIG_TARGET,
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CredentialRuntimeMountPolicy {
-    required_mounts: Vec<UpMountSummary>,
-    managed_targets: Vec<String>,
-}
-
-impl CredentialRuntimeMountPolicy {
-    pub(crate) fn new(required_mounts: Vec<UpMountSummary>) -> Self {
-        Self {
-            required_mounts,
-            managed_targets: DECUNE_MANAGED_RUNTIME_MOUNT_TARGETS
-                .iter()
-                .map(|target| (*target).to_owned())
-                .collect(),
-        }
-    }
-
-    pub(crate) fn required_mounts(&self) -> &[UpMountSummary] {
-        &self.required_mounts
-    }
-
-    fn required_mount_for_existing(&self, existing: &UpMountSummary) -> bool {
-        self.required_mounts
-            .iter()
-            .any(|required| mount_matches_required(existing, required))
-    }
-
-    fn is_managed_target(&self, target: &str) -> bool {
-        let target = normalize_container_path(target);
-        self.managed_targets
-            .iter()
-            .any(|managed| target == normalize_container_path(managed))
-    }
-}
-
 pub(super) const CONFIG_CHANGED_ERROR: &str =
     "Dev container configuration changed. Run decune rebuild to recreate it.";
 
@@ -67,7 +36,7 @@ pub(super) fn config_changed(container: &UpContainerSummary, expected_hash: &str
 pub(crate) fn decide_existing_container(
     containers: &[UpContainerSummary],
     expected_config_hash: &str,
-    mount_policy: &CredentialRuntimeMountPolicy,
+    required_mounts: &[DockerMountSpec],
     rebuild: bool,
 ) -> Result<ExistingContainerDecision> {
     if rebuild {
@@ -88,7 +57,7 @@ pub(crate) fn decide_existing_container(
         bail!(CONFIG_CHANGED_ERROR);
     }
 
-    if !container_matches_credential_mount_policy(container, mount_policy) {
+    if !container_matches_credential_mounts(container, required_mounts) {
         return Ok(ExistingContainerDecision::Recreate {
             containers: containers.to_vec(),
         });
@@ -107,47 +76,25 @@ pub(crate) fn decide_existing_container(
     }
 }
 
-fn container_matches_credential_mount_policy(
+pub(super) fn container_matches_credential_mounts(
     container: &UpContainerSummary,
-    mount_policy: &CredentialRuntimeMountPolicy,
+    required: &[DockerMountSpec],
 ) -> bool {
-    container_has_required_mounts(container, mount_policy.required_mounts())
-        && !container_has_stale_managed_mount(container, mount_policy)
-}
-
-fn container_has_required_mounts(
-    container: &UpContainerSummary,
-    required_mounts: &[UpMountSummary],
-) -> bool {
-    if required_mounts.is_empty() {
-        return true;
-    }
-
-    let Some(existing_mounts) = &container.mounts else {
-        return false;
-    };
-    required_mounts.iter().all(|required| {
-        existing_mounts
+    let existing = container.mounts.as_deref().unwrap_or_default();
+    required.iter().all(|mount| {
+        existing
             .iter()
-            .any(|mount| mount_matches_required(mount, required))
+            .any(|actual| mount_matches_required(actual, mount))
+    }) && existing.iter().all(|actual| {
+        let target = normalize_container_path(&actual.target);
+        !DECUNE_MANAGED_RUNTIME_MOUNT_TARGETS.contains(&target.as_str())
+            || required
+                .iter()
+                .any(|mount| mount_matches_required(actual, mount))
     })
 }
 
-fn container_has_stale_managed_mount(
-    container: &UpContainerSummary,
-    mount_policy: &CredentialRuntimeMountPolicy,
-) -> bool {
-    let Some(existing_mounts) = &container.mounts else {
-        return false;
-    };
-
-    existing_mounts.iter().any(|mount| {
-        mount_policy.is_managed_target(&mount.target)
-            && !mount_policy.required_mount_for_existing(mount)
-    })
-}
-
-fn mount_matches_required(existing: &UpMountSummary, required: &UpMountSummary) -> bool {
+fn mount_matches_required(existing: &UpMountSummary, required: &DockerMountSpec) -> bool {
     if normalize_container_path(&existing.target) != normalize_container_path(&required.target) {
         return false;
     }
@@ -325,16 +272,16 @@ pub(crate) fn existing_container_config_hash(container: &UpContainerSummary) -> 
 mod tests {
     use super::*;
     use crate::{
-        config::types::MountType,
+        config::{resolved::ResolvedCredentials, types::MountType},
         docker::container::{ContainerMount, ContainerState},
+        host::credentials::{CredentialForwarding, SshAgentSocket},
         up::test_support::{mount_summary_with_type, mount_summary_with_type_and_read_only},
         up::{ExistingContainerDecision, UpContainerSummary, UpMountSummary},
     };
 
     #[test]
     fn existing_container_decision_creates_when_no_container_exists() {
-        let decision =
-            decide_existing_container(&[], "hash123", &mount_policy(&[]), false).unwrap();
+        let decision = decide_existing_container(&[], "hash123", &[], false).unwrap();
 
         assert_eq!(decision, ExistingContainerDecision::Create);
     }
@@ -351,8 +298,7 @@ mod tests {
             running: true,
         };
 
-        let decision =
-            decide_existing_container(&[container], "hash123", &mount_policy(&[]), false).unwrap();
+        let decision = decide_existing_container(&[container], "hash123", &[], false).unwrap();
 
         assert_eq!(
             decision,
@@ -363,49 +309,51 @@ mod tests {
         );
     }
 
-    #[test]
-    fn existing_container_decision_recreates_when_required_mount_missing() {
-        let container = UpContainerSummary {
+    fn runtime_mounts(socket: Option<&str>, github: bool) -> Vec<DockerMountSpec> {
+        let socket = socket.map_or(SshAgentSocket::Missing, |path| {
+            SshAgentSocket::Available(path.into())
+        });
+        CredentialForwarding::resolve(&ResolvedCredentials::default(), socket)
+            .unwrap()
+            .mount_plan(std::path::Path::new("/tmp"), github)
+            .mounts()
+    }
+
+    fn runtime_container() -> UpContainerSummary {
+        UpContainerSummary {
             id: "container-id".to_owned(),
             name: "decune-project-abc123".to_owned(),
             image_id: None,
             config_hash: Some("hash123".to_owned()),
             config_file: None,
-            mounts: Some(vec![mount_summary(None, "/workspaces/project")]),
-            running: true,
-        };
-
-        let decision = decide_existing_container(
-            std::slice::from_ref(&container),
-            "hash123",
-            &mount_policy(&[mount_summary(
-                Some("/tmp/socket"),
-                "/run/decune/ssh-agent.sock",
+            mounts: Some(vec![mount_summary_with_type(
+                Some("/tmp"),
+                DECUNE_RUNTIME_TARGET,
+                MountType::Bind,
             )]),
-            false,
-        )
-        .unwrap();
+            running: true,
+        }
+    }
 
+    #[test]
+    fn existing_container_decision_recreates_when_required_mount_missing() {
+        let container = runtime_container();
+        let required = runtime_mounts(Some("/tmp/socket"), false);
+        assert_recreate(container, &required);
+    }
+
+    fn assert_recreate(container: UpContainerSummary, required: &[DockerMountSpec]) {
+        let decision =
+            decide_existing_container(std::slice::from_ref(&container), "hash123", required, false)
+                .unwrap();
         assert_eq!(
             decision,
             ExistingContainerDecision::Recreate {
-                containers: vec![container],
+                containers: vec![container]
             }
         );
     }
 
-    fn mount_policy(required_mounts: &[UpMountSummary]) -> CredentialRuntimeMountPolicy {
-        CredentialRuntimeMountPolicy::new(required_mounts.to_vec())
-    }
-
-    fn mount_summary(source: Option<&str>, target: &str) -> UpMountSummary {
-        UpMountSummary {
-            source: source.map(ToOwned::to_owned),
-            target: target.to_owned(),
-            mount_type: MountType::Bind,
-            read_only: false,
-        }
-    }
     #[test]
     fn existing_container_decision_starts_stopped_container_with_matching_hash() {
         let container = UpContainerSummary {
@@ -418,8 +366,7 @@ mod tests {
             running: false,
         };
 
-        let decision =
-            decide_existing_container(&[container], "hash123", &mount_policy(&[]), false).unwrap();
+        let decision = decide_existing_container(&[container], "hash123", &[], false).unwrap();
 
         assert_eq!(
             decision,
@@ -430,250 +377,97 @@ mod tests {
         );
     }
     #[test]
-    fn existing_container_decision_recreates_when_required_mount_source_changed() {
-        let container = UpContainerSummary {
-            id: "container-id".to_owned(),
-            name: "decune-project-abc123".to_owned(),
-            image_id: None,
-            config_hash: Some("hash123".to_owned()),
-            config_file: None,
-            mounts: Some(vec![mount_summary(
+    fn existing_container_decision_checks_the_ssh_socket_source_and_removal() {
+        let mut container = runtime_container();
+        container
+            .mounts
+            .as_mut()
+            .unwrap()
+            .push(mount_summary_with_type(
                 Some("/tmp/agent-a.sock"),
                 SSH_AGENT_SOCKET_TARGET,
-            )]),
-            running: true,
-        };
-
-        let decision = decide_existing_container(
-            std::slice::from_ref(&container),
-            "hash123",
-            &mount_policy(&[mount_summary(
-                Some("/tmp/agent-b.sock"),
-                SSH_AGENT_SOCKET_TARGET,
-            )]),
-            false,
-        )
-        .unwrap();
-
-        assert_eq!(
-            decision,
-            ExistingContainerDecision::Recreate {
-                containers: vec![container]
-            }
-        );
-    }
-    #[test]
-    fn existing_container_decision_recreates_when_required_mount_type_changed_for_github_cli_tmpfs()
-    {
-        let container = UpContainerSummary {
-            id: "container-id".to_owned(),
-            name: "decune-project-abc123".to_owned(),
-            image_id: None,
-            config_hash: Some("hash123".to_owned()),
-            config_file: None,
-            mounts: Some(vec![mount_summary_with_type(
-                Some("/tmp/gh-config"),
-                GITHUB_CLI_CONFIG_TARGET,
                 MountType::Bind,
-            )]),
-            running: true,
-        };
-
-        let decision = decide_existing_container(
-            std::slice::from_ref(&container),
-            "hash123",
-            &mount_policy(&[mount_summary_with_type(
-                None,
-                GITHUB_CLI_CONFIG_TARGET,
-                MountType::Tmpfs,
-            )]),
-            false,
-        )
-        .unwrap();
-
-        assert_eq!(
-            decision,
-            ExistingContainerDecision::Recreate {
-                containers: vec![container]
-            }
+            ));
+        assert!(container_matches_credential_mounts(
+            &container,
+            &runtime_mounts(Some("/tmp/agent-a.sock"), false)
+        ));
+        assert_recreate(
+            container.clone(),
+            &runtime_mounts(Some("/tmp/agent-b.sock"), false),
         );
+        assert_recreate(container, &runtime_mounts(None, false));
     }
+
     #[test]
-    fn existing_container_decision_reuses_when_required_tmpfs_mount_is_present() {
-        let container = UpContainerSummary {
-            id: "container-id".to_owned(),
-            name: "decune-project-abc123".to_owned(),
-            image_id: None,
-            config_hash: Some("hash123".to_owned()),
-            config_file: None,
-            mounts: Some(vec![mount_summary_with_type(
-                None,
-                GITHUB_CLI_CONFIG_TARGET,
-                MountType::Tmpfs,
-            )]),
-            running: true,
-        };
-
-        let decision = decide_existing_container(
-            std::slice::from_ref(&container),
-            "hash123",
-            &mount_policy(&[mount_summary_with_type(
-                None,
-                GITHUB_CLI_CONFIG_TARGET,
-                MountType::Tmpfs,
-            )]),
-            false,
-        )
-        .unwrap();
-
-        assert_eq!(
-            decision,
-            ExistingContainerDecision::ReuseRunning {
-                id: "container-id".to_owned(),
-                name: "decune-project-abc123".to_owned()
-            }
+    fn existing_container_decision_requires_both_github_mounts_with_matching_access() {
+        let mut container = runtime_container();
+        let required = runtime_mounts(None, true);
+        let token = mount_summary_with_type_and_read_only(
+            Some("/tmp/secrets/github-token"),
+            GITHUB_CLI_TOKEN_TARGET,
+            MountType::Bind,
+            true,
         );
-    }
-    #[test]
-    fn existing_container_decision_recreates_when_required_mount_read_only_changed() {
-        let container = UpContainerSummary {
-            id: "container-id".to_owned(),
-            name: "decune-project-abc123".to_owned(),
-            image_id: None,
-            config_hash: Some("hash123".to_owned()),
-            config_file: None,
-            mounts: Some(vec![mount_summary_with_type_and_read_only(
-                Some("/tmp/secrets/github-token"),
-                GITHUB_CLI_TOKEN_TARGET,
-                MountType::Bind,
-                false,
-            )]),
-            running: true,
-        };
+        let config = mount_summary_with_type(None, GITHUB_CLI_CONFIG_TARGET, MountType::Tmpfs);
+        container
+            .mounts
+            .as_mut()
+            .unwrap()
+            .extend([token.clone(), config.clone()]);
+        assert!(matches!(
+            decide_existing_container(
+                std::slice::from_ref(&container),
+                "hash123",
+                &required,
+                false
+            )
+            .unwrap(),
+            ExistingContainerDecision::ReuseRunning { .. }
+        ));
+        assert_recreate(container, &runtime_mounts(None, false));
 
-        let decision = decide_existing_container(
-            std::slice::from_ref(&container),
-            "hash123",
-            &mount_policy(&[mount_summary_with_type_and_read_only(
-                Some("/tmp/secrets/github-token"),
-                GITHUB_CLI_TOKEN_TARGET,
-                MountType::Bind,
-                true,
-            )]),
-            false,
-        )
-        .unwrap();
-
-        assert_eq!(
-            decision,
-            ExistingContainerDecision::Recreate {
-                containers: vec![container]
-            }
-        );
-    }
-    #[test]
-    fn existing_container_decision_reuses_running_container_when_github_token_file_mount_matches() {
-        let container = UpContainerSummary {
-            id: "container-id".to_owned(),
-            name: "decune-project-abc123".to_owned(),
-            image_id: None,
-            config_hash: Some("hash123".to_owned()),
-            config_file: None,
-            mounts: Some(vec![mount_summary_with_type_and_read_only(
-                Some("/tmp/secrets/github-token"),
-                GITHUB_CLI_TOKEN_TARGET,
-                MountType::Bind,
-                true,
-            )]),
-            running: true,
-        };
-
-        let decision = decide_existing_container(
-            std::slice::from_ref(&container),
-            "hash123",
-            &mount_policy(&[mount_summary_with_type_and_read_only(
-                Some("/tmp/secrets/github-token"),
-                GITHUB_CLI_TOKEN_TARGET,
-                MountType::Bind,
-                true,
-            )]),
-            false,
-        )
-        .unwrap();
-
-        assert_eq!(
-            decision,
-            ExistingContainerDecision::ReuseRunning {
-                id: "container-id".to_owned(),
-                name: "decune-project-abc123".to_owned()
-            }
-        );
-    }
-    #[test]
-    fn existing_container_decision_recreates_when_ssh_agent_mount_is_stale() {
-        let container = UpContainerSummary {
-            id: "container-id".to_owned(),
-            name: "decune-project-abc123".to_owned(),
-            image_id: None,
-            config_hash: Some("hash123".to_owned()),
-            config_file: None,
-            mounts: Some(vec![mount_summary(
-                Some("/tmp/agent-a.sock"),
-                SSH_AGENT_SOCKET_TARGET,
-            )]),
-            running: true,
-        };
-
-        let decision = decide_existing_container(
-            std::slice::from_ref(&container),
-            "hash123",
-            &mount_policy(&[]),
-            false,
-        )
-        .unwrap();
-
-        assert_eq!(
-            decision,
-            ExistingContainerDecision::Recreate {
-                containers: vec![container]
-            }
-        );
-    }
-    #[test]
-    fn existing_container_decision_recreates_when_github_cli_mounts_are_stale() {
-        let container = UpContainerSummary {
-            id: "container-id".to_owned(),
-            name: "decune-project-abc123".to_owned(),
-            image_id: None,
-            config_hash: Some("hash123".to_owned()),
-            config_file: None,
-            mounts: Some(vec![
-                mount_summary_with_type_and_read_only(
-                    Some("/tmp/gh-token"),
-                    GITHUB_CLI_LEGACY_TOKEN_DIR_TARGET,
+        for mounts in [
+            vec![token.clone()],
+            vec![config.clone()],
+            vec![
+                UpMountSummary {
+                    read_only: false,
+                    ..token.clone()
+                },
+                config,
+            ],
+            vec![
+                token,
+                mount_summary_with_type(
+                    Some("/tmp/gh-config"),
+                    GITHUB_CLI_CONFIG_TARGET,
                     MountType::Bind,
-                    true,
                 ),
-                mount_summary_with_type(None, GITHUB_CLI_CONFIG_TARGET, MountType::Tmpfs),
-            ]),
-            running: true,
-        };
-
-        let decision = decide_existing_container(
-            std::slice::from_ref(&container),
-            "hash123",
-            &mount_policy(&[]),
-            false,
-        )
-        .unwrap();
-
-        assert_eq!(
-            decision,
-            ExistingContainerDecision::Recreate {
-                containers: vec![container]
-            }
-        );
+            ],
+        ] {
+            let mut container = runtime_container();
+            container.mounts.as_mut().unwrap().extend(mounts);
+            assert_recreate(container, &required);
+        }
     }
+
+    #[test]
+    fn existing_container_decision_recreates_when_legacy_github_mount_is_stale() {
+        let mut container = runtime_container();
+        container
+            .mounts
+            .as_mut()
+            .unwrap()
+            .push(mount_summary_with_type_and_read_only(
+                Some("/tmp/gh-token"),
+                GITHUB_CLI_LEGACY_TOKEN_DIR_TARGET,
+                MountType::Bind,
+                true,
+            ));
+        assert_recreate(container, &runtime_mounts(None, false));
+    }
+
     #[test]
     fn container_summary_restores_read_only_from_docker_mount_rw() {
         let summary = container_summary(ContainerInspect {
@@ -721,8 +515,7 @@ mod tests {
             running: true,
         };
 
-        let error = decide_existing_container(&[container], "new-hash", &mount_policy(&[]), false)
-            .unwrap_err();
+        let error = decide_existing_container(&[container], "new-hash", &[], false).unwrap_err();
 
         assert!(error.to_string().contains("Run decune rebuild"));
     }
@@ -738,13 +531,9 @@ mod tests {
             running: true,
         };
 
-        let decision = decide_existing_container(
-            std::slice::from_ref(&container),
-            "new-hash",
-            &mount_policy(&[]),
-            true,
-        )
-        .unwrap();
+        let decision =
+            decide_existing_container(std::slice::from_ref(&container), "new-hash", &[], true)
+                .unwrap();
 
         assert_eq!(
             decision,

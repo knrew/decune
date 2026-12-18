@@ -14,7 +14,6 @@ use futures_util::{
 };
 
 use crate::{
-    config::resolved::ResolvedDevcontainerSource,
     devcontainer::lifecycle::{LifecycleRunPath, run_host_initialize_lifecycle},
     docker::{
         build::{
@@ -24,23 +23,14 @@ use crate::{
         container::devcontainer_keepalive_command,
         exec::{ExecCommandSpec, exec_capture_output},
         image::{image_container_tool_platform, image_startup_command},
-        mounts::{DockerMountSpec, normalize_container_path},
         user::{
             RemoteUserSource, UidGidSyncPlan, docker_user_lookup_key, is_numeric_user_identity,
             resolve_effective_users, uid_gid_sync_runtime_user,
         },
     },
     host::{
-        container_cli::prepare_container_cli_artifact,
-        container_tools::ContainerToolPlatform,
-        credentials::{
-            DECUNE_RUNTIME_TARGET, GitCredentialRuntime, GithubCliRuntime, SshAgentRuntime,
-            prepare_git_credential_runtime, prepare_github_cli_runtime, prepare_ssh_agent_runtime,
-        },
-        forward::{
-            ForwardRuntime, ServiceForwardRuntime, prepare_forward_runtime,
-            prepare_service_forward_runtimes,
-        },
+        container_tools::ContainerToolPlatform, credentials::DECUNE_RUNTIME_TARGET,
+        forward::ServiceForwardRuntime,
     },
     runtime::{
         compose_cli::{
@@ -60,7 +50,7 @@ use crate::{
     state, ui,
     up::{
         build::{plan_requires_final_image_layer, plan_requires_workspace_layer},
-        existing::{self, CredentialRuntimeMountPolicy, decide_existing_container},
+        existing::{self, decide_existing_container},
         metadata::{
             FinalizeUpPlanMountsOptions, build_existing_container_decision_plan,
             existing_remote_user_image_for_decision, finalize_up_plan_mounts,
@@ -68,8 +58,8 @@ use crate::{
         },
         plan::build_preliminary_up_plan_with_forwarding_resolution,
         types::{
-            ExistingContainerDecision, ForwardingResolution, UpContainerSummary, UpMountSummary,
-            UpOptions, UpOutcome, UpPlan, UpPlanResolution,
+            ExistingContainerDecision, ForwardingResolution, UpContainerSummary, UpOptions,
+            UpOutcome, UpPlan, UpPlanResolution,
         },
     },
     workspace::Workspace,
@@ -295,7 +285,7 @@ async fn reuse_image_container(
     match decide_existing_container(
         containers,
         &existing_plan.resources.config_hash,
-        credentials.mount_policy(),
+        &credentials.required_mounts,
         false,
     )? {
         ExistingContainerDecision::ReuseRunning { id, name } => {
@@ -470,7 +460,7 @@ async fn start_decided_image_container(
     match decide_existing_container(
         containers,
         &plan.resources.config_hash,
-        credentials.mount_policy(),
+        &credentials.required_mounts,
         options.reuse.rebuild,
     )? {
         ExistingContainerDecision::Create => {

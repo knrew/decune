@@ -30,7 +30,6 @@ use super::{
 
 #[derive(Debug)]
 pub(crate) struct ForwardRuntime {
-    mounts: Vec<crate::docker::mounts::DockerMountSpec>,
     cleanup_paths: Vec<PathBuf>,
 }
 
@@ -39,12 +38,6 @@ pub(crate) struct ServiceForwardRuntime {
     service: String,
     mount: crate::docker::mounts::DockerMountSpec,
     cleanup_paths: Vec<PathBuf>,
-}
-
-impl ForwardRuntime {
-    pub(crate) fn mounts(&self) -> &[crate::docker::mounts::DockerMountSpec] {
-        &self.mounts
-    }
 }
 
 impl ServiceForwardRuntime {
@@ -112,15 +105,6 @@ fn prepare_forward_runtime_with_tool_dir(
     };
 
     Ok(ForwardRuntime {
-        mounts: vec![crate::docker::mounts::DockerMountSpec {
-            source: Some(runtime_dir.display().to_string()),
-            target: DECUNE_RUNTIME_TARGET.to_owned(),
-            mount_type: MountType::Bind,
-            read_only: false,
-            consistency: None,
-            bind_options: None,
-            volume_options: None,
-        }],
         cleanup_paths: std::iter::once(agent_path)
             .chain([
                 runtime_dir.join(FORWARD_AGENT_SOCKET_NAME),
@@ -275,10 +259,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::host::{
-        container_tools::{ContainerToolPlatform, TestContainerToolEntry},
-        credentials::DECUNE_RUNTIME_TARGET,
-    };
+    use crate::host::container_tools::{ContainerToolPlatform, TestContainerToolEntry};
 
     #[test]
     fn runtime_stages_container_agent_even_without_forward_ports() {
@@ -316,11 +297,8 @@ mod tests {
             b"agent"
         );
         assert_eq!(mode(&runtime_dir), 0o700);
-        assert!(runtime.mounts().iter().any(|mount| {
-            mount.target == DECUNE_RUNTIME_TARGET
-                && mount.source.as_deref() == Some(runtime_dir.to_str().unwrap())
-                && !mount.read_only
-        }));
+        drop(runtime);
+        assert!(!runtime_dir.join("decune-forward-agent").exists());
     }
 
     #[test]

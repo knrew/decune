@@ -84,6 +84,7 @@ fn up_detach_routes_git_credential_helper_actions_through_host_daemon() {
     with_clean_workspace_containers_and_images(&workspace_root, || {
         decune()
             .env("HOME", host_home.path())
+            .env("GIT_CONFIG_GLOBAL", host_home.path().join(".gitconfig"))
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -255,7 +256,7 @@ fn up_detach_runs_git_credential_helper_as_nonroot_alpine_remote_user() {
     let workspace_root = workspace.path().canonicalize().unwrap();
     with_clean_workspace_containers_and_images(&workspace_root, || {
         decune()
-            .env("HOME", host_home.path())
+            .env("GIT_CONFIG_GLOBAL", host_home.path().join(".gitconfig"))
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -344,7 +345,7 @@ fn up_detach_sets_git_credential_home_for_nonroot_remote_user() {
     let workspace_root = workspace.path().canonicalize().unwrap();
     with_clean_workspace_containers_and_images(&workspace_root, || {
         decune()
-            .env("HOME", host_home.path())
+            .env("GIT_CONFIG_GLOBAL", host_home.path().join(".gitconfig"))
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -434,7 +435,7 @@ fn up_detach_denies_host_daemon_socket_to_non_remote_user_when_remote_uid_matche
     let workspace_root = workspace.path().canonicalize().unwrap();
     with_clean_workspace_containers_and_images(&workspace_root, || {
         decune()
-            .env("HOME", host_home.path())
+            .env("GIT_CONFIG_GLOBAL", host_home.path().join(".gitconfig"))
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -529,7 +530,7 @@ fn up_detach_runs_git_credential_helper_when_remote_user_uid_differs_from_host_u
 
     with_clean_workspace_containers_and_images(&workspace_root, || {
         decune()
-            .env("HOME", host_home.path())
+            .env("GIT_CONFIG_GLOBAL", host_home.path().join(".gitconfig"))
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -539,4 +540,60 @@ fn up_detach_runs_git_credential_helper_when_remote_user_uid_differs_from_host_u
             .stderr(predicate::str::contains("attacker reached host daemon").not())
             .stderr(predicate::str::contains("test-secret").not());
     });
+}
+
+#[test]
+fn reused_container_forwards_only_permitted_git_credential_actions() {
+    let workspace = support::TempWorkspace::new().unwrap();
+    let root = workspace.path().canonicalize().unwrap();
+    let tools = support::TempWorkspace::new().unwrap();
+    let path = fake_git_path(&tools, "cli/fake-bin/git-credential-actions.sh");
+    workspace
+        .write_file(
+            ".devcontainer/devcontainer.json",
+            r#"{"image":"alpine:3.20","shutdownAction":"none"}"#,
+        )
+        .unwrap();
+    workspace
+        .write_fixture_file("check-actions.sh", "cli/git-credentials/check-actions.sh")
+        .unwrap();
+
+    for (mode, expected) in [
+        ("host-helper", "fill\napprove\nreject\n"),
+        ("host-helper-read-only", "fill\n"),
+        ("off", ""),
+    ] {
+        let actions = tools.write_file("actions", "").unwrap();
+        workspace
+            .write_file(
+                ".decune/config.toml",
+                format!("version = 1\n[credentials.git]\ncopy_user = false\nhttps = \"{mode}\"\n"),
+            )
+            .unwrap();
+        with_clean_workspace_containers(&root, || {
+            let up = |input: &str| {
+                decune()
+                    .env("PATH", &path)
+                    .env("GIT_ACTIONS", &actions)
+                    .args(["up", "--no-auto-forward"])
+                    .arg(&root)
+                    .write_stdin(input)
+                    .assert()
+                    .success()
+                    .stderr(predicate::str::contains("test-secret").not())
+            };
+            up("exit\n");
+            let id = inspect_single_workspace_container(&root)
+                .unwrap()
+                .id
+                .unwrap();
+            up(&format!("exec sh check-actions.sh {mode}\n")).stdout("checked\n");
+            assert_eq!(
+                inspect_single_workspace_container(&root).unwrap().id,
+                Some(id),
+                "{mode}"
+            );
+            assert_eq!(fs::read_to_string(&actions).unwrap(), expected, "{mode}");
+        });
+    }
 }

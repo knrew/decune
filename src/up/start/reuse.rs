@@ -137,7 +137,7 @@ pub(super) async fn recreate_existing_containers(
 mod tests {
     use std::{collections::BTreeMap, fs};
 
-    use super::super::test_support::{mount_policy, reusable_container};
+    use super::super::test_support::reusable_container;
     use super::*;
     use crate::{
         config::ConfigLayer,
@@ -201,13 +201,9 @@ mod tests {
     #[test]
     fn compose_reuse_policy_allows_running_container_without_pull() {
         let container = reusable_container("stable-hash");
-        let decision = decide_existing_container(
-            std::slice::from_ref(&container),
-            "stable-hash",
-            &mount_policy(&[]),
-            false,
-        )
-        .unwrap();
+        let decision =
+            decide_existing_container(std::slice::from_ref(&container), "stable-hash", &[], false)
+                .unwrap();
 
         assert_eq!(
             decision,
@@ -225,13 +221,9 @@ mod tests {
     #[test]
     fn compose_reuse_policy_blocks_running_container_when_pull_is_requested() {
         let container = reusable_container("stable-hash");
-        let decision = decide_existing_container(
-            std::slice::from_ref(&container),
-            "stable-hash",
-            &mount_policy(&[]),
-            false,
-        )
-        .unwrap();
+        let decision =
+            decide_existing_container(std::slice::from_ref(&container), "stable-hash", &[], false)
+                .unwrap();
 
         assert!(!should_reuse_existing_container(
             &decision,
@@ -245,13 +237,9 @@ mod tests {
     #[test]
     fn compose_reuse_policy_blocks_rebuild_decision() {
         let container = reusable_container("stable-hash");
-        let decision = decide_existing_container(
-            std::slice::from_ref(&container),
-            "stable-hash",
-            &mount_policy(&[]),
-            true,
-        )
-        .unwrap();
+        let decision =
+            decide_existing_container(std::slice::from_ref(&container), "stable-hash", &[], true)
+                .unwrap();
 
         assert_eq!(
             decision,
@@ -268,13 +256,9 @@ mod tests {
     #[test]
     fn compose_reuse_policy_rejects_changed_config_hash() {
         let container = reusable_container("old-hash");
-        let error = decide_existing_container(
-            std::slice::from_ref(&container),
-            "stable-hash",
-            &mount_policy(&[]),
-            false,
-        )
-        .unwrap_err();
+        let error =
+            decide_existing_container(std::slice::from_ref(&container), "stable-hash", &[], false)
+                .unwrap_err();
 
         assert!(error.to_string().contains("Run decune rebuild"));
     }
@@ -285,16 +269,19 @@ mod tests {
             mounts: Some(Vec::new()),
             ..reusable_container("stable-hash")
         };
-        let required_mount = UpMountSummary {
+        let required_mount = DockerMountSpec {
             source: Some("/tmp/decune/gh".to_owned()),
             target: "/run/decune/gh".to_owned(),
             mount_type: MountType::Bind,
             read_only: true,
+            consistency: None,
+            bind_options: None,
+            volume_options: None,
         };
         let decision = decide_existing_container(
             std::slice::from_ref(&container),
             "stable-hash",
-            &mount_policy(&[required_mount]),
+            &[required_mount],
             false,
         )
         .unwrap();

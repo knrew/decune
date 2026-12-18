@@ -1,57 +1,35 @@
-use super::*;
+use std::path::Path;
+
+use anyhow::Result;
+
+use super::prepare_feature_entrypoint_sentinel_runtime;
+use crate::{
+    config::resolved::ResolvedDevcontainerSource,
+    docker::mounts::{DockerMountSpec, normalize_container_path},
+    host::{
+        container_cli::prepare_container_cli_artifact,
+        container_tools::ContainerToolPlatform,
+        credentials::{
+            CredentialForwarding, GitCredentialRuntime, GithubCliRuntime, SshAgentSocket,
+            host_github_auth_token, prepare_git_credential_runtime, prepare_github_cli_runtime,
+        },
+        forward::{
+            ForwardRuntime, ServiceForwardRuntime, prepare_forward_runtime,
+            prepare_service_forward_runtimes,
+        },
+    },
+    up::UpPlan,
+};
 
 pub(in crate::up) struct CredentialRuntime {
     _git_credentials: GitCredentialRuntime,
     _github_cli: GithubCliRuntime,
-    _ssh_agent: SshAgentRuntime,
     _forward: ForwardRuntime,
     service_forward: Vec<ServiceForwardRuntime>,
-    mount_policy: CredentialRuntimeMountPolicy,
-}
-
-struct PreparedCredentialRuntimes {
-    github_cli: GithubCliRuntime,
-    ssh_agent: SshAgentRuntime,
-    forward: ForwardRuntime,
-    service_forward: Vec<ServiceForwardRuntime>,
+    pub(super) required_mounts: Vec<DockerMountSpec>,
 }
 
 impl CredentialRuntime {
-    fn new(
-        git_credentials: GitCredentialRuntime,
-        github_cli: GithubCliRuntime,
-        ssh_agent: SshAgentRuntime,
-        forward: ForwardRuntime,
-        service_forward: Vec<ServiceForwardRuntime>,
-    ) -> Self {
-        let required_mounts = git_credentials
-            .mounts()
-            .iter()
-            .chain(github_cli.mounts())
-            .chain(ssh_agent.mounts())
-            .chain(forward.mounts())
-            .map(|mount| UpMountSummary {
-                source: mount.source.clone(),
-                target: mount.target.clone(),
-                mount_type: mount.mount_type,
-                read_only: mount.read_only,
-            })
-            .collect();
-
-        Self {
-            _git_credentials: git_credentials,
-            _github_cli: github_cli,
-            _ssh_agent: ssh_agent,
-            _forward: forward,
-            service_forward,
-            mount_policy: CredentialRuntimeMountPolicy::new(required_mounts),
-        }
-    }
-
-    pub(in crate::up) const fn mount_policy(&self) -> &CredentialRuntimeMountPolicy {
-        &self.mount_policy
-    }
-
     pub(super) fn service_forward(&self) -> &[ServiceForwardRuntime] {
         &self.service_forward
     }
@@ -62,140 +40,48 @@ pub(super) fn add_credential_runtime_mounts(
     runtime_dir: &Path,
     platform: ContainerToolPlatform,
 ) -> Result<(UpPlan, CredentialRuntime)> {
-    prepare_container_cli_artifact(plan.config.container.cli.enabled, platform, runtime_dir)?;
-    let ssh_agent = prepare_ssh_agent_runtime(&plan.config)?;
-    let github_cli = prepare_github_cli_runtime(&plan.config, runtime_dir)?;
-    let forward = prepare_forward_runtime(&plan.forward_ports, runtime_dir, platform)?;
-    let service_forward = prepare_service_forward_runtimes(
-        &plan.forward_ports,
-        primary_compose_service(&plan),
-        runtime_dir,
-        platform,
-    )?;
-    add_prepared_credential_runtime_mounts(
-        plan,
-        runtime_dir,
-        PreparedCredentialRuntimes {
-            github_cli,
-            ssh_agent,
-            forward,
-            service_forward,
-        },
-        platform,
-    )
+    let socket = SshAgentSocket::from_env(&plan.config.credentials.git)?;
+    let forwarding = CredentialForwarding::resolve(&plan.config.credentials, socket)?;
+    let token = forwarding.github.then(host_github_auth_token).flatten();
+    prepare_runtime(plan, runtime_dir, platform, forwarding, token.as_deref())
 }
 
-#[cfg(test)]
-pub(in crate::up) fn add_credential_runtime_mounts_with_ssh_socket(
-    plan: UpPlan,
-    runtime_dir: &Path,
-    ssh_auth_sock: Option<&Path>,
-) -> Result<(UpPlan, CredentialRuntime)> {
-    let platform = ContainerToolPlatform::LinuxAmd64;
-    prepare_container_cli_artifact(plan.config.container.cli.enabled, platform, runtime_dir)?;
-    let ssh_agent = crate::host::credentials::prepare_ssh_agent_runtime_with_socket(
-        &plan.config,
-        ssh_auth_sock,
-    )?;
-    let github_cli = crate::host::credentials::prepare_github_cli_runtime_with_token(
-        &plan.config,
-        runtime_dir,
-        None,
-    )?;
-    let forward = prepare_forward_runtime(&plan.forward_ports, runtime_dir, platform)?;
-    let service_forward = prepare_service_forward_runtimes(
-        &plan.forward_ports,
-        primary_compose_service(&plan),
-        runtime_dir,
-        platform,
-    )?;
-    add_prepared_credential_runtime_mounts(
-        plan,
-        runtime_dir,
-        PreparedCredentialRuntimes {
-            github_cli,
-            ssh_agent,
-            forward,
-            service_forward,
-        },
-        platform,
-    )
-}
-
-#[cfg(test)]
-pub(in crate::up) fn add_credential_runtime_mounts_with_inputs(
-    plan: UpPlan,
-    runtime_dir: &Path,
-    ssh_auth_sock: Option<&Path>,
-    github_token: Option<&str>,
-) -> Result<(UpPlan, CredentialRuntime)> {
-    let platform = ContainerToolPlatform::LinuxAmd64;
-    prepare_container_cli_artifact(plan.config.container.cli.enabled, platform, runtime_dir)?;
-    let ssh_agent = crate::host::credentials::prepare_ssh_agent_runtime_with_socket(
-        &plan.config,
-        ssh_auth_sock,
-    )?;
-    let github_cli = crate::host::credentials::prepare_github_cli_runtime_with_token(
-        &plan.config,
-        runtime_dir,
-        github_token,
-    )?;
-    let forward = prepare_forward_runtime(&plan.forward_ports, runtime_dir, platform)?;
-    let service_forward = prepare_service_forward_runtimes(
-        &plan.forward_ports,
-        primary_compose_service(&plan),
-        runtime_dir,
-        platform,
-    )?;
-    add_prepared_credential_runtime_mounts(
-        plan,
-        runtime_dir,
-        PreparedCredentialRuntimes {
-            github_cli,
-            ssh_agent,
-            forward,
-            service_forward,
-        },
-        platform,
-    )
-}
-
-fn add_prepared_credential_runtime_mounts(
+fn prepare_runtime(
     mut plan: UpPlan,
     runtime_dir: &Path,
-    runtimes: PreparedCredentialRuntimes,
     platform: ContainerToolPlatform,
+    forwarding: CredentialForwarding,
+    github_token: Option<&str>,
 ) -> Result<(UpPlan, CredentialRuntime)> {
-    let PreparedCredentialRuntimes {
-        github_cli,
-        ssh_agent,
-        forward,
-        service_forward,
-    } = runtimes;
+    let credentials = forwarding.mount_plan(runtime_dir, github_token.is_some());
+    let required_mounts = credentials.mounts();
+
+    prepare_container_cli_artifact(plan.config.container.cli.enabled, platform, runtime_dir)?;
+    let github_cli = prepare_github_cli_runtime(&credentials, github_token)?;
+    let forward = prepare_forward_runtime(&plan.forward_ports, runtime_dir, platform)?;
+    let service_forward = prepare_service_forward_runtimes(
+        &plan.forward_ports,
+        primary_compose_service(&plan),
+        runtime_dir,
+        platform,
+    )?;
     let git_credentials = prepare_git_credential_runtime(&plan.config, runtime_dir, platform)?;
-    extend_runtime_mounts(&mut plan.mounts, git_credentials.mounts());
-    extend_runtime_mounts(&mut plan.mounts, github_cli.mounts());
-    extend_runtime_mounts(&mut plan.mounts, ssh_agent.mounts());
-    extend_runtime_mounts(&mut plan.mounts, forward.mounts());
+    extend_runtime_mounts(&mut plan.mounts, &required_mounts);
     plan.config
         .devcontainer
         .container_env
-        .extend(github_cli.container_env().clone());
-    plan.config
-        .devcontainer
-        .container_env
-        .extend(ssh_agent.container_env().clone());
+        .extend(credentials.container_env());
     prepare_feature_entrypoint_sentinel_runtime(&plan, runtime_dir)?;
 
     Ok((
         plan,
-        CredentialRuntime::new(
-            git_credentials,
-            github_cli,
-            ssh_agent,
-            forward,
+        CredentialRuntime {
+            _git_credentials: git_credentials,
+            _github_cli: github_cli,
+            _forward: forward,
             service_forward,
-        ),
+            required_mounts,
+        },
     ))
 }
 
@@ -221,10 +107,9 @@ fn primary_compose_service(plan: &UpPlan) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::net::UnixListener;
-
     use super::{
-        add_credential_runtime_mounts_with_inputs, add_credential_runtime_mounts_with_ssh_socket,
+        ContainerToolPlatform, CredentialForwarding, CredentialRuntime, SshAgentSocket, UpPlan,
+        prepare_runtime,
     };
     use crate::{
         config::{
@@ -243,28 +128,41 @@ mod tests {
             test_support::{mount_summary, test_up_plan_with_config},
         },
     };
+    use std::path::Path;
+
+    fn prepare_test_runtime(
+        plan: UpPlan,
+        runtime_dir: &Path,
+        socket: Option<&Path>,
+        token: Option<&str>,
+    ) -> anyhow::Result<(UpPlan, CredentialRuntime)> {
+        let socket = socket.map_or(SshAgentSocket::Missing, |p| {
+            SshAgentSocket::Available(p.to_owned())
+        });
+        let forwarding = CredentialForwarding::resolve(&plan.config.credentials, socket)?;
+        prepare_runtime(
+            plan,
+            runtime_dir,
+            ContainerToolPlatform::LinuxAmd64,
+            forwarding,
+            token,
+        )
+    }
 
     #[test]
     fn credential_runtime_mounts_add_ssh_agent_without_hashing_socket_path() {
         let temp = tempfile::tempdir().unwrap();
         let socket_path_a = temp.path().join("agent-a.sock");
         let socket_path_b = temp.path().join("agent-b.sock");
-        let _listener_a = UnixListener::bind(&socket_path_a).unwrap();
-        let _listener_b = UnixListener::bind(&socket_path_b).unwrap();
         let runtime_dir = temp.path().join("runtime");
         let mut config = ResolvedConfig::default();
         config.credentials.git.https = GitHttpsMode::Off;
         let plan = test_up_plan_with_config(config);
 
-        let (plan_a, _runtime_a) = add_credential_runtime_mounts_with_ssh_socket(
-            plan.clone(),
-            &runtime_dir,
-            Some(&socket_path_a),
-        )
-        .unwrap();
+        let (plan_a, _runtime_a) =
+            prepare_test_runtime(plan.clone(), &runtime_dir, Some(&socket_path_a), None).unwrap();
         let (plan_b, _runtime_b) =
-            add_credential_runtime_mounts_with_ssh_socket(plan, &runtime_dir, Some(&socket_path_b))
-                .unwrap();
+            prepare_test_runtime(plan, &runtime_dir, Some(&socket_path_b), None).unwrap();
 
         assert_eq!(plan_a.resources.config_hash, "stable-hash");
         assert_eq!(plan_b.resources.config_hash, "stable-hash");
@@ -302,20 +200,10 @@ mod tests {
         config.credentials.git.https = GitHttpsMode::Off;
         let plan = test_up_plan_with_config(config);
 
-        let (plan_a, _runtime_a) = add_credential_runtime_mounts_with_inputs(
-            plan.clone(),
-            &runtime_dir,
-            None,
-            Some("first-secret\n"),
-        )
-        .unwrap();
-        let (plan_b, _runtime_b) = add_credential_runtime_mounts_with_inputs(
-            plan,
-            &runtime_dir,
-            None,
-            Some("second-secret\n"),
-        )
-        .unwrap();
+        let (plan_a, _runtime_a) =
+            prepare_test_runtime(plan.clone(), &runtime_dir, None, Some("first-secret\n")).unwrap();
+        let (plan_b, _runtime_b) =
+            prepare_test_runtime(plan, &runtime_dir, None, Some("second-secret\n")).unwrap();
 
         assert_eq!(plan_a.resources.config_hash, "stable-hash");
         assert_eq!(plan_b.resources.config_hash, "stable-hash");
@@ -376,8 +264,7 @@ mod tests {
             label: None,
         }];
 
-        let (plan, runtime) =
-            add_credential_runtime_mounts_with_inputs(plan, &runtime_dir, None, None).unwrap();
+        let (plan, runtime) = prepare_test_runtime(plan, &runtime_dir, None, None).unwrap();
 
         assert_eq!(plan.resources.config_hash, "stable-hash");
         assert!(runtime_dir.join("decune-forward-agent").is_file());
@@ -388,8 +275,7 @@ mod tests {
         }));
         assert!(
             runtime
-                .mount_policy()
-                .required_mounts()
+                .required_mounts
                 .iter()
                 .any(|mount| mount.target == DECUNE_RUNTIME_TARGET)
         );
@@ -404,8 +290,7 @@ mod tests {
         config.credentials.github.mode = GithubCredentialsMode::Off;
         let plan = test_up_plan_with_config(config);
 
-        let (plan, runtime) =
-            add_credential_runtime_mounts_with_inputs(plan, &runtime_dir, None, None).unwrap();
+        let (plan, runtime) = prepare_test_runtime(plan, &runtime_dir, None, None).unwrap();
 
         assert_eq!(plan.resources.config_hash, "stable-hash");
         assert!(runtime_dir.join("decune-forward-agent").is_file());
@@ -416,8 +301,7 @@ mod tests {
         }));
         assert!(
             runtime
-                .mount_policy()
-                .required_mounts()
+                .required_mounts
                 .iter()
                 .any(|mount| mount.target == DECUNE_RUNTIME_TARGET)
         );
@@ -433,7 +317,7 @@ mod tests {
         enabled_config.credentials.github.enabled = false;
         enabled_config.credentials.github.mode = GithubCredentialsMode::Off;
 
-        let (enabled_plan, enabled_runtime) = add_credential_runtime_mounts_with_inputs(
+        let (enabled_plan, enabled_runtime) = prepare_test_runtime(
             test_up_plan_with_config(enabled_config),
             &runtime_dir,
             None,
@@ -454,7 +338,7 @@ mod tests {
         disabled_config.credentials.git.enabled = false;
         disabled_config.credentials.github.enabled = false;
         disabled_config.credentials.github.mode = GithubCredentialsMode::Off;
-        let (_disabled_plan, _disabled_runtime) = add_credential_runtime_mounts_with_inputs(
+        let (_disabled_plan, _disabled_runtime) = prepare_test_runtime(
             test_up_plan_with_config(disabled_config),
             &runtime_dir,
             None,
@@ -470,7 +354,6 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let runtime_dir = temp.path().join("runtime");
         let socket_path = temp.path().join("agent.sock");
-        let _listener = UnixListener::bind(&socket_path).unwrap();
         let mut config = ResolvedConfig::default();
         config
             .devcontainer
@@ -488,7 +371,7 @@ mod tests {
             label: None,
         }];
 
-        let (plan, _runtime) = add_credential_runtime_mounts_with_inputs(
+        let (plan, _runtime) = prepare_test_runtime(
             plan,
             &runtime_dir,
             Some(&socket_path),
@@ -514,14 +397,13 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let runtime_dir = temp.path().join("runtime");
         let socket_path = temp.path().join("agent.sock");
-        let _listener = UnixListener::bind(&socket_path).unwrap();
         let mut config = ResolvedConfig::default();
         config.credentials.git.enabled = false;
         config.credentials.github.enabled = false;
         config.credentials.github.mode = GithubCredentialsMode::Off;
         let plan = test_up_plan_with_config(config);
 
-        let (plan, _runtime) = add_credential_runtime_mounts_with_inputs(
+        let (plan, _runtime) = prepare_test_runtime(
             plan,
             &runtime_dir,
             Some(&socket_path),
@@ -557,9 +439,7 @@ mod tests {
             require_local: false,
             label: None,
         }];
-        let (_plan, runtime) =
-            add_credential_runtime_mounts_with_inputs(plan, runtime_dir.path(), None, None)
-                .unwrap();
+        let (_plan, runtime) = prepare_test_runtime(plan, runtime_dir.path(), None, None).unwrap();
         let container = UpContainerSummary {
             id: "container-id".to_owned(),
             name: "decune-project-abc123".to_owned(),
@@ -574,7 +454,7 @@ mod tests {
         };
 
         let decision =
-            decide_existing_container(&[container], "stable-hash", runtime.mount_policy(), false)
+            decide_existing_container(&[container], "stable-hash", &runtime.required_mounts, false)
                 .unwrap();
 
         assert_eq!(

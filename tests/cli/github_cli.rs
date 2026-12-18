@@ -678,7 +678,6 @@ fn assert_github_cli_config_env_and_labels(workspace_root: &Path) {
 fn up_detach_recreates_container_when_github_cli_token_becomes_unavailable() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
-    let empty_tools = support::TempWorkspace::new().unwrap();
     workspace
         .write_file(
             ".devcontainer/devcontainer.json",
@@ -704,10 +703,6 @@ fn up_detach_recreates_container_when_github_cli_token_becomes_unavailable() {
         )
         .unwrap();
     let fake_path = fake_gh_token_path(&host_tools);
-    let gh_bin = host_tools.path().join("bin");
-    let empty_path = empty_tools.create_dir("bin").unwrap();
-    symlink_host_executable_into_path("docker", &gh_bin);
-    symlink_host_executable_into_path("docker", &empty_path);
     let workspace_root = workspace.path().canonicalize().unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -721,7 +716,6 @@ fn up_detach_recreates_container_when_github_cli_token_becomes_unavailable() {
     let result = std::panic::catch_unwind(|| {
         decune()
             .env("PATH", &fake_path)
-            .env_remove("SSH_AUTH_SOCK")
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
@@ -742,8 +736,6 @@ fn up_detach_recreates_container_when_github_cli_token_becomes_unavailable() {
         });
 
         decune()
-            .env("PATH", &empty_path)
-            .env_remove("SSH_AUTH_SOCK")
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
