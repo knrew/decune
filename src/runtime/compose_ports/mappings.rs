@@ -1,5 +1,5 @@
 use crate::{
-    config::{resolved::ResolvedComposePublishedPortMapping, types::PortProtocol},
+    config::resolved::ResolvedComposePublishedPortMapping,
     runtime::{
         compose_cli::ComposeConfigModel,
         compose_ports::{
@@ -29,7 +29,7 @@ pub(crate) fn resolve_compose_published_port_mappings(
             continue;
         }
 
-        let protocol = compose_protocol(mapping.protocol);
+        let protocol = ComposePortProtocol::Tcp;
         let matches = input
             .port_entries
             .iter()
@@ -83,13 +83,6 @@ pub(crate) fn resolve_compose_published_port_mappings(
     Ok(resolved)
 }
 
-const fn compose_protocol(protocol: PortProtocol) -> ComposePortProtocol {
-    match protocol {
-        PortProtocol::Tcp => ComposePortProtocol::Tcp,
-        PortProtocol::Udp => ComposePortProtocol::Udp,
-    }
-}
-
 const fn mapping_invalid(detail: String) -> ComposePublishedPortDiagnostic {
     ComposePublishedPortDiagnostic::MappingInvalid { detail }
 }
@@ -112,7 +105,7 @@ mod tests {
         ResolvedComposePublishedPortMapping {
             service: "app".to_owned(),
             target: 502,
-            protocol: PortProtocol::Tcp,
+
             host,
             host_ip: host_ip.map(str::to_owned),
         }
@@ -175,7 +168,7 @@ mod tests {
         let mapping = ResolvedComposePublishedPortMapping {
             service: "worker".to_owned(),
             target: 502,
-            protocol: PortProtocol::Tcp,
+
             host: 1502,
             host_ip: None,
         };

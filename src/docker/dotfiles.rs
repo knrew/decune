@@ -1,9 +1,10 @@
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Context, Result, bail};
 
 use crate::{
     config::{
+        hash::DotfileHashInput,
         path::{HostPathOptions, PathCreate, SymlinkResolution, resolve_host_path},
         resolved::ResolvedConfig,
         types::MountType,
@@ -33,6 +34,7 @@ pub(super) const MAX_DOTFILE_MOUNTS: usize = 1024;
 pub(crate) struct DotfileMountPlan {
     pub(crate) mounts: Vec<DockerMountSpec>,
     pub(crate) skeletons: Vec<DotfileSkeletonPlan>,
+    pub(crate) hash_inputs: BTreeMap<String, DotfileHashInput>,
 }
 
 #[cfg(test)]
@@ -61,6 +63,16 @@ pub(crate) fn dotfile_mount_plan(
             state_root,
             &mut backing_mounts,
         )?;
+        plan.hash_inputs.insert(
+            dotfile.target,
+            DotfileHashInput {
+                on_conflict: dotfile.dotfile.on_conflict,
+                skeleton_entries: dotfile_plan
+                    .skeletons
+                    .first()
+                    .map_or_else(BTreeMap::new, DotfileSkeletonPlan::entry_hash_inputs),
+            },
+        );
         plan.mounts.extend(dotfile_plan.mounts);
         plan.skeletons.extend(dotfile_plan.skeletons);
     }
@@ -78,7 +90,7 @@ fn dotfile_mount_spec(
     let target = dotfile_mount_target(&dotfile.target)?;
     let source = resolve_host_path(
         &dotfile.dotfile.source,
-        &HostPathOptions::new(dotfile.dotfile.origin, workspace_root, variables)
+        &HostPathOptions::new(dotfile.dotfile.origin.scope, workspace_root, variables)
             .with_create(PathCreate::None)
             .with_symlink_resolution(symlink_resolution(dotfile.dotfile.resolve_symlink)),
     )
@@ -96,7 +108,7 @@ fn dotfile_mount_spec(
                 target,
                 dotfile.dotfile.read_only,
             )],
-            skeletons: Vec::new(),
+            ..DotfileMountPlan::default()
         });
     }
     if !source.is_dir() {
@@ -113,7 +125,7 @@ fn dotfile_mount_spec(
                 target,
                 dotfile.dotfile.read_only,
             )],
-            skeletons: Vec::new(),
+            ..DotfileMountPlan::default()
         });
     }
 
@@ -125,7 +137,7 @@ fn dotfile_mount_spec(
                 target,
                 dotfile.dotfile.read_only,
             )],
-            skeletons: Vec::new(),
+            ..DotfileMountPlan::default()
         });
     }
 
@@ -203,6 +215,66 @@ mod tests {
         })
     }
 
+    #[test]
+    fn dotfile_hash_tracks_effective_placement_and_conflict_policy() {
+        use crate::config::{
+            ConfigHashInput, config_hash,
+            resolved::{ResolvedDotfileDisable, ResolvedDotfileEntry::Disabled},
+        };
+
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        fs::write(root.join("config"), "dotfile").unwrap();
+        let chosen = ResolvedDotfile {
+            source: "./config".to_owned(),
+            target: ".config/./vscode".to_owned(),
+            read_only: true,
+            resolve_symlink: true,
+            on_conflict: DotfileConflict::Fail,
+            origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+        };
+        let mut config = ResolvedConfig {
+            dotfiles: vec![Enabled(chosen.clone())],
+            ..ResolvedConfig::default()
+        };
+        let hash = |config: &ResolvedConfig| {
+            let plan = dotfile_mount_plan(config, root, &variables(root), root).unwrap();
+            let mut input = ConfigHashInput::new(config);
+            input.resolved_mounts = crate::up::mount_hash_inputs(&plan.mounts);
+            input.resolved_dotfiles = plan.hash_inputs;
+            config_hash(&input)
+        };
+
+        let expected = hash(&config);
+        config.dotfiles.insert(
+            0,
+            Enabled(ResolvedDotfile {
+                source: "/missing-lower-dotfile".to_owned(),
+                target: ".config/${remoteUser}".to_owned(),
+                read_only: false,
+                origin: ConfigPathOrigin::Global.at("config.toml:1:1"),
+                ..chosen
+            }),
+        );
+        config.dotfiles.push(Disabled(ResolvedDotfileDisable {
+            target: ".missing".to_owned(),
+            origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+        }));
+        assert_eq!(expected, hash(&config));
+
+        config.dotfiles[1] = Enabled(ResolvedDotfile {
+            on_conflict: DotfileConflict::Backup,
+            ..chosen
+        });
+        assert_ne!(expected, hash(&config));
+
+        config.dotfiles[1] = Disabled(ResolvedDotfileDisable {
+            target: ".config/vscode".to_owned(),
+            origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+        });
+        assert_eq!(hash(&config), hash(&ResolvedConfig::default()));
+    }
+
     fn materialized_dotfile_mount_specs(
         config: &ResolvedConfig,
         workspace_root: &Path,
@@ -226,7 +298,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
@@ -269,7 +341,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: false,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
@@ -300,7 +372,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
@@ -334,7 +406,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: false,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };

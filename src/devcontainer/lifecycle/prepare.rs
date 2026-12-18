@@ -5,10 +5,7 @@ use anyhow::{Context, Result};
 use crate::{
     config::variables::{VariableContext, VariableContextInput, expand_remote_env_tracked},
     docker::{container::inspect_container_env, dotfiles::setup_dotfiles, exec::resolve_exec_env},
-    host::credentials::{
-        install_staged_host_gitconfig, remove_staged_host_gitconfig, setup_git_credentials,
-        setup_github_cli_credentials,
-    },
+    host::credentials::setup_git_credentials,
 };
 
 use super::context::{LifecycleRunContext, PreparedLifecycleRunContext};
@@ -17,38 +14,19 @@ pub(crate) async fn prepare_container_lifecycle(
     context: LifecycleRunContext<'_>,
 ) -> Result<PreparedLifecycleRunContext<'_>> {
     let dotfile_variables = dotfile_variable_context(&context);
-    let dotfiles_result = setup_dotfiles(
+    let mut lifecycle_redactions = context.sensitive_container_env.redaction_values();
+    lifecycle_redactions.extend(context.github_token.iter().cloned());
+    setup_dotfiles(
         context.client,
         &context.container,
         context.config,
         &context.remote_user,
         &dotfile_variables,
-    )
-    .await;
-    if dotfiles_result.is_err() {
-        remove_staged_host_gitconfig(context.runtime_dir)?;
-    }
-    dotfiles_result?;
-
-    let install_result = install_staged_host_gitconfig(
-        context.client,
-        &context.container,
-        context.config,
-        &context.remote_user,
-    )
-    .await;
-    let cleanup_result = remove_staged_host_gitconfig(context.runtime_dir);
-    install_result?;
-    cleanup_result?;
-
-    setup_git_credentials(
-        context.client,
-        &context.container,
-        context.config,
-        &context.remote_user,
+        &lifecycle_redactions,
     )
     .await?;
-    setup_github_cli_credentials(
+
+    setup_git_credentials(
         context.client,
         &context.container,
         context.config,
@@ -68,7 +46,6 @@ pub(crate) async fn prepare_container_lifecycle(
             context.container
         )
     })?;
-    let mut lifecycle_redactions = context.sensitive_container_env.redaction_values();
     lifecycle_redactions.extend(remote_env.sensitive.redaction_values());
     let remote_env = remote_env.values;
     let remote_process_env = resolve_exec_env(

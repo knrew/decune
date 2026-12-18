@@ -16,11 +16,25 @@ pub(crate) enum ConfigPathOrigin {
     Project,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TargetOrigin {
+    pub(crate) scope: ConfigPathOrigin,
+    pub(crate) location: String,
+}
+
+impl ConfigPathOrigin {
+    pub(crate) fn at(self, location: impl Into<String>) -> TargetOrigin {
+        TargetOrigin {
+            scope: self,
+            location: location.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PathCreate {
     None,
-    Directory,
-    DirectoryReadOnly,
+    CreatableDirectory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,12 +113,7 @@ fn resolve_checked_host_path(input: String, options: &HostPathOptions<'_>) -> Re
 
     match options.create {
         PathCreate::None => resolve_existing_host_path(&absolute_path, options.symlink_resolution),
-        PathCreate::Directory => {
-            fs::create_dir_all(&absolute_path)
-                .with_path_context("create host path directory", &absolute_path)?;
-            resolve_existing_host_path(&absolute_path, options.symlink_resolution)
-        }
-        PathCreate::DirectoryReadOnly => {
+        PathCreate::CreatableDirectory => {
             resolve_read_only_directory_path(&absolute_path, options.symlink_resolution)
         }
     }
@@ -371,24 +380,12 @@ mod tests {
     }
 
     #[test]
-    fn create_directory_creates_only_requested_directory() {
-        let (_temp, root) = fixture_root("create-directory");
-        let variables = variables(&root);
-        let source = root.join("generated/cache");
-        let options = project_options(&root, &variables).with_create(PathCreate::Directory);
-
-        let path = resolve_host_path("generated/cache", &options).unwrap();
-
-        assert!(source.is_dir());
-        assert_eq!(path, source.canonicalize().unwrap());
-    }
-
-    #[test]
     fn read_only_create_directory_resolves_missing_path_without_creating_it() {
         let (_temp, root) = fixture_root("read-only-create-directory");
         let variables = variables(&root);
         let source = root.join("generated/cache");
-        let options = project_options(&root, &variables).with_create(PathCreate::DirectoryReadOnly);
+        let options =
+            project_options(&root, &variables).with_create(PathCreate::CreatableDirectory);
 
         let path = resolve_host_path("generated/cache", &options).unwrap();
 
@@ -407,7 +404,7 @@ mod tests {
         unix_fs::symlink(&real, &link).unwrap();
         let variables = variables(&root);
         let options = project_options(&root, &variables)
-            .with_create(PathCreate::DirectoryReadOnly)
+            .with_create(PathCreate::CreatableDirectory)
             .with_symlink_resolution(SymlinkResolution::Preserve);
 
         let path = resolve_host_path("linked/generated/cache", &options).unwrap();
@@ -422,28 +419,14 @@ mod tests {
         let variables = variables(&root);
         let source = root.join("generated");
         fs::write(&source, b"not a directory").unwrap();
-        let options = project_options(&root, &variables).with_create(PathCreate::DirectoryReadOnly);
+        let options =
+            project_options(&root, &variables).with_create(PathCreate::CreatableDirectory);
 
         let error = resolve_host_path("generated/cache", &options).unwrap_err();
         let message = format!("{error:#}");
 
         assert!(message.contains("Host path ancestor is not a directory"));
         assert!(message.contains(&source.display().to_string()));
-    }
-
-    #[test]
-    fn create_directory_rejects_existing_file() {
-        let (_temp, root) = fixture_root("create-directory-existing-file");
-        let variables = variables(&root);
-        let source = root.join("generated");
-        fs::write(&source, b"not a directory").unwrap();
-        let options = project_options(&root, &variables).with_create(PathCreate::Directory);
-
-        let error = resolve_host_path("generated/cache", &options).unwrap_err();
-        let message = format!("{error:#}");
-
-        assert!(message.contains("Failed to create host path directory"));
-        assert!(message.contains(&source.join("cache").display().to_string()));
     }
 
     #[test]

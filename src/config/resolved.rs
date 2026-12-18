@@ -1,48 +1,47 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, ensure};
 use toml::Value;
 
 use crate::config::{
     layer::{
-        LayerDevcontainerMount, LayerDevcontainerSource, LayerHook, LayerHooks, LayerPort,
-        LayerPortAttributes, LayerPublishPort, LayerRunArg, LayerShutdownAction, LayerUserEnvProbe,
+        LayerDevcontainerMount, LayerDevcontainerSource, LayerHook, LayerHooks, LayerMount,
+        LayerPort, LayerPortAttributes, LayerPublishPort, LayerRunArg, LayerShutdownAction,
+        LayerUserEnvProbe,
     },
-    path::ConfigPathOrigin,
+    path::TargetOrigin,
     types::{
-        DEFAULT_AUTO_PORT_MAX, DEFAULT_AUTO_PORT_MIN, DotfileConflict, GitHttpsMode,
-        GithubCredentialsMode, MountCreate, MountType, OnAutoForward, PortProtocol, SshAgentMode,
+        AutoForwardMode, DEFAULT_AUTO_PORT_MAX, DEFAULT_AUTO_PORT_MIN, DotfileConflict,
+        GitHttpsMode, SshAgentMode,
     },
 };
 use crate::runtime::compose_isolation::{COMPOSE_CLONE_ISOLATION_INVALID, Ipv4Cidr};
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct ResolvedConfig {
-    pub(crate) shell: Option<String>,
     pub(crate) features: Vec<ResolvedFeature>,
     pub(crate) dotfiles: Vec<ResolvedDotfileEntry>,
-    pub(crate) mounts: Vec<ResolvedMount>,
+    pub(crate) mounts: Vec<LayerMount>,
     pub(crate) ports: ResolvedPorts,
     pub(crate) compose: ResolvedCompose,
-    pub(crate) container: ResolvedContainer,
+    pub(crate) session: ResolvedSession,
     pub(crate) devcontainer: ResolvedDevcontainer,
-    pub(crate) credentials: ResolvedCredentials,
+    pub(crate) host: HostPermissions,
     pub(crate) hooks: ResolvedHooks,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct ResolvedContainer {
-    pub(crate) cli: ResolvedContainerCli,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ResolvedContainerCli {
-    pub(crate) enabled: bool,
+pub(crate) struct ResolvedSession {
+    pub(crate) shell: Option<String>,
+    pub(crate) container_cli: bool,
 }
 
-impl Default for ResolvedContainerCli {
+impl Default for ResolvedSession {
     fn default() -> Self {
-        Self { enabled: true }
+        Self {
+            shell: None,
+            container_cli: true,
+        }
     }
 }
 
@@ -60,7 +59,7 @@ pub(crate) struct ResolvedDotfile {
     pub(crate) read_only: bool,
     pub(crate) resolve_symlink: bool,
     pub(crate) on_conflict: DotfileConflict,
-    pub(crate) origin: ConfigPathOrigin,
+    pub(crate) origin: TargetOrigin,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,23 +75,19 @@ impl ResolvedDotfileEntry {
             Self::Disabled(dotfile) => &dotfile.target,
         }
     }
+
+    pub(crate) const fn origin(&self) -> &TargetOrigin {
+        match self {
+            Self::Enabled(dotfile) => &dotfile.origin,
+            Self::Disabled(dotfile) => &dotfile.origin,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedDotfileDisable {
     pub(crate) target: String,
-    pub(crate) origin: ConfigPathOrigin,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ResolvedMount {
-    pub(crate) source: Option<String>,
-    pub(crate) target: String,
-    pub(crate) mount_type: MountType,
-    pub(crate) read_only: bool,
-    pub(crate) resolve_symlink: bool,
-    pub(crate) create: Option<MountCreate>,
-    pub(crate) origin: ConfigPathOrigin,
+    pub(crate) origin: TargetOrigin,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -105,21 +100,19 @@ pub(crate) type ResolvedPort = LayerPort;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedAutoPorts {
-    pub(crate) enabled: bool,
+    pub(crate) mode: AutoForwardMode,
     pub(crate) min: u16,
     pub(crate) max: u16,
     pub(crate) ignore: Vec<u16>,
-    pub(crate) on_auto_forward: OnAutoForward,
 }
 
 impl Default for ResolvedAutoPorts {
     fn default() -> Self {
         Self {
-            enabled: true,
+            mode: AutoForwardMode::Notify,
             min: DEFAULT_AUTO_PORT_MIN,
             max: DEFAULT_AUTO_PORT_MAX,
             ignore: Vec::new(),
-            on_auto_forward: OnAutoForward::Notify,
         }
     }
 }
@@ -133,7 +126,6 @@ pub(crate) struct ResolvedCompose {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct ResolvedComposePublishedPorts {
     pub(crate) automatic_relocation: bool,
-    pub(crate) warn_on_relocation: bool,
     pub(crate) mappings: Vec<ResolvedComposePublishedPortMapping>,
 }
 
@@ -141,14 +133,12 @@ pub(crate) struct ResolvedComposePublishedPorts {
 pub(crate) struct ResolvedComposePublishedPortMapping {
     pub(crate) service: String,
     pub(crate) target: u16,
-    pub(crate) protocol: PortProtocol,
     pub(crate) host: u16,
     pub(crate) host_ip: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct ResolvedComposeCloneIsolation {
-    pub(crate) enabled: bool,
     pub(crate) networks: ResolvedComposeCloneIsolationNetworks,
     pub(crate) names: ResolvedComposeCloneIsolationNames,
     pub(crate) endpoints: Vec<ResolvedComposeCloneIsolationEndpoint>,
@@ -157,23 +147,14 @@ pub(crate) struct ResolvedComposeCloneIsolation {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct ResolvedComposeCloneIsolationNetworks {
     pub(crate) relocation: bool,
-    pub(crate) subnet_pool: Option<String>,
+    pub(crate) subnet_pool: Option<Ipv4Cidr>,
     pub(crate) subnet_prefix: Option<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct ResolvedComposeCloneIsolationNames {
     pub(crate) rewrite_container_names: bool,
     pub(crate) rewrite_resource_names: bool,
-}
-
-impl Default for ResolvedComposeCloneIsolationNames {
-    fn default() -> Self {
-        Self {
-            rewrite_container_names: true,
-            rewrite_resource_names: true,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,62 +166,36 @@ pub(crate) struct ResolvedComposeCloneIsolationEndpoint {
 
 impl ResolvedConfig {
     pub(crate) fn validate(&self) -> Result<()> {
-        self.compose.clone_isolation.validate()
-    }
-}
-
-impl ResolvedComposeCloneIsolation {
-    fn validate(&self) -> Result<()> {
-        if !self.enabled {
-            return Ok(());
+        ensure!(
+            self.ports.auto.min <= self.ports.auto.max,
+            "forward.auto.min must be less than or equal to forward.auto.max after merging decune config"
+        );
+        let isolation = &self.compose.clone_isolation;
+        if isolation.networks.relocation {
+            let Some(pool) = isolation.networks.subnet_pool else {
+                anyhow::bail!(
+                    "{COMPOSE_CLONE_ISOLATION_INVALID}: compose.subnets requires a pool in project or global config"
+                );
+            };
+            ensure!(
+                isolation
+                    .networks
+                    .subnet_prefix
+                    .is_none_or(|prefix| prefix >= pool.prefix()),
+                "{COMPOSE_CLONE_ISOLATION_INVALID}: compose.subnets.prefix must be at least the pool prefix"
+            );
         }
-
-        let pool = match self.networks.subnet_pool.as_deref() {
-            Some(value) => Some(Ipv4Cidr::parse(value).ok_or_else(|| {
-                invalid_clone_isolation(format!(
-                    "compose.clone_isolation.networks.subnet_pool must be a valid IPv4 CIDR; got `{value}`"
-                ))
-            })?),
-            None if self.networks.relocation => {
-                return Err(invalid_clone_isolation(
-                    "compose.clone_isolation.networks.subnet_pool is required when network relocation is enabled",
-                ));
-            }
-            None => None,
-        };
-
-        if let Some(prefix) = self.networks.subnet_prefix {
-            if prefix >= 31 {
-                return Err(invalid_clone_isolation(format!(
-                    "compose.clone_isolation.networks.subnet_prefix must be less than 31; got {prefix}"
-                )));
-            }
-            if let Some(pool) = pool
-                && prefix < pool.prefix()
-            {
-                return Err(invalid_clone_isolation(format!(
-                    "compose.clone_isolation.networks.subnet_prefix must be at least the subnet pool prefix {}; got {prefix}",
-                    pool.prefix()
-                )));
+        if let Some(ResolvedDevcontainerSource::Compose(compose)) = &self.devcontainer.source {
+            for endpoint in &isolation.endpoints {
+                ensure!(
+                    endpoint.service != compose.service
+                        || !self.devcontainer.container_env.contains_key(&endpoint.env),
+                    "{COMPOSE_CLONE_ISOLATION_INVALID}: a primary service compose.subnets.endpoints key is already set by containerEnv"
+                );
             }
         }
-
-        let mut endpoint_keys = BTreeSet::new();
-        for endpoint in &self.endpoints {
-            if !endpoint_keys.insert((&endpoint.service, &endpoint.env)) {
-                return Err(invalid_clone_isolation(format!(
-                    "compose.clone_isolation.endpoints contains duplicate service and env pair: service `{}`; env `{}`",
-                    endpoint.service, endpoint.env
-                )));
-            }
-        }
-
         Ok(())
     }
-}
-
-fn invalid_clone_isolation(detail: impl std::fmt::Display) -> anyhow::Error {
-    anyhow!("{COMPOSE_CLONE_ISOLATION_INVALID}: {detail}")
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -329,48 +284,13 @@ pub(crate) type ResolvedPublishPort = LayerPublishPort;
 pub(crate) type ResolvedPortAttributes = LayerPortAttributes;
 pub(crate) type ResolvedRunArg = LayerRunArg;
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct ResolvedCredentials {
-    pub(crate) git: ResolvedGitCredentials,
-    pub(crate) github: ResolvedGithubCredentials,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ResolvedGitCredentials {
-    pub(crate) enabled: bool,
-    pub(crate) copy_user: bool,
-    pub(crate) copy_global_config: bool,
-    pub(crate) https: GitHttpsMode,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HostPermissions {
+    pub(crate) git_user: bool,
+    pub(crate) git_https: GitHttpsMode,
     pub(crate) ssh_agent: SshAgentMode,
-}
-
-impl Default for ResolvedGitCredentials {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            copy_user: true,
-            copy_global_config: false,
-            https: GitHttpsMode::HostHelper,
-            ssh_agent: SshAgentMode::Auto,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ResolvedGithubCredentials {
-    pub(crate) enabled: bool,
-    pub(crate) mode: GithubCredentialsMode,
-    pub(crate) install_feature_if_missing: bool,
-}
-
-impl Default for ResolvedGithubCredentials {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            mode: GithubCredentialsMode::GhTokenFile,
-            install_feature_if_missing: true,
-        }
-    }
+    pub(crate) github_cli: bool,
 }
 
 pub(crate) type ResolvedHooks = LayerHooks;

@@ -6,14 +6,11 @@ use toml::Value;
 use crate::config::{
     canonical::{CanonicalWriter, sha256_hex},
     resolved::{
-        ResolvedConfig, ResolvedDevcontainer, ResolvedDevcontainerMount,
-        ResolvedDevcontainerSource, ResolvedDotfile, ResolvedDotfileDisable, ResolvedDotfileEntry,
-        ResolvedHook, ResolvedPublishPort, ResolvedRunArg, ResolvedShutdownAction,
-        ResolvedUserEnvProbe,
+        ResolvedConfig, ResolvedDevcontainer, ResolvedDevcontainerSource, ResolvedHook,
+        ResolvedPublishPort, ResolvedRunArg, ResolvedShutdownAction, ResolvedUserEnvProbe,
     },
     types::{
-        Command, DotfileConflict, GitHttpsMode, GithubCredentialsMode, HookLocation, MountCreate,
-        MountType, PortProtocol, SshAgentMode,
+        Command, DotfileConflict, GitHttpsMode, HookLocation, MountType, PortProtocol, SshAgentMode,
     },
 };
 use crate::devcontainer::lifecycle::{
@@ -31,6 +28,7 @@ pub(crate) struct ConfigHashInput<'a> {
     pub(crate) compose_generated_override: Option<ComposeGeneratedOverrideHashInput>,
     pub(crate) compose_canonical_model: Option<JsonValue>,
     pub(crate) resolved_mounts: Vec<MountHashInput>,
+    pub(crate) resolved_dotfiles: BTreeMap<String, DotfileHashInput>,
     pub(crate) startup_command: Option<StartupCommandHashInput>,
     pub(crate) uid_gid_sync: Option<UidGidSyncHashInput>,
     pub(crate) sensitive_container_env_keys: Vec<String>,
@@ -49,6 +47,7 @@ impl<'a> ConfigHashInput<'a> {
             compose_generated_override: None,
             compose_canonical_model: None,
             resolved_mounts: Vec::new(),
+            resolved_dotfiles: BTreeMap::new(),
             startup_command: None,
             uid_gid_sync: None,
             sensitive_container_env_keys: Vec::new(),
@@ -67,6 +66,12 @@ pub(crate) struct ComposeFileHashInput {
 pub(crate) struct ComposeGeneratedOverrideHashInput {
     pub(crate) path: String,
     pub(crate) content_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DotfileHashInput {
+    pub(crate) on_conflict: DotfileConflict,
+    pub(crate) skeleton_entries: BTreeMap<String, Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +148,7 @@ pub(crate) struct BuildHashInput {
 pub(crate) fn config_hash(input: &ConfigHashInput<'_>) -> String {
     let mut writer = CanonicalWriter::default();
 
-    writer.field("version", |writer| writer.string("decune-config-hash-v1"));
+    writer.field("version", |writer| writer.string("decune-config-hash-v2"));
     writer.field("resolved_config", |writer| {
         write_resolved_config(writer, input);
     });
@@ -183,6 +188,7 @@ pub(crate) fn config_hash(input: &ConfigHashInput<'_>) -> String {
     writer.field("resolved_mounts", |writer| {
         write_resolved_mounts(writer, &input.resolved_mounts);
     });
+    write_resolved_dotfiles(&mut writer, input);
     writer.field("startup_command", |writer| match &input.startup_command {
         Some(startup_command) => write_startup_command(writer, startup_command),
         None => writer.none(),
@@ -428,20 +434,10 @@ fn write_mount_volume_driver_config(
 fn write_resolved_config(writer: &mut CanonicalWriter, input: &ConfigHashInput<'_>) {
     let config = input.config;
     writer.object("ResolvedConfig", |writer| {
-        writer.field("shell", |writer| {
-            writer.option_string(config.shell.as_deref());
-        });
         writer.field("features", |writer| write_config_features(writer, config));
-        writer.field("dotfiles", |writer| write_config_dotfiles(writer, config));
-        writer.field("mounts", |writer| write_config_mounts(writer, config));
-        // Port forwarding is runtime configuration for up and does not trigger container/image recreation.
-        _ = &config.ports;
         writer.field("compose", |writer| {
             write_config_compose(writer, config);
         });
-        // container.cli.enabled controls only the attached host daemon query policy and does not
-        // change the container or Compose project that decune creates.
-        _ = config.container.cli.enabled;
         writer.field("devcontainer", |writer| {
             write_devcontainer(
                 writer,
@@ -450,8 +446,15 @@ fn write_resolved_config(writer: &mut CanonicalWriter, input: &ConfigHashInput<'
                 &input.sensitive_build_arg_keys,
             );
         });
-        writer.field("credentials", |writer| {
-            write_config_credentials(writer, config);
+        writer.field("host", |writer| {
+            writer.field("git_user", |writer| writer.bool(config.host.git_user));
+            writer.field("git_https", |writer| {
+                writer.string(git_https_mode_name(config.host.git_https));
+            });
+            writer.field("ssh_agent", |writer| {
+                writer.string(ssh_agent_mode_name(config.host.ssh_agent));
+            });
+            writer.field("github_cli", |writer| writer.bool(config.host.github_cli));
         });
         writer.field("hooks", |writer| {
             write_config_hooks(writer, config);
@@ -472,12 +475,6 @@ fn write_config_compose(writer: &mut CanonicalWriter, config: &ResolvedConfig) {
                             writer.field("target", |writer| {
                                 writer.string(&mapping.target.to_string());
                             });
-                            writer.field("protocol", |writer| {
-                                writer.string(match mapping.protocol {
-                                    PortProtocol::Tcp => "tcp",
-                                    PortProtocol::Udp => "udp",
-                                });
-                            });
                             writer.field("host", |writer| writer.string(&mapping.host.to_string()));
                             writer.field("host_ip", |writer| {
                                 writer.option_string(mapping.host_ip.as_deref());
@@ -489,17 +486,19 @@ fn write_config_compose(writer: &mut CanonicalWriter, config: &ResolvedConfig) {
         }
         writer.field("clone_isolation", |writer| {
             writer.object("CloneIsolation", |writer| {
-                writer.field("enabled", |writer| writer.bool(clone_isolation.enabled));
-                if !clone_isolation.enabled {
-                    return;
-                }
                 writer.field("networks", |writer| {
                     writer.object("Networks", |writer| {
                         writer.field("relocation", |writer| {
                             writer.bool(clone_isolation.networks.relocation);
                         });
                         writer.field("subnet_pool", |writer| {
-                            writer.option_string(clone_isolation.networks.subnet_pool.as_deref());
+                            writer.option_string(
+                                clone_isolation
+                                    .networks
+                                    .subnet_pool
+                                    .map(|pool| pool.to_string())
+                                    .as_deref(),
+                            );
                         });
                         writer.field("subnet_prefix", |writer| {
                             match clone_isolation.networks.subnet_prefix {
@@ -536,7 +535,9 @@ fn write_config_compose(writer: &mut CanonicalWriter, config: &ResolvedConfig) {
 fn write_config_features(writer: &mut CanonicalWriter, config: &ResolvedConfig) {
     writer.seq(config.features.iter(), |writer, feature| {
         writer.object("Feature", |writer| {
-            writer.field("id", |writer| writer.string(&feature.id));
+            writer.field("id", |writer| {
+                writer.string(&super::layer::feature_merge_identity(&feature.id));
+            });
             writer.field("canonical_id", |writer| {
                 writer.string(&feature.canonical_id);
             });
@@ -549,80 +550,23 @@ fn write_config_features(writer: &mut CanonicalWriter, config: &ResolvedConfig) 
     });
 }
 
-fn write_config_dotfiles(writer: &mut CanonicalWriter, config: &ResolvedConfig) {
-    writer.seq(config.dotfiles.iter(), |writer, entry| match entry {
-        ResolvedDotfileEntry::Enabled(dotfile) => write_enabled_dotfile(writer, dotfile),
-        ResolvedDotfileEntry::Disabled(dotfile) => write_disabled_dotfile(writer, dotfile),
-    });
-}
-
-fn write_disabled_dotfile(writer: &mut CanonicalWriter, dotfile: &ResolvedDotfileDisable) {
-    writer.object("Dotfile", |writer| {
-        writer.field("target", |writer| writer.string(&dotfile.target));
-        writer.field("enabled", |writer| writer.bool(false));
-        writer.field("origin", |writer| {
-            writer.string(config_path_origin_name(dotfile.origin));
-        });
-    });
-}
-
-fn write_config_mounts(writer: &mut CanonicalWriter, config: &ResolvedConfig) {
-    writer.seq(config.mounts.iter(), |writer, mount| {
-        writer.object("Mount", |writer| {
-            writer.field("source", |writer| {
-                writer.option_string(mount.source.as_deref());
-            });
-            writer.field("target", |writer| writer.string(&mount.target));
-            writer.field("type", |writer| {
-                writer.string(mount_type_name(mount.mount_type));
-            });
-            writer.field("read_only", |writer| writer.bool(mount.read_only));
-            writer.field("resolve_symlink", |writer| {
-                writer.bool(mount.resolve_symlink);
-            });
-            writer.field("create", |writer| match mount.create {
-                Some(create) => writer.string(mount_create_name(create)),
-                None => writer.none(),
-            });
-        });
-    });
-}
-
-fn write_config_credentials(writer: &mut CanonicalWriter, config: &ResolvedConfig) {
-    writer.object("Credentials", |writer| {
-        writer.field("git", |writer| {
-            writer.object("GitCredentials", |writer| {
-                writer.field("enabled", |writer| {
-                    writer.bool(config.credentials.git.enabled);
-                });
-                writer.field("copy_user", |writer| {
-                    writer.bool(config.credentials.git.copy_user);
-                });
-                writer.field("copy_global_config", |writer| {
-                    writer.bool(config.credentials.git.copy_global_config);
-                });
-                writer.field("https", |writer| {
-                    writer.string(git_https_mode_name(config.credentials.git.https));
-                });
-                writer.field("ssh_agent", |writer| {
-                    writer.string(ssh_agent_mode_name(config.credentials.git.ssh_agent));
+fn write_resolved_dotfiles(writer: &mut CanonicalWriter, input: &ConfigHashInput<'_>) {
+    if !input.resolved_dotfiles.is_empty() {
+        writer.field("resolved_dotfiles", |writer| {
+            writer.map(input.resolved_dotfiles.iter(), |writer, dotfile| {
+                writer.object("Dotfile", |writer| {
+                    writer.field("on_conflict", |writer| {
+                        writer.string(dotfile_conflict_name(dotfile.on_conflict));
+                    });
+                    writer.field("skeleton_entries", |writer| {
+                        writer.map(dotfile.skeleton_entries.iter(), |writer, target| {
+                            writer.option_string(target.as_deref());
+                        });
+                    });
                 });
             });
         });
-        writer.field("github", |writer| {
-            writer.object("GithubCredentials", |writer| {
-                writer.field("enabled", |writer| {
-                    writer.bool(config.credentials.github.enabled);
-                });
-                writer.field("mode", |writer| {
-                    writer.string(github_credentials_mode_name(config.credentials.github.mode));
-                });
-                writer.field("install_feature_if_missing", |writer| {
-                    writer.bool(config.credentials.github.install_feature_if_missing);
-                });
-            });
-        });
-    });
+    }
 }
 
 fn write_config_hooks(writer: &mut CanonicalWriter, config: &ResolvedConfig) {
@@ -666,23 +610,6 @@ fn write_config_hooks(writer: &mut CanonicalWriter, config: &ResolvedConfig) {
     });
 }
 
-fn write_enabled_dotfile(writer: &mut CanonicalWriter, dotfile: &ResolvedDotfile) {
-    writer.object("Dotfile", |writer| {
-        writer.field("source", |writer| writer.string(&dotfile.source));
-        writer.field("target", |writer| writer.string(&dotfile.target));
-        writer.field("read_only", |writer| writer.bool(dotfile.read_only));
-        writer.field("resolve_symlink", |writer| {
-            writer.bool(dotfile.resolve_symlink);
-        });
-        writer.field("on_conflict", |writer| {
-            writer.string(dotfile_conflict_name(dotfile.on_conflict));
-        });
-        writer.field("origin", |writer| {
-            writer.string(config_path_origin_name(dotfile.origin));
-        });
-    });
-}
-
 fn write_devcontainer(
     writer: &mut CanonicalWriter,
     devcontainer: &ResolvedDevcontainer,
@@ -699,12 +626,6 @@ fn write_devcontainer(
                 devcontainer.override_feature_install_order.iter(),
                 |writer, feature| writer.string(feature),
             );
-        });
-        writer.field("mounts", |writer| {
-            writer.seq(devcontainer.all_mounts(), write_devcontainer_mount);
-        });
-        writer.field("workspace_mount", |writer| {
-            writer.option_string(devcontainer.workspace_mount.as_deref());
         });
         writer.field("workspace_folder", |writer| {
             writer.option_string(devcontainer.workspace_folder.as_deref());
@@ -805,23 +726,6 @@ fn local_env_derived_container_env_digest(key: &str, value: &str) -> String {
         "<localEnv-derived-value-sha256:{}>",
         sha256_hex(writer.finish().as_bytes())
     )
-}
-
-fn write_devcontainer_mount(writer: &mut CanonicalWriter, mount: &ResolvedDevcontainerMount) {
-    match mount {
-        ResolvedDevcontainerMount::String(value) => {
-            writer.object("DevcontainerMountString", |writer| {
-                writer.field("value", |writer| writer.string(value));
-            });
-        }
-        ResolvedDevcontainerMount::Object(values) => {
-            writer.object("DevcontainerMountObject", |writer| {
-                writer.field("value", |writer| {
-                    writer.map(values.iter(), CanonicalWriter::json_value);
-                });
-            });
-        }
-    }
 }
 
 fn write_devcontainer_source(
@@ -1014,7 +918,6 @@ fn write_hooks(writer: &mut CanonicalWriter, hooks: &[ResolvedHook]) {
                 None => writer.none(),
             });
             writer.field("user", |writer| writer.option_string(hook.user.as_deref()));
-            writer.field("shell", |writer| writer.bool(hook.shell));
             writer.field("workdir", |writer| {
                 writer.option_string(hook.workdir.as_deref());
             });
@@ -1086,24 +989,11 @@ const fn dotfile_conflict_name(value: DotfileConflict) -> &'static str {
     }
 }
 
-const fn config_path_origin_name(value: crate::config::path::ConfigPathOrigin) -> &'static str {
-    match value {
-        crate::config::path::ConfigPathOrigin::Global => "global",
-        crate::config::path::ConfigPathOrigin::Project => "project",
-    }
-}
-
 const fn mount_type_name(value: MountType) -> &'static str {
     match value {
         MountType::Bind => "bind",
         MountType::Volume => "volume",
         MountType::Tmpfs => "tmpfs",
-    }
-}
-
-const fn mount_create_name(value: MountCreate) -> &'static str {
-    match value {
-        MountCreate::Directory => "directory",
     }
 }
 
@@ -1162,8 +1052,8 @@ const fn wait_for_name(value: WaitFor) -> &'static str {
 const fn git_https_mode_name(value: GitHttpsMode) -> &'static str {
     match value {
         GitHttpsMode::Off => "off",
-        GitHttpsMode::HostHelper => "host-helper",
-        GitHttpsMode::HostHelperReadOnly => "host-helper-read-only",
+        GitHttpsMode::ReadWrite => "read-write",
+        GitHttpsMode::ReadOnly => "read-only",
     }
 }
 
@@ -1172,13 +1062,6 @@ const fn ssh_agent_mode_name(value: SshAgentMode) -> &'static str {
         SshAgentMode::Off => "off",
         SshAgentMode::Auto => "auto",
         SshAgentMode::Required => "required",
-    }
-}
-
-const fn github_credentials_mode_name(value: GithubCredentialsMode) -> &'static str {
-    match value {
-        GithubCredentialsMode::Off => "off",
-        GithubCredentialsMode::GhTokenFile => "gh-token-file",
     }
 }
 
@@ -1196,17 +1079,24 @@ mod tests {
     use super::*;
     use crate::config::{
         layer::{
-            LayerDevcontainerBuild, LayerDevcontainerMetadata, LayerDevcontainerMount,
-            LayerDevcontainerSource, LayerPortAttributes, LayerPublishPort, LayerRunArg,
+            LayerDevcontainerBuild, LayerDevcontainerMetadata, LayerDevcontainerSource,
+            LayerPortAttributes, LayerPublishPort, LayerRunArg,
         },
         merge::{ConfigLayer, ConfigMergeInput, resolve_config},
         types::{OnAutoForward, PortProtocol},
     };
 
     fn resolved_config(contents: &str) -> ResolvedConfig {
-        let raw = toml::from_str(contents).expect("test config should parse");
+        let project = crate::config::load::parse_config_str(
+            contents,
+            std::path::Path::new("config.toml"),
+            crate::config::path::ConfigPathOrigin::Project,
+            Some("app"),
+        )
+        .unwrap()
+        .layer;
         resolve_config(ConfigMergeInput {
-            project: Some(ConfigLayer::from_raw_decune(raw)),
+            project: Some(project),
             ..ConfigMergeInput::default()
         })
     }
@@ -1236,50 +1126,12 @@ mod tests {
         assert_ne!(token, &changed["TOKEN"]);
     }
 
-    fn legacy_hash_without_compose_files_field(input: &ConfigHashInput<'_>) -> String {
-        let mut writer = CanonicalWriter::default();
-
-        writer.field("version", |writer| writer.string("decune-config-hash-v1"));
-        writer.field("resolved_config", |writer| {
-            write_resolved_config(writer, input);
-        });
-        writer.field("feature_locks", |writer| {
-            write_feature_locks(writer, &input.feature_locks);
-        });
-        writer.field("cli_flags", |writer| {
-            writer.map(input.cli_flags.iter(), |writer, value| {
-                writer.toml_value(value);
-            });
-        });
-        writer.field("internal_versions", |writer| {
-            writer.map(input.internal_versions.iter(), |writer, value| {
-                writer.string(value);
-            });
-        });
-        writer.field("build", |writer| match &input.build {
-            Some(build) => write_build_input(writer, build),
-            None => writer.none(),
-        });
-        writer.field("resolved_mounts", |writer| {
-            write_resolved_mounts(writer, &input.resolved_mounts);
-        });
-        writer.field("startup_command", |writer| match &input.startup_command {
-            Some(startup_command) => write_startup_command(writer, startup_command),
-            None => writer.none(),
-        });
-        writer.field("uid_gid_sync", |writer| match &input.uid_gid_sync {
-            Some(uid_gid_sync) => write_uid_gid_sync_input(writer, uid_gid_sync),
-            None => writer.none(),
-        });
-
-        sha256_hex(writer.finish().as_bytes())
-    }
-
     #[test]
     fn same_config_produces_same_hash() {
         let config = resolved_config(
             r#"
 version = 1
+[session]
 shell = "/bin/zsh"
 "#,
         );
@@ -1289,63 +1141,35 @@ shell = "/bin/zsh"
     }
 
     #[test]
-    fn empty_compose_file_inputs_preserve_legacy_non_compose_hash() {
-        let config = resolved_config(
-            r#"
-version = 1
-shell = "/bin/zsh"
-"#,
-        );
-        let input = ConfigHashInput::new(&config);
-
-        assert_eq!(
-            config_hash(&input),
-            legacy_hash_without_compose_files_field(&input)
-        );
+    fn equivalent_feature_references_do_not_change_hash() {
+        let hash = |id: &str| {
+            hash_for(&resolved_config(&format!(
+                "version = 1\n[features]\n'{id}' = {{}}"
+            )))
+        };
+        assert_eq!(hash("./features/tool"), hash("./features//./tool"));
+        assert_eq!(hash("ghcr.io/org/tool"), hash("ghcr.io/org/tool:latest"));
+        assert_ne!(hash("ghcr.io/org/tool:1"), hash("ghcr.io/org/tool:2"));
     }
 
     #[test]
-    fn scalar_change_changes_hash() {
+    fn session_shell_change_keeps_hash() {
         let bash = resolved_config(
             r#"
 version = 1
+[session]
 shell = "/bin/bash"
 "#,
         );
         let zsh = resolved_config(
             r#"
 version = 1
+[session]
 shell = "/bin/zsh"
 "#,
         );
 
-        assert_ne!(hash_for(&bash), hash_for(&zsh));
-    }
-
-    #[test]
-    fn open_browser_auto_forward_hashes_as_notify() {
-        let notify = resolved_config(
-            r#"
-version = 1
-
-[ports.auto]
-on_auto_forward = "notify"
-"#,
-        );
-        let open_browser = resolved_config(
-            r#"
-version = 1
-
-[ports.auto]
-on_auto_forward = "openBrowser"
-"#,
-        );
-
-        assert_eq!(
-            open_browser.ports.auto.on_auto_forward,
-            OnAutoForward::Notify
-        );
-        assert_eq!(hash_for(&notify), hash_for(&open_browser));
+        assert_eq!(hash_for(&bash), hash_for(&zsh));
     }
 
     #[test]
@@ -1355,7 +1179,7 @@ on_auto_forward = "openBrowser"
             r#"
 version = 1
 
-[[ports]]
+[[forward.manual]]
 container = 3000
 host = 3000
 label = "web"
@@ -1372,12 +1196,11 @@ label = "web"
             r#"
 version = 1
 
-[ports.auto]
-enabled = false
+[forward.auto]
+mode = "silent"
 min = 2000
 max = 9000
 ignore = [3000, 3001]
-on_auto_forward = "silent"
 "#,
         );
 
@@ -1470,46 +1293,6 @@ on_auto_forward = "silent"
     }
 
     #[test]
-    fn devcontainer_object_mount_hash_is_stable_by_key_order() {
-        let first = resolve_config(ConfigMergeInput {
-            devcontainer: Some(ConfigLayer {
-                devcontainer: Some(LayerDevcontainerMetadata {
-                    mounts: vec![LayerDevcontainerMount::Object(
-                        [
-                            ("type".to_owned(), serde_json::json!("bind")),
-                            ("source".to_owned(), serde_json::json!("/host")),
-                            ("target".to_owned(), serde_json::json!("/container")),
-                        ]
-                        .into(),
-                    )],
-                    ..LayerDevcontainerMetadata::default()
-                }),
-                ..ConfigLayer::default()
-            }),
-            ..ConfigMergeInput::default()
-        });
-        let second = resolve_config(ConfigMergeInput {
-            devcontainer: Some(ConfigLayer {
-                devcontainer: Some(LayerDevcontainerMetadata {
-                    mounts: vec![LayerDevcontainerMount::Object(
-                        [
-                            ("target".to_owned(), serde_json::json!("/container")),
-                            ("type".to_owned(), serde_json::json!("bind")),
-                            ("source".to_owned(), serde_json::json!("/host")),
-                        ]
-                        .into(),
-                    )],
-                    ..LayerDevcontainerMetadata::default()
-                }),
-                ..ConfigLayer::default()
-            }),
-            ..ConfigMergeInput::default()
-        });
-
-        assert_eq!(hash_for(&first), hash_for(&second));
-    }
-
-    #[test]
     fn feature_option_change_changes_hash() {
         let stable = resolved_config(
             r#"
@@ -1556,49 +1339,23 @@ version = "1"
     }
 
     #[test]
-    fn hook_shell_default_hashes_like_explicit_default() {
-        let implicit = resolved_config(
-            r#"
-version = 1
-
-[[hooks.before_post_create]]
-command = "scripts/setup.sh"
-"#,
+    fn hook_defaults_and_arguments_have_semantic_hashes() {
+        let hook = |body: &str| {
+            hash_for(&resolved_config(&format!(
+                "version = 1\n[[hooks.after_post_create]]\n{body}"
+            )))
+        };
+        let argv = hook("command = ['printf', 'two words']");
+        assert_eq!(
+            argv,
+            hook("command = ['printf', 'two words']\nwhere = 'container'\nuser = 'remote'")
         );
-        let explicit = resolved_config(
-            r#"
-version = 1
-
-[[hooks.before_post_create]]
-command = "scripts/setup.sh"
-shell = true
-"#,
+        assert_ne!(argv, hook("command = ['printf', 'two', 'words']"));
+        assert_ne!(argv, hook("command = 'printf two words'"));
+        assert_ne!(
+            argv,
+            hook("command = ['printf', 'two words']\nwhere = 'host'")
         );
-
-        assert_eq!(hash_for(&implicit), hash_for(&explicit));
-    }
-
-    #[test]
-    fn hook_args_shell_default_hashes_like_explicit_default() {
-        let implicit = resolved_config(
-            r#"
-version = 1
-
-[[hooks.before_post_create]]
-command = ["bash", "scripts/setup.sh"]
-"#,
-        );
-        let explicit = resolved_config(
-            r#"
-version = 1
-
-[[hooks.before_post_create]]
-command = ["bash", "scripts/setup.sh"]
-shell = false
-"#,
-        );
-
-        assert_eq!(hash_for(&implicit), hash_for(&explicit));
     }
 
     #[test]
@@ -1818,9 +1575,8 @@ shell = false
             r"
 version = 1
 
-[compose.published_ports]
-automatic_relocation = true
-warn_on_relocation = true
+[compose]
+relocate_ports = true
 ",
         );
 
@@ -1834,9 +1590,7 @@ warn_on_relocation = true
             r#"
 version = 1
 
-[compose.published_ports]
-
-[[compose.published_ports.mappings]]
+[[compose.published_ports]]
 service = "app"
 target = 502
 host = 1502
@@ -1847,9 +1601,7 @@ host_ip = "127.0.0.1"
             r#"
 version = 1
 
-[compose.published_ports]
-
-[[compose.published_ports.mappings]]
+[[compose.published_ports]]
 service = "app"
 target = 502
 host = 1502
@@ -1862,82 +1614,47 @@ host_ip = "0.0.0.0"
     }
 
     #[test]
-    fn compose_clone_isolation_enabled_changes_hash() {
-        let disabled = resolved_config("version = 1\n");
-        let enabled = resolved_config(
-            r"
-version = 1
-
-[compose.clone_isolation]
-enabled = true
-",
-        );
-
-        assert_ne!(hash_for(&disabled), hash_for(&enabled));
-    }
-
-    #[test]
-    fn disabled_compose_clone_isolation_settings_do_not_change_hash() {
+    fn compose_name_rewrite_policies_affect_hash_independently() {
         let baseline = resolved_config("version = 1\n");
-        let configured = resolved_config(
-            r#"
-version = 1
-
-[compose.clone_isolation]
-enabled = false
-
-[compose.clone_isolation.networks]
-relocation = true
-subnet_pool = "10.200.0.0/16"
-subnet_prefix = 24
-
-[compose.clone_isolation.names]
-rewrite_container_names = false
-rewrite_resource_names = false
-
-[[compose.clone_isolation.endpoints]]
-service = "app"
-env = "HOST_AGENT_ENDPOINT"
-value = "grpc://${decune.network.fixed_net.gateway}:50051"
-"#,
+        let container_names =
+            resolved_config("version = 1\n[compose]\nrewrite_container_names = true\n");
+        let resource_names =
+            resolved_config("version = 1\n[compose]\nrewrite_resource_names = true\n");
+        let explicit_defaults = resolved_config(
+            "version = 1\n[compose]\nrewrite_container_names = false\nrewrite_resource_names = false\n",
         );
-
-        assert_eq!(hash_for(&baseline), hash_for(&configured));
+        assert_ne!(hash_for(&baseline), hash_for(&container_names));
+        assert_ne!(hash_for(&baseline), hash_for(&resource_names));
+        assert_ne!(hash_for(&container_names), hash_for(&resource_names));
+        assert_eq!(hash_for(&baseline), hash_for(&explicit_defaults));
     }
 
     #[test]
-    fn enabled_compose_clone_isolation_settings_change_hash() {
-        let baseline = resolved_config(
-            r"
-version = 1
-
-[compose.clone_isolation]
-enabled = true
-",
+    fn compose_subnet_hash_uses_effective_pool_and_endpoint_template() {
+        let config = |pool: &str, endpoint: &str| {
+            resolved_config(&format!(
+                "version = 1\n[compose.subnets]\npool = {pool:?}\nprefix = 24\n[compose.subnets.endpoints.app]\nAGENT_ENDPOINT = {endpoint:?}\n"
+            ))
+        };
+        let first = config(
+            "10.200.0.0/16",
+            "http://${decune.network.appnet.gateway}:9000",
         );
-        let configured = resolved_config(
-            r#"
-version = 1
-
-[compose.clone_isolation]
-enabled = true
-
-[compose.clone_isolation.networks]
-relocation = true
-subnet_pool = "10.200.0.0/16"
-subnet_prefix = 24
-
-[compose.clone_isolation.names]
-rewrite_container_names = false
-
-[[compose.clone_isolation.endpoints]]
-service = "app"
-env = "HOST_AGENT_ENDPOINT"
-value = "grpc://${decune.network.fixed_net.gateway}:50051"
-"#,
+        let equivalent = config(
+            "10.200.1.9/16",
+            "http://${decune.network.appnet.gateway}:9000",
         );
-
-        assert_ne!(hash_for(&baseline), hash_for(&configured));
+        let different_pool = config(
+            "10.201.0.0/16",
+            "http://${decune.network.appnet.gateway}:9000",
+        );
+        let different_template = config(
+            "10.200.0.0/16",
+            "http://${decune.network.appnet.gateway}:9001",
+        );
+        assert_eq!(hash_for(&first), hash_for(&equivalent));
+        assert_ne!(hash_for(&first), hash_for(&different_pool));
+        assert_ne!(hash_for(&first), hash_for(&different_template));
     }
 
     #[test]
@@ -2466,47 +2183,39 @@ NPM_TOKEN = "${localEnv:SECOND_NPM_TOKEN}"
     }
 
     #[test]
-    fn credentials_change_changes_hash() {
-        let enabled = resolved_config(
-            r"
-version = 1
-
-[credentials.git]
-enabled = true
-",
+    fn hash_includes_effective_host_permissions() {
+        let hash = |settings: &str| {
+            let contents = format!("version = 1\n[host]\n{settings}");
+            let global = crate::config::load::parse_config_str(
+                &contents,
+                std::path::Path::new("config.toml"),
+                crate::config::path::ConfigPathOrigin::Global,
+                None,
+            )
+            .unwrap()
+            .layer;
+            hash_for(&resolve_config(ConfigMergeInput {
+                global: Some(global),
+                ..ConfigMergeInput::default()
+            }))
+        };
+        let off = hash_for(&ResolvedConfig::default());
+        assert_eq!(
+            off,
+            hash("git_user = false\ngit_https = 'off'\nssh_agent = 'off'\ngithub_cli = false")
         );
-        let disabled = resolved_config(
-            r"
-version = 1
-
-[credentials.git]
-enabled = false
-",
+        for permission in [
+            "git_user = true",
+            "git_https = 'read-only'",
+            "ssh_agent = 'auto'",
+            "github_cli = true",
+        ] {
+            assert_ne!(off, hash(permission));
+        }
+        assert_ne!(
+            hash("git_https = 'read-write'"),
+            hash("git_https = 'read-only'")
         );
-
-        assert_ne!(hash_for(&enabled), hash_for(&disabled));
-    }
-
-    #[test]
-    fn git_https_mode_change_changes_hash() {
-        let host_helper = resolved_config(
-            r#"
-version = 1
-
-[credentials.git]
-https = "host-helper"
-"#,
-        );
-        let read_only = resolved_config(
-            r#"
-version = 1
-
-[credentials.git]
-https = "host-helper-read-only"
-"#,
-        );
-
-        assert_ne!(hash_for(&host_helper), hash_for(&read_only));
     }
 
     #[test]
@@ -2515,72 +2224,24 @@ https = "host-helper-read-only"
             r"
 version = 1
 
-[container.cli]
-enabled = true
+[session]
+container_cli = true
 ",
         );
         let disabled = resolved_config(
             r"
 version = 1
 
-[container.cli]
-enabled = false
+[session]
+container_cli = false
 ",
         );
 
         assert_ne!(
-            enabled.container.cli.enabled,
-            disabled.container.cli.enabled
+            enabled.session.container_cli,
+            disabled.session.container_cli
         );
         assert_eq!(hash_for(&enabled), hash_for(&disabled));
-    }
-
-    #[test]
-    fn disabled_dotfile_tombstone_changes_hash() {
-        let enabled = resolve_config(ConfigMergeInput {
-            global: Some(ConfigLayer::from_raw_decune(
-                toml::from_str(
-                    r#"
-version = 1
-
-[[dotfiles]]
-source = "~/.config/gitconfig"
-target = ".config/${remoteUser}/gitconfig"
-"#,
-                )
-                .unwrap(),
-            )),
-            ..ConfigMergeInput::default()
-        });
-        let disabled = resolve_config(ConfigMergeInput {
-            global: Some(ConfigLayer::from_raw_decune(
-                toml::from_str(
-                    r#"
-version = 1
-
-[[dotfiles]]
-source = "~/.config/gitconfig"
-target = ".config/${remoteUser}/gitconfig"
-"#,
-                )
-                .unwrap(),
-            )),
-            project: Some(ConfigLayer::from_raw_decune(
-                toml::from_str(
-                    r#"
-version = 1
-
-[[dotfiles]]
-target = ".config/vscode/gitconfig"
-enabled = false
-"#,
-                )
-                .unwrap(),
-            )),
-            ..ConfigMergeInput::default()
-        });
-
-        assert_ne!(hash_for(&enabled), hash_for(&disabled));
     }
 
     #[test]

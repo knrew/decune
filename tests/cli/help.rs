@@ -189,6 +189,10 @@ fn up_and_rebuild_help_list_no_global_config() {
             .assert()
             .success()
             .stdout(predicate::str::contains("--no-global-config"))
+            .stdout(predicate::str::contains("host integration permissions"))
+            .stdout(predicate::str::contains("forward.manual"))
+            .stdout(predicate::str::contains("forward.auto.mode"))
+            .stdout(predicate::str::contains("compose.relocate_ports"))
             .stdout(predicate::str::contains(
                 "--automatic-published-port-relocation",
             ))

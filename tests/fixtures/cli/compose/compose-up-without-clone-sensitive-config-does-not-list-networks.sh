@@ -5,6 +5,10 @@ if [ "${1:-}" = compose ] && [ -n "${DECUNE_FAKE_COMPOSE_CAPABILITIES:-}" ]; the
   . "$DECUNE_FAKE_COMPOSE_CAPABILITIES"
 fi
 printf '%s\n' "$*" >>"$DECUNE_FAKE_COMMAND_LOG"
+if [ "$*" = 'ps --format {{.ID}}' ]; then
+  echo "docker ps must not list external port reservations without fixed TCP ports" >&2
+  exit 92
+fi
 if [ "${1:-}" = network ]; then
   echo "docker network ls should not run without clone-sensitive Compose config" >&2
   exit 92

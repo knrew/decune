@@ -503,6 +503,44 @@ mod tests {
     }
 
     #[test]
+    fn project_shell_changes_affect_build_inputs_only_if_sent_to_docker() {
+        let temp = tempdir("project-config-in-build");
+        let root = temp.path();
+        let devcontainer_file = root.join(".devcontainer/devcontainer.json");
+        let config = root.join(".decune/config.toml");
+        fs::create_dir_all(root.join(".devcontainer")).unwrap();
+        fs::create_dir_all(root.join(".decune")).unwrap();
+        fs::write(
+            root.join(".devcontainer/Dockerfile"),
+            "FROM alpine\nCOPY . /src\n",
+        )
+        .unwrap();
+        let build = LayerDevcontainerBuild {
+            dockerfile: "Dockerfile".to_owned(),
+            context: Some("..".to_owned()),
+            args: BTreeMap::default(),
+            options: Vec::new(),
+            target: None,
+            cache_from: Vec::new(),
+        };
+        for (ignore, same) in [("", false), (".decune/config.toml\n", true)] {
+            fs::write(root.join(".dockerignore"), ignore).unwrap();
+            let context = resolve_build_context(root, &devcontainer_file, &build).unwrap();
+            let digest = |shell: &str| {
+                fs::write(
+                    &config,
+                    format!("version = 1\n[session]\nshell = \"{shell}\"\n"),
+                )
+                .unwrap();
+                super::build_hash_input(&context)
+                    .unwrap()
+                    .context_content_hash
+            };
+            assert_eq!(digest("/bin/sh") == digest("/bin/bash"), same);
+        }
+    }
+
+    #[test]
     fn dockerfile_specific_ignore_file_changes_hash_input() {
         let temp = tempdir("hash-input-ignore-file-change");
         let root = temp.path();

@@ -1,607 +1,627 @@
-use std::{fs, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::Path,
+};
 
 use anyhow::{Result, anyhow};
+use toml::{Spanned, Value};
 
-use crate::{config::schema::RawDecuneConfig, error::ResultExt};
+use super::{
+    ConfigLayer,
+    layer::{
+        LayerDevcontainerMetadata, LayerDotfile, LayerFeature, LayerHook, LayerHooks, LayerMount,
+        MountSource, feature_merge_identity,
+    },
+    network::apply_network,
+    path::ConfigPathOrigin,
+    resolved::HostPermissions,
+    schema::{Access, Dotfile, Hooks, Mount, RawDecuneConfig, Setting},
+    types::{Command, DotfileConflict, HookLocation},
+};
+use crate::{devcontainer::features::parse_feature_ref_from_devcontainer_dir, error::ResultExt};
 
-const SUPPORTED_CONFIG_VERSION: u32 = 1;
+#[derive(Debug)]
+pub(crate) struct ConfigFile {
+    pub(crate) layer: ConfigLayer,
+    pub(crate) use_global_config: bool,
+}
 
-pub(crate) fn load_config_file(path: impl AsRef<Path>) -> Result<RawDecuneConfig> {
+pub(crate) fn load_config_file(
+    path: impl AsRef<Path>,
+    origin: ConfigPathOrigin,
+    primary: Option<&str>,
+) -> Result<ConfigFile> {
     let path = path.as_ref();
     let contents = match fs::read_to_string(path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(RawDecuneConfig::empty());
+            return Ok(ConfigFile {
+                layer: ConfigLayer::default(),
+                use_global_config: true,
+            });
         }
-        Err(error) => {
-            return Err(error).with_path_context("read decune config file", path);
-        }
+        Err(error) => return Err(error).with_path_context("read decune config file", path),
     };
-
-    parse_config_str(&contents, path)
+    parse_config_str(&contents, path, origin, primary)
 }
 
-fn parse_config_str(contents: &str, path: &Path) -> Result<RawDecuneConfig> {
-    let config = toml::from_str::<RawDecuneConfig>(contents)
-        .with_path_context("parse decune config file", path)?;
-
-    validate_version(&config, path)?;
-    Ok(config)
+struct Source<'a> {
+    path: &'a Path,
+    contents: &'a str,
+    origin: ConfigPathOrigin,
 }
 
-fn validate_version(config: &RawDecuneConfig, path: &Path) -> Result<()> {
-    match config.version {
-        Some(SUPPORTED_CONFIG_VERSION) => Ok(()),
-        Some(version) => Err(anyhow!(
-            "Unsupported decune config version {version} in {}; expected version {SUPPORTED_CONFIG_VERSION}",
-            path.display()
-        )),
-        None => Err(anyhow!(
-            "Missing required decune config version in {}",
-            path.display()
-        )),
+impl Source<'_> {
+    fn location(&self, offset: usize) -> String {
+        let before = self.contents.get(..offset).unwrap_or(self.contents);
+        let line = before.bytes().filter(|byte| *byte == b'\n').count() + 1;
+        let column = before
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .count()
+            + 1;
+        format!("{}:{line}:{column}", self.path.display())
+    }
+
+    fn error(&self, offset: usize, expected: &str) -> anyhow::Error {
+        anyhow!(
+            "Invalid decune config file {}: expected {expected}",
+            self.location(offset)
+        )
+    }
+
+    fn validate_source(&self, path: &str, offset: usize) -> Result<()> {
+        if path.is_empty()
+            || (self.origin == ConfigPathOrigin::Global
+                && !Path::new(path).is_absolute()
+                && path != "~"
+                && !path.starts_with("~/")
+                && !path.starts_with("${"))
+        {
+            return Err(self.error(
+                offset,
+                "a nonempty host path (absolute or under ~ in global config)",
+            ));
+        }
+        Ok(())
+    }
+
+    fn features(
+        &self,
+        entries: BTreeMap<String, Spanned<Setting<BTreeMap<String, Value>>>>,
+    ) -> Result<Vec<LayerFeature>> {
+        let mut seen = BTreeSet::new();
+        let mut features = Vec::new();
+        for (id, record) in entries {
+            let at = record.span().start;
+            let reference = parse_feature_ref_from_devcontainer_dir(&id, Path::new(".")).map_err(
+                |_invalid_reference| {
+                    self.error(
+                        at,
+                        "an OCI Feature reference or a ./ path inside the devcontainer directory",
+                    )
+                },
+            )?;
+            let mut feature = LayerFeature::new(id);
+            let identity = match record.into_inner() {
+                Setting::Remove => {
+                    if !feature.id.starts_with("./") && reference.canonical_id() != feature.id {
+                        return Err(self.error(
+                            at,
+                            "a lowercase canonical Feature ID without a tag or digest for removal",
+                        ));
+                    }
+                    feature.enabled = false;
+                    feature.canonical_id.clone()
+                }
+                Setting::Set(options) => {
+                    if options
+                        .values()
+                        .any(|v| !matches!(v, Value::String(_) | Value::Boolean(_)))
+                    {
+                        return Err(self.error(at, "string or boolean Feature options"));
+                    }
+                    feature.options = options;
+                    feature_merge_identity(&feature.id)
+                }
+            };
+            if !seen.insert(identity) {
+                return Err(self.error(at, "distinct normalized Feature references"));
+            }
+            features.push(feature);
+        }
+        Ok(features)
+    }
+
+    fn dotfile(
+        &self,
+        (target, record): (String, Spanned<Setting<Dotfile>>),
+    ) -> Result<LayerDotfile> {
+        let at = record.span().start;
+        if target.is_empty()
+            || target.starts_with('/')
+            || target.split('/').any(|part| part == "..")
+        {
+            return Err(self.error(at, "a home-relative dotfile target without .."));
+        }
+        let value = match record.into_inner() {
+            Setting::Remove => {
+                return Ok(LayerDotfile {
+                    source: None,
+                    target,
+                    read_only: true,
+                    resolve_symlink: true,
+                    on_conflict: DotfileConflict::default(),
+                    origin: self.origin.at(self.location(at)),
+                });
+            }
+            Setting::Set(value) => value,
+        };
+        self.validate_source(&value.source, at)?;
+        Ok(LayerDotfile {
+            source: Some(value.source),
+            target,
+            read_only: !matches!(value.access, Some(Access::Rw)),
+            resolve_symlink: value.resolve_symlink.unwrap_or(true),
+            on_conflict: value.on_conflict,
+            origin: self.origin.at(self.location(at)),
+        })
+    }
+
+    fn mount(&self, (target, record): (String, Spanned<Setting<Mount>>)) -> Result<LayerMount> {
+        let at = record.span().start;
+        if !target.starts_with('/') && !target.starts_with("${") {
+            return Err(self.error(at, "an absolute mount target"));
+        }
+        let (kind, read_only) = match record.into_inner() {
+            Setting::Remove => (None, false),
+            Setting::Set(Mount::Bind {
+                bind,
+                access,
+                create_dir,
+                resolve_symlink,
+            }) => {
+                self.validate_source(&bind, at)?;
+                (
+                    Some(MountSource::Bind {
+                        source: bind,
+                        create_dir: create_dir.unwrap_or(false),
+                        resolve_symlink: resolve_symlink.unwrap_or(true),
+                    }),
+                    !matches!(access, Some(Access::Rw)),
+                )
+            }
+            Setting::Set(Mount::Volume { volume, access }) if !volume.is_empty() => (
+                Some(MountSource::Volume(Some(volume))),
+                matches!(access, Some(Access::Ro)),
+            ),
+            Setting::Set(Mount::Anonymous {
+                anonymous: true,
+                access,
+            }) => (
+                Some(MountSource::Volume(None)),
+                matches!(access, Some(Access::Ro)),
+            ),
+            Setting::Set(_) => {
+                return Err(self.error(at, "a nonempty volume name or anonymous = true"));
+            }
+        };
+        Ok(LayerMount {
+            target,
+            origin: self.origin.at(self.location(at)),
+            kind,
+            read_only,
+        })
+    }
+
+    fn hooks(
+        &self,
+        entries: Vec<Spanned<LayerHook>>,
+        default: HookLocation,
+    ) -> Result<Vec<LayerHook>> {
+        entries
+            .into_iter()
+            .map(|entry| {
+                let at = entry.span().start;
+                let mut hook = entry.into_inner();
+                let empty = match &hook.command {
+                    Command::Shell(command) => command.trim().is_empty(),
+                    Command::Args(args) => args.first().is_none_or(|arg| arg.trim().is_empty()),
+                };
+                if empty {
+                    return Err(self.error(
+                        at,
+                        "a nonempty hook command string or argv starting with a program name",
+                    ));
+                }
+                let location = hook.location.unwrap_or(default);
+                if default == HookLocation::Host && location != HookLocation::Host {
+                    return Err(self.error(at, "where = 'host' for initialize hooks"));
+                }
+                if location == HookLocation::Host && hook.user.is_some() {
+                    return Err(self.error(at, "a host hook without user"));
+                }
+                if location == HookLocation::Container
+                    && (hook
+                        .user
+                        .as_ref()
+                        .is_some_and(|user| user.trim().is_empty())
+                        || hook
+                            .workdir
+                            .as_ref()
+                            .is_some_and(|dir| !dir.starts_with('/')))
+                {
+                    return Err(self.error(
+                        at,
+                        "a nonempty container user and an absolute container workdir",
+                    ));
+                }
+                hook.location = hook.location.filter(|location| *location != default);
+                hook.user = hook.user.filter(|user| user != "remote");
+                Ok(hook)
+            })
+            .collect()
+    }
+
+    fn hook_stages(&self, hooks: Hooks) -> Result<LayerHooks> {
+        use HookLocation::{Container, Host};
+        Ok(LayerHooks {
+            before_initialize: self.hooks(hooks.before_initialize, Host)?,
+            after_initialize: self.hooks(hooks.after_initialize, Host)?,
+            before_on_create: self.hooks(hooks.before_on_create, Container)?,
+            after_on_create: self.hooks(hooks.after_on_create, Container)?,
+            before_update_content: self.hooks(hooks.before_update_content, Container)?,
+            after_update_content: self.hooks(hooks.after_update_content, Container)?,
+            before_post_create: self.hooks(hooks.before_post_create, Container)?,
+            after_post_create: self.hooks(hooks.after_post_create, Container)?,
+            before_post_start: self.hooks(hooks.before_post_start, Container)?,
+            after_post_start: self.hooks(hooks.after_post_start, Container)?,
+            before_post_attach: self.hooks(hooks.before_post_attach, Container)?,
+            after_post_attach: self.hooks(hooks.after_post_attach, Container)?,
+        })
+    }
+}
+
+pub(super) fn parse_config_str(
+    contents: &str,
+    path: &Path,
+    origin: ConfigPathOrigin,
+    primary: Option<&str>,
+) -> Result<ConfigFile> {
+    let source = Source {
+        path,
+        contents,
+        origin,
+    };
+    let raw: RawDecuneConfig = toml::from_str(contents).map_err(|error: toml::de::Error| {
+        let at = error.span().map_or(0, |span| span.start);
+        source.error(at, expected_format(error.message()))
+    })?;
+    if raw.version.get_ref().as_integer() != Some(1) {
+        return Err(source.error(raw.version.span().start, "version = 1 (integer)"));
+    }
+    if origin == ConfigPathOrigin::Global
+        && let Some(setting) = &raw.use_global_config
+    {
+        return Err(source.error(
+            setting.span().start,
+            "use_global_config only in project config",
+        ));
+    }
+    let host = raw
+        .host
+        .map(|record| {
+            let at = record.span().start;
+            match (origin, record.into_inner()) {
+                (ConfigPathOrigin::Global, Setting::Set(host)) => Ok(HostPermissions {
+                    git_user: host.git_user,
+                    git_https: host.git_https,
+                    ssh_agent: host.ssh_agent,
+                    github_cli: host.github_cli,
+                }),
+                (ConfigPathOrigin::Project, Setting::Remove) => Ok(HostPermissions::default()),
+                (ConfigPathOrigin::Project, _) => {
+                    Err(source.error(at, "host = false in project config"))
+                }
+                (ConfigPathOrigin::Global, _) => {
+                    Err(source.error(at, "a [host] table in global config"))
+                }
+            }
+        })
+        .transpose()?;
+    let shell = raw
+        .session
+        .shell
+        .map(|record| {
+            let at = record.span().start;
+            match record.into_inner() {
+                Setting::Set(value) if value.trim().is_empty() => {
+                    Err(source.error(at, "a nonempty session.shell or false"))
+                }
+                Setting::Set(value) => Ok(Setting::Set(value.trim().to_owned())),
+                Setting::Remove => Ok(Setting::Remove),
+            }
+        })
+        .transpose()?;
+    let mut layer = ConfigLayer {
+        shell,
+        features: source.features(raw.features)?,
+        dotfiles: raw
+            .dotfiles
+            .into_iter()
+            .map(|entry| source.dotfile(entry))
+            .collect::<Result<_>>()?,
+        mounts: raw
+            .mounts
+            .into_iter()
+            .map(|entry| source.mount(entry))
+            .collect::<Result<_>>()?,
+        container_cli: raw.session.container_cli,
+        devcontainer: Some(LayerDevcontainerMetadata {
+            container_env: raw.container_env,
+            remote_env: raw.remote_env,
+            ..LayerDevcontainerMetadata::default()
+        }),
+        host,
+        hooks: source.hook_stages(raw.hooks)?,
+        ..ConfigLayer::default()
+    };
+    apply_network(&mut layer, raw.forward, raw.compose, origin, primary)
+        .map_err(|error| source.error(error.span.map_or(0, |span| span.start), error.expected))?;
+    Ok(ConfigFile {
+        layer,
+        use_global_config: raw.use_global_config.is_none_or(Spanned::into_inner),
+    })
+}
+
+fn expected_format(message: &str) -> &'static str {
+    if message.starts_with("missing field `version`") {
+        "version = 1 (integer)"
+    } else if message.starts_with("unknown field") {
+        "a supported decune config key at this location"
+    } else if message.starts_with("duplicate key") {
+        "each key only once"
+    } else if message.ends_with("`off`, `read-only`, `read-write`") {
+        "git_https set to off, read-only or read-write"
+    } else if message.ends_with("`off`, `auto`, `required`") {
+        "ssh_agent set to off, auto or required"
+    } else if message.ends_with("`notify`, `silent`, `ignore`, `off`") {
+        "forward.auto.mode set to notify, silent, ignore or off"
+    } else if message.ends_with("`fail`, `replace-symlink`, `backup`") {
+        "on_conflict set to fail, replace-symlink or backup"
+    } else if message.ends_with("`ro` or `rw`") {
+        "access set to ro or rw"
+    } else if message.ends_with("a shell command string or an array of arguments")
+        || message.starts_with("missing field `command`")
+    {
+        "a shell command string or an array of arguments"
+    } else if message.ends_with("a mount with exactly one of bind, volume or anonymous = true") {
+        "a mount with exactly one of bind, volume or anonymous = true"
+    } else if message.ends_with("a setting or false") {
+        "a valid setting or false to remove it"
+    } else if message.contains("expected a nonzero u16")
+        || message.contains("expected a nonzero 16-bit unsigned integer")
+    {
+        "a port number from 1 to 65535"
+    } else if message.ends_with("expected a string") {
+        "a string"
+    } else if message.ends_with("expected a boolean") || message.ends_with("expected a bool") {
+        "a boolean"
+    } else {
+        "valid TOML with version = 1 and the documented field types"
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
-    use crate::config::{
-        ConfigLayer, ConfigMergeInput, resolve_config,
-        resolved::ResolvedConfig,
-        schema::{
-            RawCommand, RawDotfileConflict, RawGitHttpsMode, RawGithubCredentialsMode,
-            RawHookLocation, RawMountType, RawOnAutoForward, RawPortProtocol, RawSshAgentMode,
-        },
-    };
-
     use super::*;
-
-    fn config_path(name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-        let temp = tempfile::Builder::new()
-            .prefix("decune-config-load-")
-            .tempdir()
-            .unwrap();
-        let path = temp.path().join(format!("{name}.toml"));
-        (temp, path)
-    }
-
-    const SPEC_EXAMPLE_CONFIG: &str = r#"
-version = 1
-use_global_config = false
-shell = "/bin/zsh"
-
-[container_env]
-APP_ENV = "development"
-API_TOKEN = "${localEnv:DECUNE_API_TOKEN}"
-
-[remote_env]
-EDITOR = "nvim"
-PATH = "${containerEnv:PATH}:/workspace/bin"
-
-[features."ghcr.io/devcontainers/features/github-cli:1"]
-version = "latest"
-
-[features."ghcr.io/duduribeiro/devcontainer-features/neovim:1"]
-version = "nightly"
-
-[[dotfiles]]
-source = "~/.config/nvim"
-target = ".config/nvim"
-read_only = true
-resolve_symlink = true
-on_conflict = "replace-symlink"
-
-[[mounts]]
-source = "~/work"
-target = "/workspaces/work"
-type = "bind"
-read_only = false
-resolve_symlink = true
-create = false
-
-[[ports]]
-container = 3000
-host = 3000
-host_ip = "127.0.0.1"
-protocol = "tcp"
-require_local = false
-label = "web"
-
-[ports.auto]
-enabled = true
-min = 1024
-max = 32768
-ignore = [22, 2375, 2376]
-on_auto_forward = "notify"
-
-[compose.published_ports]
-automatic_relocation = true
-warn_on_relocation = true
-
-[compose.clone_isolation]
-enabled = true
-
-[compose.clone_isolation.networks]
-relocation = true
-subnet_pool = "10.200.0.0/16"
-subnet_prefix = 24
-
-[compose.clone_isolation.names]
-rewrite_container_names = true
-rewrite_resource_names = true
-
-[[compose.clone_isolation.endpoints]]
-service = "app"
-env = "HOST_AGENT_ENDPOINT"
-value = "grpc://${decune.network.fixed_net.gateway}:50051"
-
-[container.cli]
-enabled = true
-
-[credentials.git]
-enabled = true
-copy_user = true
-copy_global_config = false
-https = "host-helper"
-ssh_agent = "auto"
-
-[credentials.github]
-enabled = true
-mode = "gh-token-file"
-install_feature_if_missing = true
-
-[[hooks.before_post_create]]
-command = "scripts/before-post-create.sh"
-where = "container"
-user = "remote"
-shell = true
-
-[[hooks.after_post_start]]
-command = ["bash", "scripts/after-start.sh"]
-where = "container"
-user = "remote"
-shell = false
-"#;
+    use crate::config::{ConfigMergeInput, resolve_config, types::GitHttpsMode};
+    use ConfigPathOrigin::{Global, Project};
 
     #[test]
-    fn missing_file_loads_empty_config() {
-        let (_temp, path) = config_path("missing");
-
-        let config = load_config_file(&path).unwrap();
-
-        assert_eq!(config, RawDecuneConfig::empty());
-        let resolved = resolve_config(ConfigMergeInput {
-            project: Some(ConfigLayer::from_raw_decune(config)),
+    fn documented_configurations_load() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/config");
+        let global = load_config_file(root.join("global/config.toml"), Global, None).unwrap();
+        let project = load_config_file(root.join("project/config.toml"), Project, None).unwrap();
+        let config = resolve_config(ConfigMergeInput {
+            global: Some(global.layer),
+            project: Some(project.layer),
             ..Default::default()
         });
-        assert_eq!(resolved, ResolvedConfig::default());
-    }
-
-    #[test]
-    fn existing_empty_file_requires_version() {
-        let (_temp, path) = config_path("empty");
-        fs::write(&path, "").unwrap();
-
-        let error = load_config_file(&path).unwrap_err();
-
-        assert!(
-            error
-                .to_string()
-                .contains("Missing required decune config version")
-        );
-        assert!(error.to_string().contains(&path.display().to_string()));
-    }
-
-    #[test]
-    fn unsupported_version_is_rejected() {
-        let (_temp, path) = config_path("version");
-        fs::write(&path, "version = 2\n").unwrap();
-
-        let error = load_config_file(&path).unwrap_err();
-
-        assert!(
-            error
-                .to_string()
-                .contains("Unsupported decune config version 2")
-        );
-        assert!(error.to_string().contains(&path.display().to_string()));
-    }
-
-    #[test]
-    fn parse_error_includes_path() {
-        let (_temp, path) = config_path("parse-error");
-        fs::write(&path, "version = 1\nshelll = '/bin/zsh'\n").unwrap();
-
-        let error = load_config_file(&path).unwrap_err();
-        let message = format!("{error:#}");
-
-        assert!(message.contains("Failed to parse decune config file"));
-        assert!(message.contains(&path.display().to_string()));
-    }
-
-    #[test]
-    fn top_level_typo_key_is_rejected_with_key_and_path() {
-        let (_temp, path) = config_path("top-level-typo");
-        fs::write(&path, "version = 1\nshelll = '/bin/zsh'\n").unwrap();
-
-        let error = load_config_file(&path).unwrap_err();
-        let message = format!("{error:#}");
-
-        assert!(message.contains("Failed to parse decune config file"));
-        assert!(message.contains(&path.display().to_string()));
-        assert!(message.contains("shelll"));
-    }
-
-    #[test]
-    fn spec_example_is_loaded() {
-        let (_temp, path) = config_path("spec-example");
-        fs::write(&path, SPEC_EXAMPLE_CONFIG).unwrap();
-
-        let config = load_config_file(&path).unwrap();
-
-        assert_spec_example_top_level(&config);
-        assert_spec_example_env(&config);
-        assert_spec_example_features(&config);
-        assert_spec_example_dotfiles(&config);
-        assert_spec_example_mounts(&config);
-        assert_spec_example_ports(&config);
-        assert_spec_example_compose(&config);
-        assert!(config.container.cli.enabled.unwrap());
-        assert_spec_example_credentials(&config);
-        assert_spec_example_hooks(&config);
-    }
-
-    fn assert_spec_example_top_level(config: &RawDecuneConfig) {
-        assert_eq!(config.version, Some(1));
-        assert_eq!(config.use_global_config, Some(false));
-        assert_eq!(config.shell.as_deref(), Some("/bin/zsh"));
-    }
-
-    fn assert_spec_example_env(config: &RawDecuneConfig) {
+        assert!(config.host.git_user);
+        assert_eq!(config.host.git_https, GitHttpsMode::ReadOnly);
+        assert!(!config.host.github_cli);
+        assert_eq!(config.session.shell.as_deref(), Some("/bin/zsh"));
+        assert_eq!(config.devcontainer.container_env["APP_ENV"], "development");
+        assert_eq!(config.devcontainer.remote_env["EDITOR"], "nvim");
         assert_eq!(
-            config.container_env.get("APP_ENV").map(String::as_str),
-            Some("development")
+            config.devcontainer.remote_env["PATH"],
+            "${containerEnv:PATH}:/workspace/bin"
         );
         assert_eq!(
-            config.container_env.get("API_TOKEN").map(String::as_str),
-            Some("${localEnv:DECUNE_API_TOKEN}")
+            config.features[0].id,
+            "ghcr.io/devcontainers/features/github-cli:1"
         );
+        assert_eq!(config.ports.entries[0].host, Some(8080));
+        assert_eq!(config.ports.auto.ignore, [5432]);
         assert_eq!(
-            config.remote_env.get("EDITOR").map(String::as_str),
-            Some("nvim")
+            config.hooks.after_post_create[0].command,
+            Command::Args(vec!["./scripts/setup.sh".into(), "two words".into()])
         );
+        let compose =
+            load_config_file(root.join("compose/config.toml"), Project, Some("app")).unwrap();
+        let config = resolve_config(ConfigMergeInput {
+            project: Some(compose.layer),
+            ..Default::default()
+        });
+        config.validate().unwrap();
+        assert!(config.compose.published_ports.automatic_relocation);
+        assert_eq!(config.compose.published_ports.mappings[0].host, 1502);
         assert_eq!(
-            config.remote_env.get("PATH").map(String::as_str),
-            Some("${containerEnv:PATH}:/workspace/bin")
-        );
-    }
-
-    fn assert_spec_example_features(config: &RawDecuneConfig) {
-        assert_eq!(config.features.len(), 2);
-        assert_eq!(
-            config.features["ghcr.io/devcontainers/features/github-cli:1"]
-                .options
-                .get("version")
-                .and_then(|value| value.as_str()),
-            Some("latest")
-        );
-    }
-
-    fn assert_spec_example_dotfiles(config: &RawDecuneConfig) {
-        assert_eq!(config.dotfiles.len(), 1);
-        let dotfile = &config.dotfiles[0];
-        assert_eq!(dotfile.source.as_deref(), Some("~/.config/nvim"));
-        assert_eq!(dotfile.target, ".config/nvim");
-        assert_eq!(dotfile.read_only, Some(true));
-        assert_eq!(dotfile.resolve_symlink, Some(true));
-        assert_eq!(
-            dotfile.on_conflict,
-            Some(RawDotfileConflict::ReplaceSymlink)
-        );
-    }
-
-    fn assert_spec_example_mounts(config: &RawDecuneConfig) {
-        assert_eq!(config.mounts.len(), 1);
-        let mount = &config.mounts[0];
-        assert_eq!(mount.source.as_deref(), Some("~/work"));
-        assert_eq!(mount.target, "/workspaces/work");
-        assert_eq!(mount.mount_type, Some(RawMountType::Bind));
-        assert_eq!(mount.read_only, Some(false));
-        assert_eq!(mount.resolve_symlink, Some(true));
-        assert_eq!(mount.create, None);
-    }
-
-    fn assert_spec_example_ports(config: &RawDecuneConfig) {
-        assert_eq!(config.ports.entries.len(), 1);
-        let port = &config.ports.entries[0];
-        assert_eq!(port.container, 3000);
-        assert_eq!(port.host, Some(3000));
-        assert_eq!(port.host_ip.as_deref(), Some("127.0.0.1"));
-        assert_eq!(port.protocol, Some(RawPortProtocol::Tcp));
-        assert_eq!(port.require_local, Some(false));
-        assert_eq!(port.label.as_deref(), Some("web"));
-        let auto = config.ports.auto.as_ref().unwrap();
-        assert_eq!(auto.enabled, Some(true));
-        assert_eq!(auto.min, Some(1024));
-        assert_eq!(auto.max, Some(32768));
-        assert_eq!(auto.ignore.as_deref(), Some([22, 2375, 2376].as_slice()));
-        assert_eq!(auto.on_auto_forward, Some(RawOnAutoForward::Notify));
-    }
-
-    fn assert_spec_example_compose(config: &RawDecuneConfig) {
-        let published_ports = config.compose.published_ports.as_ref().unwrap();
-        assert_eq!(published_ports.automatic_relocation, Some(true));
-        assert_eq!(published_ports.warn_on_relocation, Some(true));
-        let clone_isolation = config.compose.clone_isolation.as_ref().unwrap();
-        assert_eq!(clone_isolation.enabled, Some(true));
-        let networks = clone_isolation.networks.as_ref().unwrap();
-        assert_eq!(networks.relocation, Some(true));
-        assert_eq!(networks.subnet_pool.as_deref(), Some("10.200.0.0/16"));
-        assert_eq!(networks.subnet_prefix, Some(24));
-        let names = clone_isolation.names.as_ref().unwrap();
-        assert_eq!(names.rewrite_container_names, Some(true));
-        assert_eq!(names.rewrite_resource_names, Some(true));
-        assert_eq!(clone_isolation.endpoints.len(), 1);
-        assert_eq!(clone_isolation.endpoints[0].service, "app");
-    }
-
-    fn assert_spec_example_credentials(config: &RawDecuneConfig) {
-        let git = config.credentials.git.as_ref().unwrap();
-        assert_eq!(git.enabled, Some(true));
-        assert_eq!(git.copy_user, Some(true));
-        assert_eq!(git.copy_global_config, Some(false));
-        assert_eq!(git.https, Some(RawGitHttpsMode::HostHelper));
-        assert_eq!(git.ssh_agent, Some(RawSshAgentMode::Auto));
-        let github = config.credentials.github.as_ref().unwrap();
-        assert_eq!(github.enabled, Some(true));
-        assert_eq!(github.mode, Some(RawGithubCredentialsMode::GhTokenFile));
-        assert_eq!(github.install_feature_if_missing, Some(true));
-    }
-
-    fn assert_spec_example_hooks(config: &RawDecuneConfig) {
-        assert_eq!(config.hooks.before_post_create.len(), 1);
-        let before_post_create = &config.hooks.before_post_create[0];
-        assert_eq!(
-            before_post_create.command,
-            RawCommand::Shell("scripts/before-post-create.sh".to_owned())
-        );
-        assert_eq!(
-            before_post_create.location,
-            Some(RawHookLocation::Container)
-        );
-        assert_eq!(before_post_create.user.as_deref(), Some("remote"));
-        assert_eq!(before_post_create.shell, Some(true));
-        assert_eq!(config.hooks.after_post_start.len(), 1);
-        assert_eq!(
-            config.hooks.after_post_start[0].command,
-            RawCommand::Args(vec!["bash".to_owned(), "scripts/after-start.sh".to_owned()])
+            config.compose.clone_isolation.endpoints[0].env,
+            "AGENT_ENDPOINT"
         );
     }
 
     #[test]
-    fn git_https_host_helper_read_only_is_accepted() {
-        let (_temp, path) = config_path("git-read-only");
-        fs::write(
-            &path,
-            r#"
-version = 1
-
-[credentials.git]
-https = "host-helper-read-only"
-"#,
-        )
-        .unwrap();
-
-        let config = load_config_file(&path).unwrap();
-
-        assert_eq!(
-            config.credentials.git.unwrap().https,
-            Some(RawGitHttpsMode::HostHelperReadOnly)
-        );
-    }
-
-    #[test]
-    fn enabled_dotfile_requires_source() {
-        let (_temp, path) = config_path("dotfile-requires-source");
-        fs::write(
-            &path,
-            r#"
-version = 1
-
-[[dotfiles]]
-target = ".config/nvim"
-"#,
-        )
-        .unwrap();
-
-        let error = load_config_file(&path).unwrap_err();
-        let message = format!("{error:#}");
-
-        assert!(message.contains("Failed to parse decune config file"));
-        assert!(message.contains("source"));
-    }
-
-    #[test]
-    fn enabled_mount_requires_type() {
-        let (_temp, path) = config_path("mount-requires-type");
-        fs::write(
-            &path,
-            r#"
-version = 1
-
-[[mounts]]
-source = "/tmp/work"
-target = "/work"
-"#,
-        )
-        .unwrap();
-
-        let error = load_config_file(&path).unwrap_err();
-        let message = format!("{error:#}");
-
-        assert!(message.contains("Failed to parse decune config file"));
-        assert!(message.contains("type"));
-    }
-
-    #[test]
-    fn enabled_bind_mount_requires_source() {
-        let (_temp, path) = config_path("bind-mount-requires-source");
-        fs::write(
-            &path,
-            r#"
-version = 1
-
-[[mounts]]
-target = "/work"
-type = "bind"
-"#,
-        )
-        .unwrap();
-
-        let error = load_config_file(&path).unwrap_err();
-        let message = format!("{error:#}");
-
-        assert!(message.contains("Failed to parse decune config file"));
-        assert!(message.contains("source"));
-    }
-
-    #[test]
-    fn nested_typo_key_is_rejected() {
-        let (_temp, path) = config_path("nested-typo");
-        fs::write(
-            &path,
-            r#"
-version = 1
-
-[[dotfiles]]
-source = "~/.config/nvim"
-target = ".config/nvim"
-read_olny = true
-"#,
-        )
-        .unwrap();
-
-        let error = load_config_file(&path).unwrap_err();
-        let message = format!("{error:#}");
-
-        assert!(message.contains("Failed to parse decune config file"));
-        assert!(message.contains("read_olny"));
-    }
-
-    #[test]
-    fn non_string_environment_value_is_rejected_with_key_and_path() {
-        let (_temp, path) = config_path("non-string-environment");
-        fs::write(
-            &path,
-            r"
-version = 1
-
-[container_env]
-PORT = 3000
-",
-        )
-        .unwrap();
-
-        let error = load_config_file(&path).unwrap_err();
-        let message = format!("{error:#}");
-
-        assert!(message.contains("Failed to parse decune config file"));
-        assert!(message.contains(&path.display().to_string()));
-        assert!(message.contains("PORT"));
-    }
-
-    #[test]
-    fn environment_table_aliases_are_rejected_with_key_and_path() {
-        for (name, contents, key) in [
-            (
-                "camel-case-container-env",
-                "version = 1\n\n[containerEnv]\nAPP_ENV = \"development\"\n",
-                "containerEnv",
-            ),
-            (
-                "camel-case-remote-env",
-                "version = 1\n\n[remoteEnv]\nEDITOR = \"nvim\"\n",
-                "remoteEnv",
-            ),
-            (
-                "nested-container-env",
-                "version = 1\n\n[env.container]\nAPP_ENV = \"development\"\n",
-                "env",
-            ),
-            (
-                "nested-remote-env",
-                "version = 1\n\n[env.remote]\nEDITOR = \"nvim\"\n",
-                "env",
-            ),
-        ] {
-            let (_temp, path) = config_path(name);
-            fs::write(&path, contents).unwrap();
-
-            let error = load_config_file(&path).unwrap_err();
-            let message = format!("{error:#}");
-
-            assert!(message.contains("Failed to parse decune config file"));
-            assert!(message.contains(&path.display().to_string()));
-            assert!(message.contains(key));
+    fn missing_file_inherits_without_granting_permissions() {
+        let directory = tempfile::tempdir().unwrap();
+        for origin in [Project, Global] {
+            let file =
+                load_config_file(directory.path().join("config.toml"), origin, None).unwrap();
+            assert!(file.use_global_config);
+            assert_eq!(file.layer, ConfigLayer::default());
         }
     }
 
     #[test]
-    fn nested_credentials_typo_key_is_rejected() {
-        let (_temp, path) = config_path("nested-credentials-typo");
-        fs::write(
-            &path,
-            r"
-version = 1
-
-[credentials.git]
-copy_usr = true
-",
-        )
-        .unwrap();
-
-        let error = load_config_file(&path).unwrap_err();
-        let message = format!("{error:#}");
-
-        assert!(message.contains("Failed to parse decune config file"));
-        assert!(message.contains("copy_usr"));
+    fn rejects_invalid_input_without_echoing_source() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        for input in [
+            "",
+            "version = 0",
+            "version = 2",
+            "version = '1'",
+            "version = 1.0",
+            "version = true",
+            "version = [ 'private-marker'",
+            "version = 1\nunknown = 'private-marker'",
+            "version = 1\n[container_env]\nKEY = ['private-marker']",
+            "version = 1\n[remote_env]\nKEY = 1234",
+            "version = 1\n[host]\ngit_https = 'private-marker'",
+            "version = 1\n[session]\nunknown = 'private-marker'",
+            "version = 1\n[[hooks.before_initialize]]\ncommand = 'private-marker'\nextra = true",
+        ] {
+            fs::write(&path, input).unwrap();
+            let error = load_config_file(&path, Global, None).unwrap_err();
+            let message = format!("{error:#}");
+            assert!(
+                message.contains(&format!("{}:", path.display())),
+                "{message}"
+            );
+            assert!(message.contains("expected"), "{message}");
+            assert!(
+                !message.contains("private-marker")
+                    && !message.contains("1234")
+                    && !message.contains('\n'),
+                "{message}"
+            );
+        }
     }
 
     #[test]
-    fn nested_hook_typo_key_is_rejected() {
-        let (_temp, path) = config_path("nested-hook-typo");
-        fs::write(
-            &path,
-            r#"
-version = 1
-
-[[hooks.before_post_create]]
-command = "setup.sh"
-wrkdir = "/work"
-"#,
-        )
-        .unwrap();
-
-        let error = load_config_file(&path).unwrap_err();
-        let message = format!("{error:#}");
-
-        assert!(message.contains("Failed to parse decune config file"));
-        assert!(message.contains("wrkdir"));
+    fn host_and_hook_diagnostics_name_the_expected_field_format() {
+        for (input, expected) in [
+            (
+                "[host]\ngit_https = 'private-marker'",
+                "off, read-only or read-write",
+            ),
+            (
+                "[host]\nssh_agent = 'private-marker'",
+                "off, auto or required",
+            ),
+            ("[host]\ngithub_cli = 'private-marker'", "a boolean"),
+            (
+                "[[hooks.before_initialize]]\ncommand = ['private-marker', 1]",
+                "a shell command string or an array of arguments",
+            ),
+        ] {
+            let message = parse_config_str(
+                &format!("version = 1\n{input}"),
+                Path::new("config.toml"),
+                Global,
+                None,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(message.contains("config.toml:3:"), "{message}");
+            assert!(message.contains(expected), "{message}");
+            assert!(!message.contains("private-marker"), "{message}");
+        }
     }
 
     #[test]
-    fn global_and_project_paths_are_loaded_independently() {
-        let (_global_temp, global_path) = config_path("global");
-        let (_project_temp, project_path) = config_path("project");
-        fs::write(&global_path, "version = 1\nshell = '/bin/bash'\n").unwrap();
-        fs::write(&project_path, "version = 1\nshell = '/bin/zsh'\n").unwrap();
+    fn version_diagnostic_names_the_required_integer_even_for_other_toml_types() {
+        for input in [
+            "version = true",
+            "version = 'private-marker'",
+            "version = 1.0",
+        ] {
+            let message = parse_config_str(input, Path::new("config.toml"), Project, None)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                message.contains("config.toml:1:11: expected version = 1 (integer)"),
+                "{message}"
+            );
+            assert!(!message.contains("private-marker"));
+        }
+    }
 
-        let global = load_config_file(&global_path).unwrap();
-        let project = load_config_file(&project_path).unwrap();
-
-        assert_eq!(global.shell.as_deref(), Some("/bin/bash"));
-        assert_eq!(project.shell.as_deref(), Some("/bin/zsh"));
+    #[test]
+    fn invalid_placement_and_conflicts_are_rejected_before_execution() {
+        let path = Path::new("config.toml");
+        for (origin, body) in [
+            (Project, "host = true"),
+            (Project, "[host]"),
+            (Project, "[host]\ngit_user = false"),
+            (Global, "host = false"),
+            (Global, "use_global_config = true"),
+            (Global, "[dotfiles]\n'x' = { source = './x' }"),
+            (Project, "[session]\nshell = '  '"),
+            (Project, "[session]\nshell = true"),
+            (Project, "[features]\n'ghcr.io/example/tool:1' = false"),
+            (Project, "[features]\n'ghcr.io/example/tool' = true"),
+            (Project, "[features]\n'ghcr.io/example/tool' = { n = 1 }"),
+            (
+                Project,
+                "[features]\n'ghcr.io/example/tool' = {}\n'GHCR.IO/EXAMPLE/tool:latest' = {}",
+            ),
+            (
+                Project,
+                "[features]\n'./tool//sub' = {}\n'./tool/./sub' = false",
+            ),
+            (
+                Project,
+                "[mounts]\n'/x' = { volume = 'cache', create_dir = false }",
+            ),
+            (
+                Project,
+                "[mounts]\n'/x' = { volume = 'cache', bind = './data' }",
+            ),
+            (Project, "[mounts]\n'/x' = { anonymous = false }"),
+            (Project, "[mounts]\n'/x' = { bind = '' }"),
+            (Project, "[dotfiles]\n'x' = { access = 'rw' }"),
+            (
+                Project,
+                "[dotfiles]\n'x' = { source = 'a', on_conflict = 'other' }",
+            ),
+            (
+                Project,
+                "[[hooks.before_initialize]]\ncommand = 'cmd'\nwhere = 'container'",
+            ),
+            (
+                Project,
+                "[[hooks.before_initialize]]\ncommand = 'cmd'\nuser = 'root'",
+            ),
+            (
+                Project,
+                "[[hooks.after_post_start]]\ncommand = 'cmd'\nworkdir = 'rel'",
+            ),
+            (Project, "[[hooks.after_post_start]]\ncommand = []"),
+            (Project, "[[hooks.after_post_start]]\ncommand = ['', 'x']"),
+            (
+                Project,
+                "[[hooks.after_post_start]]\ncommand = 'cmd'\nshell = true",
+            ),
+        ] {
+            let input = format!("version = 1\n{body}");
+            let err = parse_config_str(&input, path, origin, None).expect_err(body);
+            assert!(err.to_string().contains("config.toml:"), "{err}");
+        }
     }
 }

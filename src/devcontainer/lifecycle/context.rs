@@ -11,11 +11,11 @@ pub(crate) struct LifecycleRunContext<'a> {
     pub(crate) container: String,
     pub(crate) config: &'a ResolvedConfig,
     pub(crate) sensitive_container_env: &'a SensitiveEnvMap,
+    pub(crate) github_token: Option<String>,
     pub(crate) workspace_root: &'a Path,
     pub(crate) workspace_basename: &'a str,
     pub(crate) workspace_id: &'a str,
     pub(crate) workspace_folder: &'a str,
-    pub(crate) runtime_dir: &'a Path,
     pub(crate) remote_user: ResolvedRemoteUser,
 }
 

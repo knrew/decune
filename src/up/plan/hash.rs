@@ -274,11 +274,8 @@ digest = "sha256:locked"
             r#"
 version = 1
 
-[[mounts]]
-source = "host-cache"
-target = "/cache"
-type = "bind"
-resolve_symlink = true
+[mounts]
+"/cache" = { bind = "host-cache", resolve_symlink = true }
 "#,
         )
         .unwrap();

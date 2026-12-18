@@ -433,7 +433,7 @@ fn exec_uses_the_context_recorded_by_an_attached_up() {
     );
     workspace.write_file(
         ".decune/config.toml",
-        "version = 1\nshell = \"/usr/local/bin/decune-exit-3\"\n",
+        "version = 1\n[session]\nshell = \"/usr/local/bin/decune-exit-3\"\n",
     );
     workspace.run(|workspace| {
         workspace.decune().arg("up").assert().code(3);

@@ -109,7 +109,9 @@ use container::{
     ensure_container_running_now, prepare_image_for_create, start_container_and_verify_running,
     startup_verification_for_plan,
 };
-use credentials::{CredentialRuntime, add_credential_runtime_mounts};
+use credentials::{
+    CredentialRuntime, add_credential_runtime_mounts, validate_existing_credentials,
+};
 use feature_entrypoint::{
     ensure_feature_entrypoints_completed, prepare_feature_entrypoint_sentinel_runtime,
 };
@@ -142,10 +144,10 @@ impl Startup {
 }
 
 pub(in crate::up) async fn ensure_container_started(
+    workspace: Workspace,
     options: UpOptions,
     forwarding_resolution: ForwardingResolution,
 ) -> Result<Startup> {
-    let workspace = Workspace::resolve(&options.workspace)?;
     let preliminary_plan = build_preliminary_up_plan_with_forwarding_resolution(
         &workspace,
         options.config_path.as_deref(),
@@ -154,6 +156,9 @@ pub(in crate::up) async fn ensure_container_started(
         options.build.update_features,
         options.config.skip_global_config,
     )?;
+    if options.reuse.rebuild {
+        credentials::ensure_runtime_idle(&workspace).await?;
+    }
     run_host_initialize_lifecycle(&preliminary_plan.config, workspace.root())?;
     if preliminary_plan.compose_project.is_some() {
         return Box::pin(ensure_compose_project_started(
@@ -205,6 +210,10 @@ async fn try_start_existing_image_container(
         return Ok(None);
     }
 
+    validate_existing_credentials(workspace, primary, preliminary_plan.config.host)?;
+    if !primary.running {
+        credentials::ensure_runtime_idle(workspace).await?;
+    }
     let existing_image = existing::image_for_reuse(client, workspace, primary).await?;
     let reference = existing_image
         .as_ref()
@@ -308,6 +317,12 @@ async fn reuse_image_container(
         }
         ExistingContainerDecision::StartStopped { id, name } => {
             report_deferred_config_messages(&existing_plan.config);
+            credentials::prepare_credentials_before_start(
+                client,
+                workspace,
+                existing_plan.config.host,
+            )
+            .await?;
             let (outcome, state) =
                 start_stopped_existing_container(client, workspace, &existing_plan, id, name)
                     .await?;
@@ -341,6 +356,9 @@ async fn ensure_image_container_started(
     let client = DockerClient::connect_from_env();
     let containers = list_workspace_containers(&client, workspace.id()).await?;
     if containers.is_empty() {
+        if !options.reuse.rebuild {
+            credentials::ensure_runtime_idle(&workspace).await?;
+        }
         state::reconcile_state_without_container(workspace.paths().state_dir())?;
     }
 
@@ -464,6 +482,8 @@ async fn start_decided_image_container(
         options.reuse.rebuild,
     )? {
         ExistingContainerDecision::Create => {
+            credentials::prepare_credentials_before_start(&client, &workspace, plan.config.host)
+                .await?;
             let outcome = create_and_start_container(
                 &client,
                 &workspace,
@@ -485,6 +505,8 @@ async fn start_decided_image_container(
             )
         }
         ExistingContainerDecision::Recreate { containers } => {
+            credentials::prepare_credentials_before_start(&client, &workspace, plan.config.host)
+                .await?;
             recreate_existing_containers(&client, &containers).await?;
             let outcome = create_and_start_container(
                 &client,
@@ -522,6 +544,8 @@ async fn start_decided_image_container(
             )
         }
         ExistingContainerDecision::StartStopped { id, name } => {
+            credentials::prepare_credentials_before_start(&client, &workspace, plan.config.host)
+                .await?;
             let (outcome, state) =
                 start_stopped_existing_container(&client, &workspace, &plan, id, name).await?;
             Ok(started_up_container_with_state(

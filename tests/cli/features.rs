@@ -290,6 +290,42 @@ fn up_detach_applies_local_feature_layer_and_container_env() {
     });
 }
 
+#[rstest::rstest]
+#[case::default("{}", "true")]
+#[case::explicit_false("{ enabled = false }", "false")]
+#[case::removed("false", "removed")]
+fn local_feature_enabled_option_and_removal(#[case] config_value: &str, #[case] expected: &str) {
+    let workspace = support::TempWorkspace::new().must();
+    workspace
+        .copy_fixture_dir("cli/workspaces/features/enabled-option")
+        .must();
+    workspace
+        .write_file(
+            ".decune/config.toml",
+            format!("version = 1\n[features]\n\"./features/./enabled-option\" = {config_value}\n"),
+        )
+        .must();
+    with_clean_workspace_containers_and_images(workspace.path(), || {
+        decune()
+            .args(["up", "--detach"])
+            .arg(workspace.path())
+            .assert()
+            .success();
+        decune()
+            .arg("exec")
+            .arg(workspace.path())
+            .args([
+                "--",
+                "sh",
+                "-c",
+                "if test -f /installed-feature-enabled; then cat /installed-feature-enabled; else echo removed; fi",
+            ])
+            .assert()
+            .success()
+            .stdout(format!("{expected}\n"));
+    });
+}
+
 fn assert_local_feature_layer_container_env(workspace_root: &Path) {
     let inspect = inspect_single_workspace_container(workspace_root).must();
     let config = inspect.config.unwrap_or_default();
@@ -366,17 +402,6 @@ fn up_detach_uses_dockerfile_metadata_user_for_feature_install_env() {
             mkdir -p /usr/local/share
             echo installed > /usr/local/share/decune-metadata-user-feature-installed
             "#,
-        )
-        .unwrap();
-    workspace
-        .write_file(
-            ".decune/config.toml",
-            r"
-            version = 1
-
-            [credentials.github]
-            enabled = false
-            ",
         )
         .unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();

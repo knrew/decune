@@ -876,6 +876,7 @@ fn up_attaches_configured_shell_and_returns_shell_exit_code() {
             ".decune/config.toml",
             r#"
             version = 1
+            [session]
             shell = "/usr/local/bin/decune-exit-7"
             "#,
         )
@@ -960,6 +961,7 @@ fn up_attached_shell_receives_user_env_probe() {
             ".decune/config.toml",
             r#"
             version = 1
+            [session]
             shell = "/usr/local/bin/decune-shell-check"
             "#,
         )
@@ -1035,6 +1037,10 @@ fn up_detach_applies_decune_config_environment_to_container_lifecycle_and_hook()
             })
             .unwrap();
         assert_eq!(hook_output, "remote");
+        let arguments =
+            exec_single_workspace_container(&workspace_root, ["cat", "/tmp/decune-hook-args"])
+                .unwrap();
+        assert_eq!(arguments, "<z><two words><a>");
 
         let inspect = runtime
             .block_on(async { inspect_single_workspace_container(&workspace_root) })
@@ -1385,6 +1391,7 @@ fn up_attached_defaults_to_stopping_image_container_after_shell_exit() {
             ".decune/config.toml",
             r#"
             version = 1
+            [session]
             shell = "/usr/local/bin/decune-record-attached-shutdown"
             "#,
         )
@@ -1774,6 +1781,7 @@ fn up_config_shell_failure_does_not_fallback() {
             ".decune/config.toml",
             r#"
             version = 1
+            [session]
             shell = "/usr/local/bin/decune-missing-shell"
             "#,
         )

@@ -20,8 +20,11 @@ use crate::{
         volume::{VolumeRemoval, workspace_volumes},
     },
     host::{
-        credentials::cleanup_github_cli_token_file,
-        daemon::cleanup_host_daemon_socket,
+        credentials::{
+            clear_idle_github_cli_session, ensure_no_active_github_session, lock_workspace,
+            remove_github_cli_token_file,
+        },
+        daemon::{cleanup_host_daemon_socket, ensure_host_daemon_idle},
         forward::{forward_status_dir, remove_forward_status_dir},
     },
     runtime::compose_cli::{
@@ -32,10 +35,7 @@ use crate::{
         write_retained_volumes,
     },
     ui,
-    up::{
-        ForwardingResolution, build_read_only_up_plan_with_forwarding_resolution,
-        build_up_plan_with_forwarding_resolution,
-    },
+    up::{ForwardingResolution, build_preliminary_up_plan_with_forwarding_resolution},
     workspace::{
         Workspace, WorkspaceId, decune_state_root, is_valid_workspace_id,
         runtime_dir_for_workspace_id, safe_workspace_slug_for_name, state_dir_for_workspace_id,
@@ -114,24 +114,31 @@ struct WorkspaceRemovalPlan {
 pub async fn run_down(options: DownOptions) -> Result<()> {
     let timeout_seconds = stop_timeout_seconds(options.timeout_seconds)?;
     let client = DockerClient::connect_from_env();
-    let (stopped_compose_project, containers) = match options.target {
+    let (stopped_compose_project, containers, _auth, _workspace_lock) = match options.target {
         WorkspaceTarget::Path(path) => {
             let workspace = Workspace::resolve(&path)?;
-            cleanup_runtime_access(workspace.paths().runtime_dir()).await;
+            let workspace_lock = lock_workspace(workspace.root()).await?;
+            let auth = cleanup_runtime_access(&client, workspace.paths().runtime_dir()).await?;
             let stopped =
                 stop_workspace_compose_projects(&workspace, &client, timeout_seconds).await?;
             (
                 stopped,
                 list_managed_containers(&client, workspace.id()).await?,
+                auth,
+                Some(workspace_lock),
             )
         }
         WorkspaceTarget::Id(id) => {
             let plan = discover_workspace_plan(&client, &id, LifecycleCommand::Down).await?;
-            cleanup_runtime_access(&plan.runtime_dir).await;
-            let stopped =
-                stop_compose_project_containers(&client, &plan.compose_projects, timeout_seconds)
-                    .await?;
-            (stopped, plan.containers)
+            let workspace_lock = lock_lifecycle_workspace(plan.workspace_path.as_deref()).await?;
+            let auth = cleanup_runtime_access(&client, &plan.runtime_dir).await?;
+            let stopped = stop_compose_project_containers(
+                &client,
+                &plan.compose_projects,
+                Some(timeout_seconds),
+            )
+            .await?;
+            (stopped, plan.containers, auth, workspace_lock)
         }
     };
 
@@ -148,9 +155,29 @@ pub async fn run_down(options: DownOptions) -> Result<()> {
     Ok(())
 }
 
-async fn cleanup_runtime_access(runtime_dir: &Path) {
-    cleanup_github_cli_token_file(runtime_dir);
+async fn lock_lifecycle_workspace(path: Option<&str>) -> Result<Option<fs::File>> {
+    let Some(path) = path.map(Path::new).filter(|path| path.is_dir()) else {
+        return Ok(None);
+    };
+    lock_workspace(path).await.map(Some)
+}
+
+async fn cleanup_runtime_access(
+    client: &DockerClient,
+    runtime_dir: &Path,
+) -> Result<Option<fs::File>> {
+    let lease = ensure_no_active_github_session(runtime_dir)?;
+    if let Some(lease) = &lease {
+        clear_idle_github_cli_session(client, runtime_dir, lease).await?;
+    }
+    crate::host::credentials::remove_runtime_tokens(runtime_dir)?;
+    if lease.is_some() {
+        crate::host::credentials::cleanup_github_cli_token_file(runtime_dir)?;
+    } else {
+        remove_github_cli_token_file(runtime_dir)?;
+    }
     cleanup_host_daemon_socket(runtime_dir).await;
+    Ok(lease)
 }
 
 async fn stop_workspace_compose_projects(
@@ -190,7 +217,8 @@ async fn stop_workspace_compose_projects(
     }
 
     stopped_compose_project |=
-        stop_compose_project_containers(client, &compose_project_names, timeout_seconds).await?;
+        stop_compose_project_containers(client, &compose_project_names, Some(timeout_seconds))
+            .await?;
     Ok(stopped_compose_project)
 }
 
@@ -251,24 +279,39 @@ async fn plan_path_removal(
 async fn run_remove_workspace(workspace: PathBuf, images: bool, no_confirm: bool) -> Result<()> {
     check_remove_terminal(no_confirm, io::stdin().is_terminal())?;
     let workspace = Workspace::resolve(&workspace)?;
-    if no_confirm {
-        cleanup_runtime_access(workspace.paths().runtime_dir()).await;
-    }
     let client = DockerClient::connect_from_env();
     let compose = DockerComposeCli::default();
-    let PathRemovalPlan {
-        projects,
-        lifecycle: plan,
-        mut volumes,
-        mut managed,
-        mut containers,
-    } = plan_path_removal(&client, &compose, &workspace, images).await?;
-    if !no_confirm {
-        volumes
-            .confirm_path_removal(&client, &compose, plan.as_ref(), workspace.id(), &managed)
+    let _workspace_lock = lock_workspace(workspace.root()).await?;
+    let runtime_dir = workspace.paths().runtime_dir();
+    ensure_host_daemon_idle(runtime_dir).await?;
+    let removal = plan_path_removal(&client, &compose, &workspace, images);
+    let (
+        _auth,
+        PathRemovalPlan {
+            projects,
+            lifecycle: plan,
+            mut volumes,
+            mut managed,
+            mut containers,
+        },
+    ) = if no_confirm {
+        (
+            cleanup_runtime_access(&client, runtime_dir).await?,
+            removal.await?,
+        )
+    } else {
+        let mut plan = removal.await?;
+        plan.volumes
+            .confirm_path_removal(
+                &client,
+                &compose,
+                plan.lifecycle.as_ref(),
+                workspace.id(),
+                &plan.managed,
+            )
             .await?;
-        cleanup_runtime_access(workspace.paths().runtime_dir()).await;
-    }
+        (cleanup_runtime_access(&client, runtime_dir).await?, plan)
+    };
     volumes
         .protect_single_workspace(&client, workspace.id(), &managed)
         .await?;
@@ -527,8 +570,12 @@ async fn run_remove_by_labels(
                 .await?;
         }
     }
+    let mut workspace_locks = Vec::new();
+    let mut auth_guards = Vec::new();
     for plan in &plans {
-        cleanup_runtime_access(&plan.runtime_dir).await;
+        workspace_locks.push(lock_lifecycle_workspace(plan.workspace_path.as_deref()).await?);
+        ensure_host_daemon_idle(&plan.runtime_dir).await?;
+        auth_guards.push(cleanup_runtime_access(&client, &plan.runtime_dir).await?);
     }
     let mut results = VolumeResults::default();
     remove_compose_containers(&client, &containers, &mut results).await?;
@@ -945,10 +992,10 @@ async fn compose_fallback_project_names(
     Ok(project_names.into_iter().collect())
 }
 
-async fn stop_compose_project_containers(
+pub(crate) async fn stop_compose_project_containers(
     client: &DockerClient,
     project_names: &[String],
-    timeout_seconds: i32,
+    timeout_seconds: Option<i32>,
 ) -> Result<bool> {
     let mut found = false;
     for project_name in project_names {
@@ -961,7 +1008,10 @@ async fn stop_compose_project_containers(
             })?;
         found |= !containers.is_empty();
         for container in containers.into_iter().filter(|container| container.running) {
-            stop_container(client, &container.id, timeout_seconds).await?;
+            client
+                .cli()
+                .stop_container(&container.id, timeout_seconds)
+                .await?;
             ui::done(&format!(
                 "Stopped Docker Compose container: {}",
                 container.name
@@ -1456,11 +1506,7 @@ async fn compose_lifecycle_plan(
         return Ok(None);
     }
 
-    let build_plan = match command {
-        LifecycleCommand::Down => build_up_plan_with_forwarding_resolution,
-        LifecycleCommand::Remove { .. } => build_read_only_up_plan_with_forwarding_resolution,
-    };
-    let plan = build_plan(
+    let plan = build_preliminary_up_plan_with_forwarding_resolution(
         workspace,
         explicit_config_path.as_deref(),
         ConfigLayer::default(),
@@ -1762,6 +1808,8 @@ mod tests {
             workspace.paths().state_dir(),
             workspace.root(),
             StateContainerSnapshot {
+                host: None,
+                ssh_agent_identity: None,
                 container_id: "container-a".to_owned(),
                 image: "decune/project:hash-a".to_owned(),
                 config_hash: "hash-a".to_owned(),
@@ -1814,6 +1862,8 @@ mod tests {
             workspace.paths().state_dir(),
             workspace.root(),
             StateContainerSnapshot {
+                host: None,
+                ssh_agent_identity: None,
                 container_id: "container-a".to_owned(),
                 image: "alpine:3.20".to_owned(),
                 config_hash: "hash-a".to_owned(),
@@ -1888,6 +1938,8 @@ mod tests {
             workspace.paths().state_dir(),
             workspace.root(),
             StateContainerSnapshot {
+                host: None,
+                ssh_agent_identity: None,
                 container_id: "container-a".to_owned(),
                 image: "decune/project:hash-a".to_owned(),
                 config_hash: "hash-a".to_owned(),

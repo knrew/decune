@@ -6,7 +6,7 @@ use std::{
 use anyhow::Result;
 
 use super::{
-    github::{github_cli_credentials_enabled, github_token_path},
+    github::github_token_path,
     runtime::{
         DECUNE_RUNTIME_TARGET, GITHUB_CLI_CONFIG_TARGET, GITHUB_CLI_TOKEN_TARGET,
         SSH_AGENT_SOCKET_TARGET,
@@ -14,35 +14,32 @@ use super::{
     ssh::SshAgentSocket,
 };
 use crate::{
-    config::{resolved::ResolvedCredentials, types::MountType},
+    config::{resolved::HostPermissions, types::MountType},
     docker::mounts::DockerMountSpec,
 };
 
 pub struct CredentialForwarding {
     pub(crate) github: bool,
-    ssh_socket: Option<PathBuf>,
+    ssh_socket: Option<(PathBuf, String)>,
 }
 
 impl CredentialForwarding {
-    pub(crate) fn resolve(
-        credentials: &ResolvedCredentials,
-        socket: SshAgentSocket,
-    ) -> Result<Self> {
+    pub(crate) fn from_host(host: HostPermissions) -> Result<Self> {
+        let socket = SshAgentSocket::from_env(host.ssh_agent)?;
+        Self::resolve(host, socket)
+    }
+
+    pub(crate) fn resolve(host: HostPermissions, socket: SshAgentSocket) -> Result<Self> {
         Ok(Self {
-            github: github_cli_credentials_enabled(&credentials.github),
-            ssh_socket: socket.forwarded(&credentials.git)?,
+            github: host.github_cli,
+            ssh_socket: socket.forwarded(host.ssh_agent)?,
         })
     }
 
-    pub(crate) fn mount_plan(
-        self,
-        runtime_dir: &Path,
-        github_token_available: bool,
-    ) -> CredentialMountPlan<'_> {
+    pub(crate) fn mount_plan(self, runtime_dir: &Path) -> CredentialMountPlan<'_> {
         CredentialMountPlan {
             runtime_dir,
-            github_token_file: (self.github && github_token_available)
-                .then(|| github_token_path(runtime_dir)),
+            github_token_file: self.github.then(|| github_token_path(runtime_dir)),
             ssh_socket: self.ssh_socket,
         }
     }
@@ -50,9 +47,9 @@ impl CredentialForwarding {
 
 #[derive(Debug)]
 pub struct CredentialMountPlan<'a> {
-    pub(super) runtime_dir: &'a Path,
-    pub(super) github_token_file: Option<PathBuf>,
-    ssh_socket: Option<PathBuf>,
+    runtime_dir: &'a Path,
+    github_token_file: Option<PathBuf>,
+    ssh_socket: Option<(PathBuf, String)>,
 }
 
 impl CredentialMountPlan<'_> {
@@ -70,10 +67,16 @@ impl CredentialMountPlan<'_> {
                 volume_options: None,
             });
         }
-        if let Some(socket) = &self.ssh_socket {
+        if let Some((socket, _)) = &self.ssh_socket {
             mounts.push(bind(socket, SSH_AGENT_SOCKET_TARGET, false));
         }
         mounts
+    }
+
+    pub(crate) fn ssh_identity(&self) -> Option<&str> {
+        self.ssh_socket
+            .as_ref()
+            .map(|(_, identity)| identity.as_str())
     }
 
     pub(crate) fn container_env(&self) -> BTreeMap<String, String> {
@@ -117,13 +120,17 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let runtime = temp.path().join("runtime");
         let socket = temp.path().join("agent.sock");
-        let plan = |available| {
+        let plan = |github_cli| {
             CredentialForwarding::resolve(
-                &ResolvedCredentials::default(),
-                SshAgentSocket::Available(socket.clone()),
+                HostPermissions {
+                    ssh_agent: crate::config::types::SshAgentMode::Auto,
+                    github_cli,
+                    ..Default::default()
+                },
+                SshAgentSocket::Available(socket.clone(), "identity".to_owned()),
             )
             .unwrap()
-            .mount_plan(&runtime, available)
+            .mount_plan(&runtime)
         };
 
         let mounts = plan(true).mounts();
@@ -140,8 +147,8 @@ mod tests {
         );
         assert!(!runtime.exists());
 
-        let token = runtime.join("secrets/github-token");
-        fs::create_dir_all(runtime.join("secrets")).unwrap();
+        let token = github_token_path(&runtime);
+        fs::create_dir_all(token.parent().unwrap()).unwrap();
         fs::write(&token, "existing").unwrap();
         assert!(
             plan(false)

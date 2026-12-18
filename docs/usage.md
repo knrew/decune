@@ -190,12 +190,16 @@ decune up
 
 よく使う操作:
 
-- シェルに接続せず起動だけ行う: `decune up --detach`。port forwarding と、Git HTTPS の `host-helper`、`gh` の認証は維持されません。SSH agent はコンテナの中から使えます(ポートへの影響は [ports.md](ports.md#--detach-とポート))。
+- シェルに接続せず起動だけ行う: `decune up --detach`。port forwarding と、Git HTTPS の認証転送、`gh` の認証は維持されません。転送済みの SSH agent はコンテナの中から使えます(ポートへの影響は [ports.md](ports.md#--detach-とポート))。
 - `devcontainer.json` を明示する: `decune up --config .devcontainer/other/devcontainer.json`
 - global decune config を適用しない: `decune up --no-global-config`
 - port forwarding を追加する: `decune up -p 8080:3000`(使い方は [ports.md](ports.md#manual-port-forwarding))
 
-設定を変えた後でも、前回の記録と一致する実行中のコンテナには、警告を出して元の設定で接続できます。image モードでは、作成時のイメージ ID とタグが両方とも見つからなくても、ローカルのベースイメージから設定変更を判定できれば接続できます。この接続では新たに認証情報やポートを転送せず、シェルを終了してもコンテナは停止しません。
+`session.shell`、`session.container_cli`、転送先ポートだけを変えたら、次の通常の `up` で反映されます。ただし、Dockerfile のビルドコンテキストに `.decune/config.toml` が含まれると、シェルだけの編集でもビルド入力が変わります。ビルドで使わない場合は `.dockerignore` で除外してください。
+
+ホスト連携の許可を変更した場合、許可の記録がない場合、認証用のマウントが異なる場合は、`rebuild` が必要です。
+
+環境変数など作成時の設定を変更しても、前回の記録と一致する実行中のコンテナには、警告を出して元の設定で接続できます。image モードでは、作成時のイメージ ID とタグが両方とも見つからなくても、ローカルのベースイメージから設定変更を判定できれば接続できます。この接続では新たに認証情報やポートを転送せず、シェルを終了してもコンテナは停止しません。
 
 たとえば、image/Dockerfile モードで新しい Feature が作るユーザーを `remoteUser` や `containerUser` に指定しても、再利用時は前回のユーザーで接続します。設定から削除したマウントや環境変数も、実行中のコンテナでは引き続き使えます。変更を反映するときや、設定を変えた後に停止中のコンテナを起動するときは `decune rebuild` を使ってください。
 
@@ -227,8 +231,9 @@ decune exec -- make lint | tee lint.log    # decune の警告とエラーは std
 - `exec` は `devcontainer.json` と decune config を読み直しません。直近の `up` が設定変更を警告して続行した場合は、`exec` も警告を出して元の設定で実行します。
 - コンテナが停止している、または `up` をまだ実行していない場合は、`decune up` を促すエラーになります。コンテナを起動することはありません。
 - stdin と stdout の両方が端末のときだけ TTY を割り当てます。パイプやファイルにつないだときは TTY を割り当てず、コマンドの stdout と stderr を分けて届けます。
-- lifecycle command と decune hook は実行せず、終了後に `shutdownAction` も適用しません。port forwarding と decune host daemon も起動しません。
-- attached `decune up` session が無い間は、Git HTTPS の `host-helper` と `gh` の認証を使えません。SSH agent は使えます。
+- lifecycle command や decune hook は実行しません。port forwarding と decune host daemon も起動しません。
+- Git HTTPS の認証には attached `decune up` が必要です。転送済みの SSH agent は使えます。
+- `exec` は同じコンテナで利用中の GitHub CLI の認証を共有します。先に `up` のシェルを閉じると、最後の利用者が離れるまでコンテナの停止を保留します。認証情報を消去してから `up` の `shutdownAction` に従って停止します。最後の `exec` が強制終了した場合、次の `exec` は保留した停止処理を完了し、コマンドを実行せずに終了します。再開には `decune up` を使ってください。
 - 実行の文脈と挙動の契約は [specification.md 3.10 節](specification.md#310-exec) を参照してください。
 
 ### `decune down`
@@ -287,9 +292,11 @@ decune ports --json
 - `up --detach` の完了後や attached `decune up` session の終了後は、artifact が残っていてもクエリは利用できません。
 - `/usr/local/bin/decune` を準備できなかったという警告がホスト側に出た場合は、コンテナ内で `/run/decune/decune status` のようにパスを直接指定して実行してください。
 
-有効/無効の設定は [configuration.md](configuration.md#containercli)、クエリの契約とセキュリティ境界は [specification.md 3.9 節](specification.md#39-コンテナ内の-decune-cli) を参照してください。
+有効/無効の設定は [configuration.md](configuration.md#session)、クエリの契約とセキュリティ境界は [specification.md 3.9 節](specification.md#39-コンテナ内の-decune-cli) を参照してください。
 
 ### `decune remove` / `decune rm`
+
+削除する前に、そのワークスペースの `decune up` と、GitHub CLI の認証を共有している `exec` を終了してください。セッションが使用中のランタイムは削除できません。
 
 指定したワークスペースで decune が管理するコンテナまたは Compose プロジェクト、ボリューム、状態・ランタイムファイルを削除します。利用者が管理するイメージやボリュームは残ります。
 
@@ -395,11 +402,12 @@ decune config は `devcontainer.json` に重ねるオーバーレイ設定です
 
 ```toml
 version = 1
+
+[session]
 shell = "/bin/zsh"
 
-[[dotfiles]]
-source = "~/.config/nvim"
-target = ".config/nvim"
+[dotfiles]
+".config/nvim" = { source = "~/.config/nvim" }
 ```
 
 各設定の使い方と挙動は [configuration.md](configuration.md)、ポート関連の設定は [ports.md](ports.md)、clone isolation は [clone-isolation.md](clone-isolation.md)、スキーマとマージルールは [specification.md 5 章](specification.md#5-decune-config) を参照してください。
@@ -408,21 +416,8 @@ target = ".config/nvim"
 
 `decune up` は Dockerfile の命令、Compose サービスのビルド、local/OCI Feature の `install.sh`、lifecycle command、decune hook、`userEnvProbe` 対象のシェル起動ファイルを実行し得ます。`decune exec` も、実行のたびに `userEnvProbe` 対象のシェル起動ファイルを実行し得ます。信頼していないリポジトリでは、起動前に `.devcontainer/`、Compose ファイル、local Feature、マウント、認証情報、`privileged`、`capAdd`、`securityOpt`、`appPort`、Compose `ports` を確認してください。
 
-信頼していないリポジトリでは、credential forwarding を無効化するか、Git HTTPS の認証情報照会を read-only に制限します。
+ホスト連携は既定で無効です。global の許可を今回の起動に適用したくない場合は `decune up --no-global-config` を使います。project の `host = false` はリポジトリの変更で外れる可能性があります。
 
-```toml
-version = 1
+設定の編集だけでは、既存のセッションやマウントへのアクセスは失効しません。ホストでのコマンド実行、`${localEnv:…}`、bind mount の内容も確認してください。Git HTTPS の `read-only` はホストの認証情報の保存・削除を止めます。取得した資格情報でリモートに書き込めるかどうかは、その資格情報の権限によります。
 
-[credentials.git]
-https = "host-helper-read-only"
-ssh_agent = "off"
-
-[credentials.github]
-enabled = false
-```
-
-`host-helper-read-only` は Git credential の `get` 要求だけをホストに転送し、`store` / `erase` はホストへ伝えず成功として扱います。SSH agent forwarding は別経路なので、不要な場合は `ssh_agent = "off"` も設定してください。
-
-GitHub CLI 連携は一時トークンファイルを read-only でコンテナにマウントします。トークンの値は Docker ラベル、コンテナの環境変数、状態、reuse hash、生成イメージ、decune-generated Compose override のファイルに保存しませんが、コンテナ内プロセスからはトークンファイルに到達できます。
-
-credential 設定の詳細は [configuration.md](configuration.md#credentialsgit)、セキュリティ境界の定義は [specification.md 12 章](specification.md#12-セキュリティ境界) を参照してください。
+[ホスト連携の設定](configuration.md#host)と[セキュリティ境界](specification.md#12-セキュリティ境界)を参照してください。

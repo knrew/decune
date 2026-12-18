@@ -21,7 +21,7 @@ use crate::{
     up::types::{UpOutcome, UpPlan},
     workspace::Workspace,
 };
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow};
 
 use super::{CredentialRuntime, compose_port_protocol_name};
 
@@ -107,18 +107,17 @@ pub(super) fn reusable_lifecycle_state(
     workspace: &Workspace,
     container: &StateContainerSnapshot,
 ) -> Result<WorkspaceState> {
-    let state_file = state::state_file_path(workspace.paths().state_dir());
-    let existing = state::load_state_file(workspace.paths().state_dir())?;
-    let Some(existing) =
-        existing.filter(|state| state_matches_container_snapshot(state, container))
-    else {
-        bail!(
-            "Cannot safely reuse existing dev container without matching lifecycle state: {}. Run decune rebuild to recreate it.",
-            state_file.display()
-        );
-    };
+    state::load_state_file(workspace.paths().state_dir())?
+        .filter(|state| state_matches_container_snapshot(state, container))
+        .ok_or_else(|| missing_lifecycle_state(workspace))
+}
 
-    Ok(existing)
+pub(super) fn missing_lifecycle_state(workspace: &Workspace) -> anyhow::Error {
+    let file = state::state_file_path(workspace.paths().state_dir());
+    anyhow!(
+        "Cannot safely reuse existing dev container without matching lifecycle state: {}. Run decune rebuild to recreate it.",
+        file.display()
+    )
 }
 
 pub(super) fn write_reused_started_state(
@@ -393,6 +392,8 @@ pub(super) fn state_container_snapshot(
     container_id: String,
 ) -> StateContainerSnapshot {
     StateContainerSnapshot {
+        host: Some(plan.config.host),
+        ssh_agent_identity: plan.ssh_agent_identity.clone(),
         container_id,
         image: plan.image.clone(),
         config_hash: plan.resources.config_hash.clone(),
@@ -422,6 +423,8 @@ fn state_matches_container_snapshot(
 ) -> bool {
     state::container_ids_match(&state.container_id, &container.container_id)
         && state.config_hash == container.config_hash
+        && state.host == container.host
+        && state.ssh_agent_identity == container.ssh_agent_identity
 }
 
 #[cfg(test)]

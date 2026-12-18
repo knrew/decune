@@ -9,6 +9,7 @@ use crate::{
         user::resolve_remote_user,
     },
     exec::ExecEnvironment,
+    host::credentials::GithubCliSession,
     terminal::StdioTerminals,
     up::{
         exec_target::{UpExecTarget, resolve_up_exec_target},
@@ -24,6 +25,7 @@ pub(in crate::up) async fn attach_shell(
     workspace: &Workspace,
     plan: &UpPlan,
     container_name: &str,
+    github: Option<&GithubCliSession>,
 ) -> Result<i64> {
     let target = resolve_up_exec_target(plan, container_name).await?;
     let remote_user = resolve_remote_user(
@@ -44,7 +46,8 @@ pub(in crate::up) async fn attach_shell(
     let remote_env =
         expand_remote_env_tracked(&plan.config.devcontainer.remote_env, &remote_env_variables)
             .with_context(|| format!("Failed to expand remoteEnv for container: {}", target.id))?;
-    let remote_env_redactions = remote_env.sensitive.redaction_values();
+    let mut remote_env_redactions = remote_env.sensitive.redaction_values();
+    remote_env_redactions.extend(github.and_then(GithubCliSession::token_for_redaction));
     let mut probe_redactions = plan.sensitive_container_env.redaction_values();
     probe_redactions.extend(remote_env_redactions.iter().cloned());
     let remote_env = remote_env.values;
@@ -61,7 +64,7 @@ pub(in crate::up) async fn attach_shell(
     run_shell(
         client,
         &target,
-        plan.config.shell.as_deref(),
+        plan.config.session.shell.as_deref(),
         remote_user.shell.as_deref(),
         remote_user.user,
         plan.workspace_folder.clone(),

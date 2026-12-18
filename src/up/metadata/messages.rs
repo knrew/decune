@@ -1,7 +1,7 @@
 use crate::{
     config::{
         resolved::{ResolvedConfig, ResolvedDevcontainerSource, ResolvedPortAttributes},
-        types::{GitHttpsMode, GithubCredentialsMode, MountType, SshAgentMode},
+        types::{GitHttpsMode, MountType, SshAgentMode},
     },
     docker::mounts::devcontainer_mount_type,
     ui,
@@ -85,32 +85,14 @@ pub(in crate::up) fn security_notices(config: &ResolvedConfig) -> Vec<String> {
                 .to_owned(),
         );
     }
-    if config.credentials.git.enabled
-        && (config.credentials.git.copy_user
-            || config.credentials.git.copy_global_config
-            || matches!(
-                config.credentials.git.https,
-                GitHttpsMode::HostHelper | GitHttpsMode::HostHelperReadOnly
-            ))
-    {
-        notices.push(
-            "Git credential forwarding is enabled; use https = \"host-helper-read-only\" or set [credentials.git].enabled = false before running untrusted repositories."
-                .to_owned(),
-        );
+    if config.host.git_user || config.host.git_https != GitHttpsMode::Off {
+        notices.push("Git credential forwarding is enabled in [host].".to_owned());
     }
-    if config.credentials.git.enabled && config.credentials.git.ssh_agent != SshAgentMode::Off {
-        notices.push(
-            "SSH agent forwarding is enabled; set [credentials.git].enabled = false or ssh_agent = \"off\" before running untrusted repositories."
-                .to_owned(),
-        );
+    if config.host.ssh_agent != SshAgentMode::Off {
+        notices.push("SSH agent forwarding is enabled in [host].".to_owned());
     }
-    if config.credentials.github.enabled
-        && config.credentials.github.mode != GithubCredentialsMode::Off
-    {
-        notices.push(
-            "GitHub credential forwarding is enabled; set [credentials.github].enabled = false before running untrusted repositories."
-                .to_owned(),
-        );
+    if config.host.github_cli {
+        notices.push("GitHub credential forwarding is enabled in [host].".to_owned());
     }
     notices
 }
@@ -124,15 +106,7 @@ pub(in crate::up) fn deferred_config_warnings(config: &ResolvedConfig) -> Vec<St
             .is_none_or(|host_ip| host_ip != "127.0.0.1")
     }) {
         warnings.push(
-            "This dev container publishes appPort through Docker, which may bind outside localhost when no host IP is specified. Use forwardPorts, decune [[ports]], or CLI -p for localhost-only access."
-                .to_owned(),
-        );
-    }
-    if !config.compose.clone_isolation.enabled
-        && !config.compose.clone_isolation.endpoints.is_empty()
-    {
-        warnings.push(
-            "compose.clone_isolation.endpoints is ignored because compose.clone_isolation.enabled is false; set compose.clone_isolation.enabled = true to enable endpoint rewriting."
+            "This dev container publishes appPort through Docker, which may bind outside localhost when no host IP is specified. Use forwardPorts, decune [[forward.manual]], or CLI -p for localhost-only access."
                 .to_owned(),
         );
     }
@@ -141,14 +115,15 @@ pub(in crate::up) fn deferred_config_warnings(config: &ResolvedConfig) -> Vec<St
 }
 
 fn has_extra_bind_mounts(config: &ResolvedConfig) -> bool {
-    config
-        .mounts
-        .iter()
-        .any(|mount| mount.mount_type == MountType::Bind)
-        || config
-            .devcontainer
-            .all_mounts()
-            .any(devcontainer_mount_is_bind_or_unknown)
+    config.mounts.iter().any(|mount| {
+        matches!(
+            mount.kind,
+            Some(crate::config::layer::MountSource::Bind { .. })
+        )
+    }) || config
+        .devcontainer
+        .all_mounts()
+        .any(devcontainer_mount_is_bind_or_unknown)
         || config
             .devcontainer
             .workspace_mount
@@ -220,9 +195,7 @@ mod tests {
 
     #[test]
     fn security_notices_are_empty_for_default_plan_security_surface() {
-        let mut config = ResolvedConfig::default();
-        config.credentials.git.enabled = false;
-        config.credentials.github.enabled = false;
+        let config = ResolvedConfig::default();
         let notices = security_notices(&config);
 
         assert_eq!(notices, Vec::<String>::new());
@@ -230,8 +203,6 @@ mod tests {
     #[test]
     fn security_notices_report_risky_container_settings() {
         let mut config = ResolvedConfig::default();
-        config.credentials.git.enabled = false;
-        config.credentials.github.enabled = false;
         config.devcontainer.privileged = Some(true);
         config.devcontainer.cap_add = vec!["SYS_PTRACE".to_owned()];
         config.devcontainer.security_opt = vec!["seccomp=unconfined".to_owned()];
@@ -258,8 +229,6 @@ mod tests {
     #[test]
     fn security_notices_skip_devcontainer_volume_mounts() {
         let mut config = ResolvedConfig::default();
-        config.credentials.git.enabled = false;
-        config.credentials.github.enabled = false;
         config.devcontainer.mounts = vec![
             crate::config::layer::LayerDevcontainerMount::String(
                 "type=volume,source=project-cache,target=/cache".to_owned(),
@@ -287,8 +256,6 @@ mod tests {
     #[test]
     fn security_notices_report_devcontainer_workspace_bind_mount() {
         let mut config = ResolvedConfig::default();
-        config.credentials.git.enabled = false;
-        config.credentials.github.enabled = false;
         config.devcontainer.workspace_mount =
             Some("type=bind,source=${localWorkspaceFolder},target=/workspace".to_owned());
 
@@ -303,8 +270,6 @@ mod tests {
     #[test]
     fn security_notices_report_code_execution_surfaces() {
         let mut config = ResolvedConfig::default();
-        config.credentials.git.enabled = false;
-        config.credentials.github.enabled = false;
         config.features = vec![crate::config::resolved::ResolvedFeature {
             id: "tool".to_owned(),
             canonical_id: "ghcr.io/example/features/tool".to_owned(),
@@ -342,23 +307,23 @@ mod tests {
     }
     #[test]
     fn security_notices_report_enabled_credentials() {
-        let notices = security_notices(&ResolvedConfig::default());
+        let mut config = ResolvedConfig::default();
+        config.host.git_user = true;
+        config.host.ssh_agent = SshAgentMode::Auto;
+        config.host.github_cli = true;
+        let notices = security_notices(&config);
 
         assert!(notices.iter().any(|notice| {
-            notice.contains("Git credential forwarding")
-                && notice.contains("[credentials.git].enabled = false")
+            notice.contains("Git credential forwarding") && notice.contains("[host]")
         }));
         assert!(notices.iter().any(|notice| {
-            notice.contains("SSH agent forwarding") && notice.contains("ssh_agent = \"off\"")
+            notice.contains("SSH agent forwarding") && notice.contains("[host]")
         }));
         assert!(notices.iter().any(|notice| {
-            notice.contains("GitHub credential forwarding")
-                && notice.contains("[credentials.github].enabled = false")
+            notice.contains("GitHub credential forwarding") && notice.contains("[host]")
         }));
 
-        let mut disabled = ResolvedConfig::default();
-        disabled.credentials.git.enabled = false;
-        disabled.credentials.github.enabled = false;
+        let disabled = ResolvedConfig::default();
         let disabled_notices = security_notices(&disabled);
         assert!(
             disabled_notices
@@ -367,7 +332,7 @@ mod tests {
         );
 
         let mut ssh_off = ResolvedConfig::default();
-        ssh_off.credentials.git.ssh_agent = SshAgentMode::Off;
+        ssh_off.host.ssh_agent = SshAgentMode::Off;
         let ssh_off_notices = security_notices(&ssh_off);
         assert!(
             ssh_off_notices
@@ -392,7 +357,7 @@ mod tests {
             .expect("expected appPort warning");
 
         assert!(warning.contains("forwardPorts"));
-        assert!(warning.contains("[[ports]]"));
+        assert!(warning.contains("[[forward.manual]]"));
         assert!(warning.contains("localhost-only"));
     }
     #[test]
@@ -410,8 +375,9 @@ mod tests {
         assert!(!warnings.iter().any(|warning| warning.contains("appPort")));
     }
     #[test]
-    fn deferred_config_warnings_report_endpoints_when_clone_isolation_is_disabled() {
+    fn subnet_endpoints_are_invalid_without_a_pool() {
         let mut config = ResolvedConfig::default();
+        config.compose.clone_isolation.networks.relocation = true;
         config.compose.clone_isolation.endpoints.push(
             crate::config::resolved::ResolvedComposeCloneIsolationEndpoint {
                 service: "app".to_owned(),
@@ -420,13 +386,15 @@ mod tests {
             },
         );
 
-        let warnings = deferred_config_warnings(&config);
-
-        assert!(warnings.iter().any(|warning| {
-            warning.contains("compose.clone_isolation.endpoints is ignored")
-                && warning.contains("compose.clone_isolation.enabled is false")
-                && warning.contains("compose.clone_isolation.enabled = true")
-        }));
+        let error = config
+            .validate()
+            .expect_err("subnet relocation requires a pool");
+        assert!(
+            error
+                .to_string()
+                .contains("compose.subnets requires a pool"),
+            "{error}"
+        );
     }
     #[test]
     fn deferred_config_warnings_report_unsupported_port_attributes() {

@@ -15,7 +15,7 @@ use crate::{
         resolved::{
             ResolvedAutoPorts, ResolvedConfig, ResolvedPortAttributes, ResolvedPublishPort,
         },
-        types::OnAutoForward,
+        types::{AutoForwardMode, OnAutoForward},
     },
     docker::ports::{
         HostPortReservation, ResolvedForwardPort, resolve_auto_forward_ports_with_host_reservations,
@@ -49,7 +49,7 @@ impl AutoForwardConfig {
     ) -> Option<Self> {
         let mut all_publish_ports = config.devcontainer.publish_ports.clone();
         all_publish_ports.extend(publish_ports);
-        config.ports.auto.enabled.then(|| Self {
+        (config.ports.auto.mode != AutoForwardMode::Off).then(|| Self {
             auto: config.ports.auto.clone(),
             publish_ports: all_publish_ports,
             port_attributes: config.devcontainer.port_attributes.clone(),
@@ -168,7 +168,7 @@ async fn request_auto_forward_ports(
             secret: Some(secret.to_owned()),
             scan: Some(ForwardAgentScanRequest {
                 min: auto.min,
-                max: auto.max,
+                max_inclusive: auto.max,
                 ignore: auto.ignore.clone(),
             }),
         },

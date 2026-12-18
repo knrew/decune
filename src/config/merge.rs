@@ -5,20 +5,30 @@ pub(crate) use crate::config::{
 
 use crate::config::{
     layer::{
-        LayerAutoPorts, LayerContainer, LayerCredentials, LayerDevcontainerMetadata, LayerDotfile,
-        LayerFeature, LayerForwardPort, LayerMount, LayerPort, LayerPortAttributes,
-        LayerPublishPort, feature_merge_identity,
+        LayerAutoPorts, LayerDevcontainerMetadata, LayerDevcontainerSource, LayerDotfile,
+        LayerFeature, LayerForwardPort, LayerManualPort, LayerMount, LayerPort,
+        LayerPortAttributes, LayerPublishPort, feature_merge_identity,
     },
     resolved::{
-        ResolvedAutoPorts, ResolvedCompose, ResolvedComposeCloneIsolationEndpoint,
-        ResolvedComposePublishedPortMapping, ResolvedContainer, ResolvedCredentials,
+        HostPermissions, ResolvedAutoPorts, ResolvedCompose, ResolvedComposePublishedPortMapping,
         ResolvedDevcontainer, ResolvedDotfile, ResolvedDotfileDisable, ResolvedDotfileEntry,
-        ResolvedFeature, ResolvedHooks, ResolvedMount, ResolvedPort, ResolvedPorts,
+        ResolvedFeature, ResolvedHooks, ResolvedPort, ResolvedPorts, ResolvedSession,
     },
 };
 
 pub(crate) fn resolve_config(input: ConfigMergeInput) -> ResolvedConfig {
-    let mut accumulator = MergeAccumulator::default();
+    let primary = input
+        .devcontainer
+        .as_ref()
+        .and_then(|layer| layer.devcontainer.as_ref())
+        .and_then(|metadata| match metadata.source.as_ref() {
+            Some(LayerDevcontainerSource::Compose(compose)) => Some(compose.service.clone()),
+            _ => None,
+        });
+    let mut accumulator = MergeAccumulator {
+        primary,
+        ..Default::default()
+    };
 
     for layer in input.image_metadata {
         accumulator.apply_layer(layer, LayerSource::ImageMetadata);
@@ -119,19 +129,18 @@ fn merge_feature_devcontainer_metadata_into_resolved(
 
 #[derive(Debug, Default)]
 struct MergeAccumulator {
-    shell: Option<String>,
     features: Vec<ResolvedFeature>,
     dotfiles: Vec<ResolvedDotfileEntry>,
-    mounts: Vec<ResolvedMount>,
+    mounts: Vec<LayerMount>,
     ports: Vec<MergedPort>,
     auto_ports: ResolvedAutoPorts,
     compose: ResolvedCompose,
-    container: ResolvedContainer,
-    compose_published_ports_automatic_relocation_explicit: bool,
+    session: ResolvedSession,
+    primary: Option<String>,
     devcontainer: ResolvedDevcontainer,
     devcontainer_init: Option<bool>,
     devcontainer_privileged: Option<bool>,
-    credentials: ResolvedCredentials,
+    host: HostPermissions,
     hooks: ResolvedHooks,
 }
 
@@ -182,10 +191,21 @@ enum LayerSource {
 impl MergeAccumulator {
     fn apply_layer(&mut self, layer: ConfigLayer, source: LayerSource) {
         if let Some(shell) = layer.shell {
-            self.shell = Some(shell);
+            self.session.shell = match shell {
+                super::schema::Setting::Set(shell) => Some(shell),
+                super::schema::Setting::Remove => None,
+            };
+        }
+        if let Some(enabled) = layer.container_cli {
+            self.session.container_cli = enabled;
+        }
+        if let Some(host) = layer.host {
+            self.host = host;
         }
 
-        for feature in layer.features {
+        let mut features = layer.features;
+        features.sort_by_key(|feature| feature.enabled);
+        for feature in features {
             self.merge_feature(feature);
         }
 
@@ -193,9 +213,7 @@ impl MergeAccumulator {
             self.merge_dotfile(dotfile);
         }
 
-        for mount in layer.mounts {
-            self.merge_mount(mount);
-        }
+        self.mounts.extend(layer.mounts);
 
         let source_priority = match source {
             LayerSource::ImageMetadata | LayerSource::FeatureMetadata => {
@@ -207,11 +225,22 @@ impl MergeAccumulator {
             LayerSource::Cli => PortSourcePriority::Cli,
         };
         for port in layer.ports {
-            self.merge_port(port, source_priority);
+            match port {
+                LayerManualPort::Add(port) => {
+                    self.append_port_override(MergedPort::plain(port, source_priority));
+                }
+                LayerManualPort::Remove(identity) => {
+                    remove_by_identity(&mut self.ports, |existing| {
+                        existing.port.service == identity.service
+                            && existing.port.container == identity.container
+                            && existing.port.host_ip == identity.host_ip
+                    });
+                }
+            }
         }
 
         for port in layer.forward_ports {
-            self.merge_forward_port(port, source_priority);
+            self.append_port_override(MergedPort::forward(port, source_priority));
         }
 
         if let Some(auto_ports) = layer.auto_ports {
@@ -219,20 +248,12 @@ impl MergeAccumulator {
         }
 
         self.merge_compose(&layer.compose);
-        self.merge_container(&layer.container);
 
         if let Some(devcontainer) = layer.devcontainer {
             self.merge_devcontainer(devcontainer, source);
         }
 
-        self.merge_credentials(&layer.credentials);
         self.hooks.append(layer.hooks);
-    }
-
-    const fn merge_container(&mut self, container: &LayerContainer) {
-        if let Some(enabled) = container.cli.enabled {
-            self.container.cli.enabled = enabled;
-        }
     }
 
     fn merge_feature(&mut self, feature: LayerFeature) {
@@ -278,130 +299,63 @@ impl MergeAccumulator {
                 origin: dotfile.origin,
             })
         };
-        replace_by_identity(&mut self.dotfiles, entry, |left, right| {
-            left.target() == right.target()
-        });
+        self.dotfiles.push(entry);
     }
 
     fn merge_compose(&mut self, compose: &crate::config::layer::LayerCompose) {
         if let Some(automatic_relocation) = compose.published_ports.automatic_relocation {
             self.compose.published_ports.automatic_relocation = automatic_relocation;
-            self.compose_published_ports_automatic_relocation_explicit = true;
-        }
-        if let Some(warn_on_relocation) = compose.published_ports.warn_on_relocation {
-            self.compose.published_ports.warn_on_relocation = warn_on_relocation;
         }
         for mapping in &compose.published_ports.mappings {
-            if !mapping.enabled {
-                remove_by_identity(&mut self.compose.published_ports.mappings, |existing| {
-                    existing.service == mapping.service
-                        && existing.target == mapping.target
-                        && existing.protocol == mapping.protocol
-                });
-                continue;
-            }
-            if let Some(host) = mapping.host {
+            if let Some(assignment) = &mapping.assignment {
                 replace_by_identity(
                     &mut self.compose.published_ports.mappings,
                     ResolvedComposePublishedPortMapping {
                         service: mapping.service.clone(),
                         target: mapping.target,
-                        protocol: mapping.protocol,
-                        host,
-                        host_ip: mapping.host_ip.clone(),
+                        host: assignment.host,
+                        host_ip: assignment.host_ip.clone(),
                     },
-                    |left, right| {
-                        left.service == right.service
-                            && left.target == right.target
-                            && left.protocol == right.protocol
-                    },
+                    |left, right| left.service == right.service && left.target == right.target,
                 );
+            } else {
+                remove_by_identity(&mut self.compose.published_ports.mappings, |existing| {
+                    existing.service == mapping.service && existing.target == mapping.target
+                });
             }
         }
 
-        let clone_isolation = &compose.clone_isolation;
-        if let Some(enabled) = clone_isolation.enabled {
-            self.compose.clone_isolation.enabled = enabled;
+        let isolation = &compose.clone_isolation;
+        let resolved = &mut self.compose.clone_isolation;
+        if let Some(pool) = isolation.subnet_pool {
+            resolved.networks.subnet_pool = Some(pool);
         }
-        if let Some(relocation) = clone_isolation.networks.relocation {
-            self.compose.clone_isolation.networks.relocation = relocation;
+        if isolation.relocate_subnets {
+            resolved.networks.relocation = true;
+            resolved.networks.subnet_prefix = isolation.subnet_prefix;
+            resolved.endpoints.clone_from(&isolation.endpoints);
         }
-        if let Some(subnet_pool) = &clone_isolation.networks.subnet_pool {
-            self.compose.clone_isolation.networks.subnet_pool = Some(subnet_pool.clone());
+        if let Some(rewrite_container_names) = isolation.rewrite_container_names {
+            resolved.names.rewrite_container_names = rewrite_container_names;
         }
-        if let Some(subnet_prefix) = clone_isolation.networks.subnet_prefix {
-            self.compose.clone_isolation.networks.subnet_prefix = Some(subnet_prefix);
-        }
-        if let Some(rewrite_container_names) = clone_isolation.names.rewrite_container_names {
-            self.compose.clone_isolation.names.rewrite_container_names = rewrite_container_names;
-        }
-        if let Some(rewrite_resource_names) = clone_isolation.names.rewrite_resource_names {
-            self.compose.clone_isolation.names.rewrite_resource_names = rewrite_resource_names;
-        }
-        self.compose
-            .clone_isolation
-            .endpoints
-            .extend(clone_isolation.endpoints.iter().map(|endpoint| {
-                ResolvedComposeCloneIsolationEndpoint {
-                    service: endpoint.service.clone(),
-                    env: endpoint.env.clone(),
-                    value: endpoint.value.clone(),
-                }
-            }));
-    }
-
-    fn merge_mount(&mut self, mount: LayerMount) {
-        if !mount.enabled {
-            remove_by_identity(&mut self.mounts, |existing| existing.target == mount.target);
-            return;
-        }
-
-        if let Some(mount_type) = mount.mount_type {
-            replace_by_identity(
-                &mut self.mounts,
-                ResolvedMount {
-                    source: mount.source,
-                    target: mount.target,
-                    mount_type,
-                    read_only: mount.read_only,
-                    resolve_symlink: mount.resolve_symlink,
-                    create: mount.create,
-                    origin: mount.origin,
-                },
-                |left, right| left.target == right.target,
-            );
+        if let Some(rewrite_resource_names) = isolation.rewrite_resource_names {
+            resolved.names.rewrite_resource_names = rewrite_resource_names;
         }
     }
 
-    fn merge_port(&mut self, port: LayerPort, source_priority: PortSourcePriority) {
-        if !port.enabled {
-            remove_by_identity(&mut self.ports, |existing| {
-                existing.port.protocol == port.protocol
-                    && existing.port.service == port.service
-                    && existing.port.container == port.container
-                    && existing.port.host_ip == port.host_ip
-            });
-            return;
+    fn append_port_override(&mut self, mut entry: MergedPort) {
+        if entry.port.service == self.primary {
+            entry.port.service = None;
         }
-
-        replace_by_identity(
-            &mut self.ports,
-            MergedPort::plain(port, source_priority),
-            same_merged_port_identity,
-        );
-    }
-
-    fn merge_forward_port(&mut self, port: LayerForwardPort, source_priority: PortSourcePriority) {
-        replace_by_identity(
-            &mut self.ports,
-            MergedPort::forward(port, source_priority),
-            same_merged_port_identity,
-        );
+        remove_by_identity(&mut self.ports, |existing| {
+            same_merged_port_identity(existing, &entry)
+        });
+        self.ports.push(entry);
     }
 
     fn merge_auto_ports(&mut self, auto_ports: LayerAutoPorts) {
-        if let Some(enabled) = auto_ports.enabled {
-            self.auto_ports.enabled = enabled;
+        if let Some(mode) = auto_ports.mode {
+            self.auto_ports.mode = mode;
         }
         if let Some(min) = auto_ports.min {
             self.auto_ports.min = min;
@@ -411,37 +365,6 @@ impl MergeAccumulator {
         }
         if let Some(ignore) = auto_ports.ignore {
             self.auto_ports.ignore = ignore;
-        }
-        if let Some(on_auto_forward) = auto_ports.on_auto_forward {
-            self.auto_ports.on_auto_forward = on_auto_forward;
-        }
-    }
-
-    const fn merge_credentials(&mut self, credentials: &LayerCredentials) {
-        if let Some(enabled) = credentials.git.enabled {
-            self.credentials.git.enabled = enabled;
-        }
-        if let Some(copy_user) = credentials.git.copy_user {
-            self.credentials.git.copy_user = copy_user;
-        }
-        if let Some(copy_global_config) = credentials.git.copy_global_config {
-            self.credentials.git.copy_global_config = copy_global_config;
-        }
-        if let Some(https) = credentials.git.https {
-            self.credentials.git.https = https;
-        }
-        if let Some(ssh_agent) = credentials.git.ssh_agent {
-            self.credentials.git.ssh_agent = ssh_agent;
-        }
-
-        if let Some(enabled) = credentials.github.enabled {
-            self.credentials.github.enabled = enabled;
-        }
-        if let Some(mode) = credentials.github.mode {
-            self.credentials.github.mode = mode;
-        }
-        if let Some(install_feature_if_missing) = credentials.github.install_feature_if_missing {
-            self.credentials.github.install_feature_if_missing = install_feature_if_missing;
         }
     }
 
@@ -533,27 +456,21 @@ impl MergeAccumulator {
 
     fn into_resolved(mut self) -> ResolvedConfig {
         self.apply_forward_port_attributes();
-        if !self.compose_published_ports_automatic_relocation_explicit {
-            self.compose.published_ports.automatic_relocation =
-                self.compose.clone_isolation.enabled;
-        }
         self.devcontainer.init = self.devcontainer_init;
         self.devcontainer.privileged = self.devcontainer_privileged;
+        if !self.compose.clone_isolation.networks.relocation {
+            self.compose.clone_isolation.networks.subnet_pool = None;
+        }
         self.ports
             .sort_by_key(|entry| std::cmp::Reverse(entry.source_priority));
         self.compose
             .published_ports
             .mappings
             .sort_by(|left, right| {
-                (&left.service, left.protocol, left.target).cmp(&(
-                    &right.service,
-                    right.protocol,
-                    right.target,
-                ))
+                (&left.service, left.target).cmp(&(&right.service, right.target))
             });
 
         ResolvedConfig {
-            shell: self.shell,
             features: self.features,
             dotfiles: self.dotfiles,
             mounts: self.mounts,
@@ -562,9 +479,9 @@ impl MergeAccumulator {
                 auto: self.auto_ports,
             },
             compose: self.compose,
-            container: self.container,
+            session: self.session,
             devcontainer: self.devcontainer,
-            credentials: self.credentials,
+            host: self.host,
             hooks: self.hooks,
         }
     }
@@ -678,20 +595,23 @@ mod tests {
     use super::*;
     use crate::config::{
         layer::{LayerDevcontainerMetadata, LayerHook, LayerPublishPort, canonical_feature_id},
-        schema::RawDecuneConfig,
+        path::ConfigPathOrigin,
         types::{
-            Command, DEFAULT_PORT_HOST_IP, DotfileConflict, GitHttpsMode, GithubCredentialsMode,
-            OnAutoForward, PortProtocol, SshAgentMode,
+            Command, DEFAULT_PORT_HOST_IP, DotfileConflict, GitHttpsMode, PortProtocol,
+            SshAgentMode,
         },
     };
     use toml::Value;
 
-    fn raw_config(contents: &str) -> RawDecuneConfig {
-        toml::from_str(contents).expect("test config should parse")
-    }
-
     fn raw_layer(contents: &str) -> ConfigLayer {
-        ConfigLayer::from_raw_decune(raw_config(contents))
+        crate::config::load::parse_config_str(
+            contents,
+            std::path::Path::new("config.toml"),
+            ConfigPathOrigin::Project,
+            Some("app"),
+        )
+        .unwrap()
+        .layer
     }
 
     fn shell_commands(hooks: &[LayerHook]) -> Vec<&str> {
@@ -710,31 +630,25 @@ mod tests {
 
         assert!(config.devcontainer.container_env.is_empty());
         assert!(config.devcontainer.remote_env.is_empty());
-        assert_eq!(config.shell, None);
+        assert_eq!(config.session.shell, None);
         assert_eq!(config.features, Vec::new());
         assert_eq!(config.dotfiles, Vec::new());
         assert_eq!(config.mounts, Vec::new());
         assert_eq!(config.ports.entries, Vec::new());
-        assert!(config.ports.auto.enabled);
-        assert_eq!(config.ports.auto.min, 1024);
-        assert_eq!(config.ports.auto.max, 32768);
-        assert_eq!(config.ports.auto.ignore, Vec::<u16>::new());
-        assert_eq!(config.ports.auto.on_auto_forward, OnAutoForward::Notify);
-        assert!(!config.compose.published_ports.automatic_relocation);
-        assert!(!config.compose.published_ports.warn_on_relocation);
-        assert!(config.container.cli.enabled);
-        assert!(config.devcontainer.update_remote_user_uid);
-        assert!(config.credentials.git.enabled);
-        assert!(config.credentials.git.copy_user);
-        assert!(!config.credentials.git.copy_global_config);
-        assert_eq!(config.credentials.git.https, GitHttpsMode::HostHelper);
-        assert_eq!(config.credentials.git.ssh_agent, SshAgentMode::Auto);
-        assert!(config.credentials.github.enabled);
         assert_eq!(
-            config.credentials.github.mode,
-            GithubCredentialsMode::GhTokenFile
+            config.ports.auto.mode,
+            crate::config::types::AutoForwardMode::Notify
         );
-        assert!(config.credentials.github.install_feature_if_missing);
+        assert_eq!(config.ports.auto.min, 1024);
+        assert_eq!(config.ports.auto.max, 32767);
+        assert_eq!(config.ports.auto.ignore, Vec::<u16>::new());
+        assert!(!config.compose.published_ports.automatic_relocation);
+        assert!(config.session.container_cli);
+        assert!(config.devcontainer.update_remote_user_uid);
+        assert!(!config.host.git_user);
+        assert_eq!(config.host.git_https, GitHttpsMode::Off);
+        assert_eq!(config.host.ssh_agent, SshAgentMode::Off);
+        assert!(!config.host.github_cli);
     }
 
     fn env_metadata_layer(container_value: &str, remote_value: &str) -> ConfigLayer {
@@ -884,11 +798,11 @@ REMOTE_SHARED = ""
             (true, Some(false), false),
         ] {
             let global = raw_layer(&format!(
-                "version = 1\n\n[container.cli]\nenabled = {global}\n"
+                "version = 1\n\n[session]\ncontainer_cli = {global}\n"
             ));
             let project = project.map(|enabled| {
                 raw_layer(&format!(
-                    "version = 1\n\n[container.cli]\nenabled = {enabled}\n"
+                    "version = 1\n\n[session]\ncontainer_cli = {enabled}\n"
                 ))
             });
 
@@ -898,7 +812,7 @@ REMOTE_SHARED = ""
                 ..ConfigMergeInput::default()
             });
 
-            assert_eq!(config.container.cli.enabled, expected);
+            assert_eq!(config.session.container_cli, expected);
         }
     }
 
@@ -907,12 +821,11 @@ REMOTE_SHARED = ""
         let config = resolve_config(ConfigMergeInput::default());
         let clone_isolation = &config.compose.clone_isolation;
 
-        assert!(!clone_isolation.enabled);
         assert!(!clone_isolation.networks.relocation);
         assert_eq!(clone_isolation.networks.subnet_pool, None);
         assert_eq!(clone_isolation.networks.subnet_prefix, None);
-        assert!(clone_isolation.names.rewrite_container_names);
-        assert!(clone_isolation.names.rewrite_resource_names);
+        assert!(!clone_isolation.names.rewrite_container_names);
+        assert!(!clone_isolation.names.rewrite_resource_names);
         assert_eq!(clone_isolation.endpoints, Vec::new());
     }
 
@@ -1286,8 +1199,8 @@ version = "latest"
                 r#"
 version = 1
 
-[features."ghcr.io/devcontainers/features/github-cli:2"]
-enabled = false
+[features]
+"ghcr.io/devcontainers/features/github-cli" = false
 "#,
             )),
             ..ConfigMergeInput::default()
@@ -1311,8 +1224,8 @@ version = "global"
                 r#"
 version = 1
 
-[features."ghcr.io/example/features/tool:2"]
-enabled = false
+[features]
+"ghcr.io/example/features/tool" = false
 "#,
             )),
             project: Some(raw_layer(
@@ -1365,8 +1278,8 @@ version = "global"
                 r#"
 version = 1
 
-[features."ghcr.io/example/features/tool:2"]
-enabled = false
+[features]
+"ghcr.io/example/features/tool" = false
 "#,
             )),
             ..ConfigMergeInput::default()
@@ -1505,8 +1418,8 @@ version = "two"
                 r#"
 version = 1
 
-[features."ghcr.io/example/features/tool"]
-enabled = false
+[features]
+"ghcr.io/example/features/tool" = false
 "#,
             )),
             ..ConfigMergeInput::default()
@@ -1516,89 +1429,18 @@ enabled = false
     }
 
     #[test]
-    fn project_mount_replaces_same_target() {
-        let config = resolve_config(ConfigMergeInput {
-            global: Some(raw_layer(
-                r#"
-version = 1
-
-[[mounts]]
-source = "/global"
-target = "/work"
-type = "bind"
-read_only = true
-"#,
-            )),
-            project: Some(raw_layer(
-                r#"
-version = 1
-
-[[mounts]]
-source = "/project"
-target = "/work"
-type = "bind"
-"#,
-            )),
-            ..ConfigMergeInput::default()
-        });
-
-        assert_eq!(config.mounts.len(), 1);
-        assert_eq!(config.mounts[0].source.as_deref(), Some("/project"));
-        assert!(!config.mounts[0].read_only);
-    }
-
-    #[test]
-    fn project_dotfile_replaces_same_target() {
-        let config = resolve_config(ConfigMergeInput {
-            global: Some(raw_layer(
-                r#"
-version = 1
-
-[[dotfiles]]
-source = "~/.config/nvim"
-target = ".config/nvim"
-read_only = true
-"#,
-            )),
-            project: Some(raw_layer(
-                r#"
-version = 1
-
-[[dotfiles]]
-source = ".decune/nvim"
-target = ".config/nvim"
-read_only = false
-resolve_symlink = false
-on_conflict = "backup"
-"#,
-            )),
-            ..ConfigMergeInput::default()
-        });
-
-        let [ResolvedDotfileEntry::Enabled(dotfile)] = config.dotfiles.as_slice() else {
-            panic!("expected one enabled dotfile");
-        };
-        assert_eq!(dotfile.source, ".decune/nvim");
-        assert!(!dotfile.read_only);
-        assert!(!dotfile.resolve_symlink);
-        assert_eq!(dotfile.on_conflict, DotfileConflict::Backup);
-    }
-
-    #[test]
-    fn dotfile_and_mount_defaults_are_documented() {
+    fn dotfile_and_mount_defaults_are_applied_to_declarations() {
         let config = resolve_config(ConfigMergeInput {
             project: Some(raw_layer(
                 r#"
 version = 1
 
-[[dotfiles]]
-source = "~/.config/git"
-target = ".config/git"
+[dotfiles]
+".config/git" = { source = "~/.config/git" }
 
-[[mounts]]
-source = "/workspace"
-target = "/workspace"
-type = "bind"
+[mounts]
+"/workspace" = { bind = "/workspace" }
+"/cache" = { anonymous = true }
 "#,
             )),
             ..ConfigMergeInput::default()
@@ -1610,68 +1452,22 @@ type = "bind"
         assert!(dotfile.read_only);
         assert!(dotfile.resolve_symlink);
         assert_eq!(dotfile.on_conflict, DotfileConflict::Fail);
-        assert!(!config.mounts[0].read_only);
-        assert!(config.mounts[0].resolve_symlink);
-        assert_eq!(config.mounts[0].create, None);
-    }
-
-    #[test]
-    fn project_can_disable_global_mount_by_target() {
-        let config = resolve_config(ConfigMergeInput {
-            global: Some(raw_layer(
-                r#"
-version = 1
-
-[[mounts]]
-source = "/global"
-target = "/work"
-type = "bind"
-"#,
-            )),
-            project: Some(raw_layer(
-                r#"
-version = 1
-
-[[mounts]]
-target = "/work"
-enabled = false
-"#,
-            )),
-            ..ConfigMergeInput::default()
-        });
-
-        assert_eq!(config.mounts, Vec::new());
-    }
-
-    #[test]
-    fn project_can_disable_global_dotfile_by_target() {
-        let config = resolve_config(ConfigMergeInput {
-            global: Some(raw_layer(
-                r#"
-version = 1
-
-[[dotfiles]]
-source = "~/.config/nvim"
-target = ".config/nvim"
-"#,
-            )),
-            project: Some(raw_layer(
-                r#"
-version = 1
-
-[[dotfiles]]
-source = "ignored"
-target = ".config/nvim"
-enabled = false
-"#,
-            )),
-            ..ConfigMergeInput::default()
-        });
-
-        let [ResolvedDotfileEntry::Disabled(dotfile)] = config.dotfiles.as_slice() else {
-            panic!("expected one disabled dotfile");
-        };
-        assert_eq!(dotfile.target, ".config/nvim");
+        assert_eq!(config.mounts.len(), 2);
+        for mount in config.mounts {
+            match mount.kind {
+                Some(crate::config::layer::MountSource::Bind {
+                    create_dir,
+                    resolve_symlink,
+                    ..
+                }) => {
+                    assert!(mount.read_only);
+                    assert!(!create_dir);
+                    assert!(resolve_symlink);
+                }
+                Some(crate::config::layer::MountSource::Volume(None)) => assert!(!mount.read_only),
+                other => panic!("unexpected mount source: {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -1681,7 +1477,7 @@ enabled = false
                 r#"
 version = 1
 
-[[ports]]
+[[forward.manual]]
 container = 3000
 host = 3000
 label = "global"
@@ -1691,9 +1487,9 @@ label = "global"
                 r"
 version = 1
 
-[[ports]]
+[[forward.manual]]
 container = 3000
-enabled = false
+remove = true
 ",
             )),
             ..ConfigMergeInput::default()
@@ -1709,13 +1505,13 @@ enabled = false
                 r#"
 version = 1
 
-[[ports]]
+[[forward.manual]]
 container = 3000
 host = 3000
 host_ip = "127.0.0.1"
 label = "loopback"
 
-[[ports]]
+[[forward.manual]]
 container = 3000
 host = 3000
 host_ip = "0.0.0.0"
@@ -1726,11 +1522,10 @@ label = "public"
                 r#"
 version = 1
 
-[[ports]]
+[[forward.manual]]
 container = 3000
-host = 13000
-host_ip = "127.0.0.1"
-enabled = false
+host_ip = "localhost"
+remove = true
 "#,
             )),
             ..ConfigMergeInput::default()
@@ -1806,14 +1601,12 @@ command = "project.sh"
                     command: Command::Shell("global.sh".to_owned()),
                     location: None,
                     user: None,
-                    shell: true,
                     workdir: None,
                 },
                 LayerHook {
                     command: Command::Shell("project.sh".to_owned()),
                     location: None,
                     user: None,
-                    shell: true,
                     workdir: None,
                 },
             ]
@@ -1821,122 +1614,45 @@ command = "project.sh"
     }
 
     #[test]
-    fn hook_shell_defaults_follow_command_form() {
+    fn shell_can_be_cleared_without_affecting_host_permissions() {
+        let global = crate::config::load::parse_config_str(
+            "version = 1\n[session]\nshell = '/bin/zsh'\n[host]\ngit_user = true",
+            std::path::Path::new("config.toml"),
+            ConfigPathOrigin::Global,
+            None,
+        )
+        .unwrap()
+        .layer;
         let config = resolve_config(ConfigMergeInput {
-            project: Some(raw_layer(
-                r#"
-version = 1
-
-[[hooks.before_post_create]]
-command = "shell-form.sh"
-
-[[hooks.before_post_create]]
-command = ["bash", "args-form.sh"]
-"#,
-            )),
+            global: Some(global.clone()),
+            project: Some(raw_layer("version = 1\n[session]\nshell = false")),
             ..ConfigMergeInput::default()
         });
-
-        assert!(config.hooks.before_post_create[0].shell);
-        assert!(!config.hooks.before_post_create[1].shell);
+        assert_eq!(config.session.shell, None);
+        assert!(config.host.git_user);
+        let config = resolve_config(ConfigMergeInput {
+            global: Some(global),
+            project: Some(raw_layer("version = 1\nhost = false")),
+            ..ConfigMergeInput::default()
+        });
+        assert_eq!(config.session.shell.as_deref(), Some("/bin/zsh"));
+        assert_eq!(config.host, HostPermissions::default());
     }
 
     #[test]
-    fn explicit_hook_shell_overrides_default() {
-        let config = resolve_config(ConfigMergeInput {
-            project: Some(raw_layer(
-                r#"
-version = 1
-
-[[hooks.before_post_create]]
-command = "shell-form.sh"
-shell = false
-
-[[hooks.before_post_create]]
-command = ["bash", "args-form.sh"]
-shell = true
-"#,
-            )),
-            ..ConfigMergeInput::default()
-        });
-
-        assert!(!config.hooks.before_post_create[0].shell);
-        assert!(config.hooks.before_post_create[1].shell);
-    }
-
-    #[test]
-    fn scalar_and_cli_layer_win_by_precedence() {
-        let config = resolve_config(ConfigMergeInput {
-            global: Some(raw_layer("version = 1\nshell = '/bin/bash'\n")),
-            project: Some(raw_layer("version = 1\nshell = '/bin/zsh'\n")),
-            cli: Some(ConfigLayer {
-                shell: Some("/usr/bin/fish".to_owned()),
-                ..ConfigLayer::default()
-            }),
-            ..ConfigMergeInput::default()
-        });
-
-        assert_eq!(config.shell.as_deref(), Some("/usr/bin/fish"));
-    }
-
-    #[test]
-    fn scalar_without_cli_follows_documented_layer_precedence() {
-        let config = resolve_config(ConfigMergeInput {
-            image_metadata: vec![raw_layer("version = 1\nshell = '/bin/image'\n")],
-            global: Some(raw_layer("version = 1\nshell = '/bin/global'\n")),
-            devcontainer: Some(raw_layer("version = 1\nshell = '/bin/devcontainer'\n")),
-            project: Some(raw_layer("version = 1\nshell = '/bin/project'\n")),
-            ..ConfigMergeInput::default()
-        });
-
-        assert_eq!(config.shell.as_deref(), Some("/bin/project"));
-    }
-
-    #[test]
-    fn credentials_merge_fieldwise_by_precedence() {
+    fn feature_removal_precedes_additions_and_matches_local_paths() {
         let config = resolve_config(ConfigMergeInput {
             global: Some(raw_layer(
-                r#"
-version = 1
-
-[credentials.git]
-enabled = false
-copy_user = false
-copy_global_config = true
-https = "off"
-ssh_agent = "required"
-
-[credentials.github]
-enabled = false
-mode = "off"
-install_feature_if_missing = false
-"#,
+                "version = 1\n[features]\n'./tool//./sub' = {}\n'ghcr.io/a/b:1' = {}",
             )),
             project: Some(raw_layer(
-                r#"
-version = 1
-
-[credentials.git]
-https = "host-helper-read-only"
-
-[credentials.github]
-enabled = true
-"#,
+                "version = 1\n[features]\n'./tool/sub' = false\n'ghcr.io/a/b:latest' = { enabled = false }\n'ghcr.io/a/b' = false",
             )),
             ..ConfigMergeInput::default()
         });
-
-        assert!(!config.credentials.git.enabled);
-        assert!(!config.credentials.git.copy_user);
-        assert!(config.credentials.git.copy_global_config);
-        assert_eq!(
-            config.credentials.git.https,
-            GitHttpsMode::HostHelperReadOnly
-        );
-        assert_eq!(config.credentials.git.ssh_agent, SshAgentMode::Required);
-        assert!(config.credentials.github.enabled);
-        assert_eq!(config.credentials.github.mode, GithubCredentialsMode::Off);
-        assert!(!config.credentials.github.install_feature_if_missing);
+        assert_eq!(config.features.len(), 1);
+        assert_eq!(config.features[0].id, "ghcr.io/a/b:latest");
+        assert_eq!(config.features[0].options["enabled"], Value::Boolean(false));
     }
 
     #[test]
@@ -1946,7 +1662,7 @@ enabled = true
                 r#"
 version = 1
 
-[[ports]]
+[[forward.manual]]
 container = 3000
 host = 3000
 host_ip = "127.0.0.1"
@@ -1957,13 +1673,13 @@ label = "global"
                 r#"
 version = 1
 
-[[ports]]
+[[forward.manual]]
 container = 3000
 host = 13000
 host_ip = "127.0.0.1"
 label = "project"
 
-[[ports]]
+[[forward.manual]]
 container = 3000
 host = 23000
 host_ip = "0.0.0.0"
@@ -1994,7 +1710,7 @@ label = "public"
                 r#"
 version = 1
 
-[[ports]]
+[[forward.manual]]
 container = 3000
 host = 4000
 label = "global"
@@ -2005,15 +1721,14 @@ label = "global"
                 r#"
 version = 1
 
-[[ports]]
+[[forward.manual]]
 container = 3000
 host = 5000
 label = "project"
 "#,
             )),
             cli: Some(ConfigLayer {
-                ports: vec![LayerPort {
-                    enabled: true,
+                ports: vec![LayerManualPort::Add(LayerPort {
                     service: None,
                     container: 3000,
                     host: Some(6000),
@@ -2021,7 +1736,7 @@ label = "project"
                     protocol: PortProtocol::Tcp,
                     require_local: false,
                     label: None,
-                }],
+                })],
                 ..ConfigLayer::default()
             }),
             ..ConfigMergeInput::default()
@@ -2039,13 +1754,13 @@ label = "project"
                 r#"
 version = 1
 
-[[ports]]
-service = "app"
+[[forward.manual]]
+service = "web"
 container = 5432
 host = 15432
-label = "app"
+label = "web"
 
-[[ports]]
+[[forward.manual]]
 service = "db"
 container = 5432
 host = 25432
@@ -2056,8 +1771,8 @@ label = "db"
         });
 
         assert_eq!(config.ports.entries.len(), 2);
-        assert_eq!(config.ports.entries[0].service.as_deref(), Some("app"));
-        assert_eq!(config.ports.entries[0].label.as_deref(), Some("app"));
+        assert_eq!(config.ports.entries[0].service.as_deref(), Some("web"));
+        assert_eq!(config.ports.entries[0].label.as_deref(), Some("web"));
         assert_eq!(config.ports.entries[1].service.as_deref(), Some("db"));
         assert_eq!(config.ports.entries[1].label.as_deref(), Some("db"));
     }
@@ -2077,7 +1792,7 @@ label = "db"
                 r"
 version = 1
 
-[[ports]]
+[[forward.manual]]
 container = 3000
 host = 8080
 ",
@@ -2087,14 +1802,13 @@ host = 8080
                 r"
 version = 1
 
-[[ports]]
+[[forward.manual]]
 container = 3001
 host = 8080
 ",
             )),
             cli: Some(ConfigLayer {
-                ports: vec![LayerPort {
-                    enabled: true,
+                ports: vec![LayerManualPort::Add(LayerPort {
                     service: None,
                     container: 3003,
                     host: Some(8080),
@@ -2102,7 +1816,7 @@ host = 8080
                     protocol: PortProtocol::Tcp,
                     require_local: false,
                     label: None,
-                }],
+                })],
                 ..ConfigLayer::default()
             }),
             ..ConfigMergeInput::default()
@@ -2131,7 +1845,7 @@ host = 8080
                 r"
 version = 1
 
-[ports.auto]
+[forward.auto]
 ignore = [22]
 ",
             )),
@@ -2139,32 +1853,18 @@ ignore = [22]
                 r"
 version = 1
 
-[ports.auto]
-enabled = false
+[forward.auto]
+mode = 'off'
 ",
             )),
             ..ConfigMergeInput::default()
         });
 
-        assert!(!config.ports.auto.enabled);
+        assert_eq!(
+            config.ports.auto.mode,
+            crate::config::types::AutoForwardMode::Off
+        );
         assert_eq!(config.ports.auto.ignore, vec![22]);
-    }
-
-    #[test]
-    fn open_browser_on_auto_forward_resolves_to_notify() {
-        let config = resolve_config(ConfigMergeInput {
-            project: Some(raw_layer(
-                r#"
-version = 1
-
-[ports.auto]
-on_auto_forward = "openBrowser"
-"#,
-            )),
-            ..ConfigMergeInput::default()
-        });
-
-        assert_eq!(config.ports.auto.on_auto_forward, OnAutoForward::Notify);
     }
 
     #[test]
@@ -2174,16 +1874,14 @@ on_auto_forward = "openBrowser"
                 r"
 version = 1
 
-[compose.published_ports]
-automatic_relocation = true
-warn_on_relocation = true
+[compose]
+relocate_ports = true
 ",
             )),
             ..ConfigMergeInput::default()
         });
 
         assert!(config.compose.published_ports.automatic_relocation);
-        assert!(config.compose.published_ports.warn_on_relocation);
     }
 
     #[test]
@@ -2193,24 +1891,22 @@ warn_on_relocation = true
                 r"
 version = 1
 
-[compose.published_ports]
-automatic_relocation = true
-warn_on_relocation = true
+[compose]
+relocate_ports = true
 ",
             )),
             project: Some(raw_layer(
                 r"
 version = 1
 
-[compose.published_ports]
-automatic_relocation = false
+[compose]
+relocate_ports = false
 ",
             )),
             cli: Some(ConfigLayer {
                 compose: crate::config::layer::LayerCompose {
                     published_ports: crate::config::layer::LayerComposePublishedPorts {
                         automatic_relocation: Some(true),
-                        warn_on_relocation: Some(false),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -2221,7 +1917,6 @@ automatic_relocation = false
         });
 
         assert!(config.compose.published_ports.automatic_relocation);
-        assert!(!config.compose.published_ports.warn_on_relocation);
     }
 
     #[test]
@@ -2231,15 +1926,13 @@ automatic_relocation = false
                 r#"
 version = 1
 
-[compose.published_ports]
-
-[[compose.published_ports.mappings]]
+[[compose.published_ports]]
 service = "app"
 target = 502
 host = 1502
 host_ip = "127.0.0.1"
 
-[[compose.published_ports.mappings]]
+[[compose.published_ports]]
 service = "worker"
 target = 8080
 host = 18080
@@ -2249,17 +1942,15 @@ host = 18080
                 r#"
 version = 1
 
-[compose.published_ports]
-
-[[compose.published_ports.mappings]]
+[[compose.published_ports]]
 service = "app"
 target = 502
 host = 2502
 
-[[compose.published_ports.mappings]]
+[[compose.published_ports]]
 service = "worker"
 target = 8080
-enabled = false
+remove = true
 "#,
             )),
             ..ConfigMergeInput::default()
@@ -2270,7 +1961,6 @@ enabled = false
             vec![ResolvedComposePublishedPortMapping {
                 service: "app".to_owned(),
                 target: 502,
-                protocol: PortProtocol::Tcp,
                 host: 2502,
                 host_ip: None,
             }]
@@ -2285,13 +1975,13 @@ enabled = false
                 r"
 version = 1
 
-[compose.published_ports]
-automatic_relocation = true
+[compose]
+relocate_ports = true
 ",
             )),
             cli: Some(ConfigLayer {
                 auto_ports: Some(LayerAutoPorts {
-                    enabled: Some(false),
+                    mode: Some(crate::config::types::AutoForwardMode::Off),
                     ..LayerAutoPorts::default()
                 }),
                 ..ConfigLayer::default()
@@ -2299,7 +1989,10 @@ automatic_relocation = true
             ..ConfigMergeInput::default()
         });
 
-        assert!(!config.ports.auto.enabled);
+        assert_eq!(
+            config.ports.auto.mode,
+            crate::config::types::AutoForwardMode::Off
+        );
         assert!(config.compose.published_ports.automatic_relocation);
 
         let disabled_by_cli = resolve_config(ConfigMergeInput {
@@ -2307,8 +2000,8 @@ automatic_relocation = true
                 r"
 version = 1
 
-[compose.published_ports]
-automatic_relocation = true
+[compose]
+relocate_ports = true
 ",
             )),
             cli: Some(ConfigLayer {
@@ -2325,219 +2018,5 @@ automatic_relocation = true
         });
 
         assert!(!disabled_by_cli.compose.published_ports.automatic_relocation);
-    }
-
-    #[test]
-    fn compose_clone_isolation_config_resolves_with_layer_precedence() {
-        let config = resolve_config(ConfigMergeInput {
-            global: Some(raw_layer(
-                r#"
-version = 1
-
-[compose.clone_isolation]
-enabled = true
-
-[compose.clone_isolation.networks]
-relocation = true
-subnet_pool = "10.200.0.0/16"
-
-[compose.clone_isolation.names]
-rewrite_container_names = false
-
-[[compose.clone_isolation.endpoints]]
-service = "app"
-env = "HOST_AGENT_ENDPOINT"
-value = "grpc://${decune.network.fixed_net.gateway}:50051"
-"#,
-            )),
-            project: Some(raw_layer(
-                r"
-version = 1
-
-[compose.clone_isolation.networks]
-subnet_prefix = 24
-
-[compose.clone_isolation.names]
-rewrite_container_names = true
-rewrite_resource_names = false
-",
-            )),
-            ..ConfigMergeInput::default()
-        });
-
-        let clone_isolation = &config.compose.clone_isolation;
-        assert!(clone_isolation.enabled);
-        assert!(clone_isolation.networks.relocation);
-        assert_eq!(
-            clone_isolation.networks.subnet_pool.as_deref(),
-            Some("10.200.0.0/16")
-        );
-        assert_eq!(clone_isolation.networks.subnet_prefix, Some(24));
-        assert!(clone_isolation.names.rewrite_container_names);
-        assert!(!clone_isolation.names.rewrite_resource_names);
-        assert_eq!(clone_isolation.endpoints.len(), 1);
-        assert_eq!(clone_isolation.endpoints[0].service, "app");
-        config.validate().expect("merged config should be valid");
-    }
-
-    #[test]
-    fn clone_isolation_enables_automatic_published_port_relocation_by_default() {
-        let enabled = resolve_config(ConfigMergeInput {
-            project: Some(raw_layer(
-                r"
-version = 1
-
-[compose.clone_isolation]
-enabled = true
-",
-            )),
-            ..ConfigMergeInput::default()
-        });
-        assert!(enabled.compose.published_ports.automatic_relocation);
-
-        let disabled_in_project = resolve_config(ConfigMergeInput {
-            project: Some(raw_layer(
-                r"
-version = 1
-
-[compose.clone_isolation]
-enabled = true
-
-[compose.published_ports]
-automatic_relocation = false
-",
-            )),
-            ..ConfigMergeInput::default()
-        });
-        assert!(
-            !disabled_in_project
-                .compose
-                .published_ports
-                .automatic_relocation
-        );
-
-        let disabled_globally = resolve_config(ConfigMergeInput {
-            global: Some(raw_layer(
-                r"
-version = 1
-
-[compose.published_ports]
-automatic_relocation = false
-",
-            )),
-            project: Some(raw_layer(
-                r"
-version = 1
-
-[compose.clone_isolation]
-enabled = true
-",
-            )),
-            ..ConfigMergeInput::default()
-        });
-        assert!(
-            !disabled_globally
-                .compose
-                .published_ports
-                .automatic_relocation
-        );
-    }
-
-    #[test]
-    fn disabled_clone_isolation_ignores_inactive_invalid_settings() {
-        let config = resolve_config(ConfigMergeInput {
-            project: Some(raw_layer(
-                r#"
-version = 1
-
-[compose.clone_isolation]
-enabled = false
-
-[compose.clone_isolation.networks]
-relocation = true
-subnet_pool = "not-a-cidr"
-subnet_prefix = 31
-
-[[compose.clone_isolation.endpoints]]
-service = "app"
-env = "ENDPOINT"
-value = "first"
-
-[[compose.clone_isolation.endpoints]]
-service = "app"
-env = "ENDPOINT"
-value = "second"
-"#,
-            )),
-            ..ConfigMergeInput::default()
-        });
-
-        config
-            .validate()
-            .expect("disabled clone isolation settings should be inactive");
-    }
-
-    #[test]
-    fn clone_isolation_rejects_invalid_network_settings() {
-        for (settings, expected) in [
-            (
-                "relocation = true\n",
-                "subnet_pool is required when network relocation is enabled",
-            ),
-            (
-                "subnet_pool = \"not-a-cidr\"\n",
-                "subnet_pool must be a valid IPv4 CIDR",
-            ),
-            (
-                "subnet_pool = \"10.200.0.0/16\"\nsubnet_prefix = 15\n",
-                "subnet_prefix must be at least the subnet pool prefix 16",
-            ),
-            (
-                "subnet_pool = \"10.200.0.0/16\"\nsubnet_prefix = 31\n",
-                "subnet_prefix must be less than 31",
-            ),
-        ] {
-            let config = resolve_config(ConfigMergeInput {
-                project: Some(raw_layer(&format!(
-                    "version = 1\n\n[compose.clone_isolation]\nenabled = true\n\n[compose.clone_isolation.networks]\n{settings}"
-                ))),
-                ..ConfigMergeInput::default()
-            });
-
-            let message = config.validate().unwrap_err().to_string();
-            assert!(message.contains("compose_clone_isolation_invalid"));
-            assert!(message.contains(expected), "unexpected error: {message}");
-        }
-    }
-
-    #[test]
-    fn clone_isolation_rejects_duplicate_endpoint_keys() {
-        let config = resolve_config(ConfigMergeInput {
-            project: Some(raw_layer(
-                r#"
-version = 1
-
-[compose.clone_isolation]
-enabled = true
-
-[[compose.clone_isolation.endpoints]]
-service = "app"
-env = "ENDPOINT"
-value = "first"
-
-[[compose.clone_isolation.endpoints]]
-service = "app"
-env = "ENDPOINT"
-value = "second"
-"#,
-            )),
-            ..ConfigMergeInput::default()
-        });
-
-        let message = config.validate().unwrap_err().to_string();
-        assert!(message.contains("compose_clone_isolation_invalid"));
-        assert!(message.contains("duplicate service and env pair"));
-        assert!(message.contains("service `app`"));
-        assert!(message.contains("env `ENDPOINT`"));
     }
 }

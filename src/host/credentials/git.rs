@@ -2,10 +2,10 @@ use std::{
     collections::BTreeMap,
     env,
     fmt::Write as _,
-    fs, io,
+    io,
     io::{Read, Write},
-    os::unix::{fs::PermissionsExt, net::UnixStream},
-    path::{Path, PathBuf},
+    os::unix::net::UnixStream,
+    path::Path,
     process::{Command, Stdio},
 };
 
@@ -16,7 +16,7 @@ use decune_container_protocol::{
 
 use crate::{
     config::{
-        resolved::{ResolvedConfig, ResolvedGitCredentials},
+        resolved::{HostPermissions, ResolvedConfig},
         types::GitHttpsMode,
     },
     docker::{
@@ -26,8 +26,8 @@ use crate::{
     host::{
         container_tools::{ContainerTool, ContainerToolPlatform, stage_container_tool},
         credentials::runtime::{
-            GIT_CREDENTIAL_HELPER_NAME, GIT_CREDENTIAL_HELPER_TARGET, GitCredentialRuntime,
-            HOST_DAEMON_SOCKET_TARGET, HOST_GITCONFIG_NAME, shell_quote,
+            GIT_CREDENTIAL_HELPER_NAME, GIT_CREDENTIAL_HELPER_TARGET, HOST_DAEMON_SOCKET_TARGET,
+            shell_quote,
         },
         runtime::prepare_private_runtime_dir,
     },
@@ -115,7 +115,7 @@ pub(crate) fn handle_git_credential_request(
     if mode == GitHttpsMode::Off {
         bail!("Git HTTPS credential forwarding is disabled");
     }
-    if mode == GitHttpsMode::HostHelperReadOnly && command.is_mutating() {
+    if mode == GitHttpsMode::ReadOnly && command.is_mutating() {
         return Ok(String::new());
     }
 
@@ -123,75 +123,15 @@ pub(crate) fn handle_git_credential_request(
 }
 
 pub(crate) fn prepare_git_credential_runtime(
-    config: &ResolvedConfig,
+    host: HostPermissions,
     runtime_dir: &Path,
     platform: ContainerToolPlatform,
-) -> Result<GitCredentialRuntime> {
-    stage_git_credentials(
-        config,
-        runtime_dir,
-        platform,
-        host_gitconfig_path().as_deref(),
-        None,
-    )
-}
-
-fn stage_git_credentials(
-    config: &ResolvedConfig,
-    runtime_dir: &Path,
-    platform: ContainerToolPlatform,
-    host_gitconfig: Option<&Path>,
-    tool_source_dir: Option<PathBuf>,
-) -> Result<GitCredentialRuntime> {
-    let helper_enabled = git_host_helper_enabled(&config.credentials.git);
-    let copy_global_config =
-        config.credentials.git.enabled && config.credentials.git.copy_global_config;
-
-    let mut runtime = GitCredentialRuntime {
-        cleanup_paths: Vec::new(),
-    };
-    if !helper_enabled && !copy_global_config {
-        return Ok(runtime);
+) -> Result<()> {
+    if git_host_helper_enabled(host) {
+        prepare_private_runtime_dir(runtime_dir, "Git credential")?;
+        stage_container_tool(ContainerTool::GitCredentialHelper, platform, runtime_dir)?;
     }
-
-    prepare_private_runtime_dir(runtime_dir, "Git credential")?;
-
-    if helper_enabled {
-        let helper_path = match tool_source_dir {
-            Some(source_dir) => crate::host::container_tools::stage_container_tool_from_dir(
-                ContainerTool::GitCredentialHelper,
-                platform,
-                runtime_dir,
-                &source_dir,
-            )?,
-            None => {
-                stage_container_tool(ContainerTool::GitCredentialHelper, platform, runtime_dir)?
-            }
-        };
-        runtime.cleanup_paths.push(helper_path);
-    }
-
-    if copy_global_config
-        && let Some(source) = host_gitconfig
-        && source.is_file()
-    {
-        let target = runtime_dir.join(HOST_GITCONFIG_NAME);
-        fs::copy(source, &target).with_context(|| {
-            format!(
-                "Failed to stage host Git config for credential setup: {}",
-                source.display()
-            )
-        })?;
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).with_context(|| {
-            format!(
-                "Failed to set staged host Git config permissions: {}",
-                target.display()
-            )
-        })?;
-        runtime.cleanup_paths.push(target);
-    }
-
-    Ok(runtime)
+    Ok(())
 }
 
 pub(crate) async fn setup_git_credentials(
@@ -200,7 +140,7 @@ pub(crate) async fn setup_git_credentials(
     config: &ResolvedConfig,
     remote_user: &ResolvedRemoteUser,
 ) -> Result<()> {
-    if !git_credentials_setup_enabled(&config.credentials.git) {
+    if !git_credentials_setup_enabled(config.host) {
         return Ok(());
     }
 
@@ -215,7 +155,7 @@ async fn setup_git_credential_helper(
     config: &ResolvedConfig,
     remote_user: &ResolvedRemoteUser,
 ) -> Result<()> {
-    if !git_host_helper_enabled(&config.credentials.git) {
+    if !git_host_helper_enabled(config.host) {
         return Ok(());
     }
 
@@ -233,7 +173,7 @@ async fn setup_git_credential_helper(
         return Ok(());
     }
 
-    let script = git_credential_helper_setup_script(&config.credentials.git)?;
+    let script = git_credential_helper_setup_script(config.host)?;
     let env = BTreeMap::from([("HOME".to_owned(), remote_home.to_owned())]);
     let setup_result = exec_capture_output(
         client,
@@ -285,11 +225,11 @@ async fn setup_git_user_config(
     config: &ResolvedConfig,
     remote_user: &ResolvedRemoteUser,
 ) -> Result<()> {
-    if !git_user_config_copy_enabled(&config.credentials.git) {
+    if !config.host.git_user {
         return Ok(());
     }
 
-    let script = git_user_config_setup_script(&config.credentials.git);
+    let script = git_user_config_setup_script(config.host);
     if script.is_empty() {
         return Ok(());
     }
@@ -325,7 +265,7 @@ async fn setup_git_user_config(
     Ok(())
 }
 
-fn git_credential_helper_setup_script(credentials: &ResolvedGitCredentials) -> Result<String> {
+fn git_credential_helper_setup_script(credentials: HostPermissions) -> Result<String> {
     if !git_host_helper_enabled(credentials) {
         return Ok(String::new());
     }
@@ -343,8 +283,8 @@ fn git_credential_helper_setup_script(credentials: &ResolvedGitCredentials) -> R
     Ok(script)
 }
 
-fn git_user_config_setup_script(credentials: &ResolvedGitCredentials) -> String {
-    if !git_user_config_copy_enabled(credentials) {
+fn git_user_config_setup_script(credentials: HostPermissions) -> String {
+    if !credentials.git_user {
         return String::new();
     }
 
@@ -354,11 +294,11 @@ fn git_user_config_setup_script(credentials: &ResolvedGitCredentials) -> String 
 }
 
 fn git_user_config_setup_script_from_values(
-    credentials: &ResolvedGitCredentials,
+    credentials: HostPermissions,
     name: Option<&str>,
     email: Option<&str>,
 ) -> String {
-    if !git_user_config_copy_enabled(credentials) || (name.is_none() && email.is_none()) {
+    if !credentials.git_user || (name.is_none() && email.is_none()) {
         return String::new();
     }
 
@@ -419,20 +359,12 @@ pub(crate) fn run_git_credential_helper() -> Result<()> {
     Ok(())
 }
 
-const fn git_host_helper_enabled(credentials: &ResolvedGitCredentials) -> bool {
-    credentials.enabled
-        && matches!(
-            credentials.https,
-            GitHttpsMode::HostHelper | GitHttpsMode::HostHelperReadOnly
-        )
+const fn git_host_helper_enabled(credentials: HostPermissions) -> bool {
+    !matches!(credentials.git_https, GitHttpsMode::Off)
 }
 
-const fn git_credentials_setup_enabled(credentials: &ResolvedGitCredentials) -> bool {
-    credentials.enabled && (git_host_helper_enabled(credentials) || credentials.copy_user)
-}
-
-const fn git_user_config_copy_enabled(credentials: &ResolvedGitCredentials) -> bool {
-    credentials.enabled && credentials.copy_user
+const fn git_credentials_setup_enabled(credentials: HostPermissions) -> bool {
+    git_host_helper_enabled(credentials) || credentials.git_user
 }
 
 async fn git_credential_runtime_accessible(
@@ -551,13 +483,6 @@ fn host_git_config_value_from(command: &Path, key: &str) -> Option<String> {
     if value.is_empty() { None } else { Some(value) }
 }
 
-fn host_gitconfig_path() -> Option<PathBuf> {
-    env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .map(|home| home.join(".gitconfig"))
-}
-
 fn git_credential_action_from_args() -> Result<GitCredentialAction> {
     let mut args = env::args();
     let _program = args.next();
@@ -572,21 +497,13 @@ fn git_credential_action_from_args() -> Result<GitCredentialAction> {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        os::unix::fs::PermissionsExt,
-        path::{Path, PathBuf},
-        sync::Mutex,
-    };
+    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::Mutex};
 
     use decune_container_protocol::GitCredentialAction;
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{
-        config::{resolved::ResolvedConfig, types::GitHttpsMode},
-        host::container_tools::ContainerToolPlatform,
-    };
+    use crate::config::{resolved::ResolvedConfig, types::GitHttpsMode};
 
     #[derive(Debug)]
     struct RecordingGitCredentialExecutor {
@@ -678,7 +595,7 @@ mod tests {
 
     #[test]
     fn both_host_helper_modes_forward_get_as_fill() {
-        for mode in [GitHttpsMode::HostHelper, GitHttpsMode::HostHelperReadOnly] {
+        for mode in [GitHttpsMode::ReadWrite, GitHttpsMode::ReadOnly] {
             let executor =
                 RecordingGitCredentialExecutor::with_output("username=octo\npassword=SECRET\n");
             let request = GitCredentialHostRequest::new(
@@ -708,8 +625,7 @@ mod tests {
         );
 
         let output =
-            handle_git_credential_request(&request, &executor, GitHttpsMode::HostHelperReadOnly)
-                .unwrap();
+            handle_git_credential_request(&request, &executor, GitHttpsMode::ReadOnly).unwrap();
 
         assert_eq!(output, "");
         assert!(executor.calls.lock().unwrap().is_empty());
@@ -724,8 +640,7 @@ mod tests {
         );
 
         let output =
-            handle_git_credential_request(&request, &executor, GitHttpsMode::HostHelperReadOnly)
-                .unwrap();
+            handle_git_credential_request(&request, &executor, GitHttpsMode::ReadOnly).unwrap();
 
         assert_eq!(output, "");
         assert!(executor.calls.lock().unwrap().is_empty());
@@ -766,7 +681,7 @@ mod tests {
                 "protocol=https\nhost=github.com\nusername=octo\npassword=SECRET\n\n",
             ),
             &executor,
-            GitHttpsMode::HostHelper,
+            GitHttpsMode::ReadWrite,
         )
         .unwrap();
         let erase_output = handle_git_credential_request(
@@ -775,7 +690,7 @@ mod tests {
                 "protocol=https\nhost=github.com\nusername=octo\n\n",
             ),
             &executor,
-            GitHttpsMode::HostHelper,
+            GitHttpsMode::ReadWrite,
         )
         .unwrap();
 
@@ -798,75 +713,17 @@ mod tests {
     }
 
     #[test]
-    fn runtime_stages_container_helper_in_private_runtime_dir() {
-        let temp = TempDir::new().unwrap();
-        let source_dir = temp.path().join("tools");
-        crate::host::container_tools::write_test_container_tools_bundle(
-            &source_dir,
-            &[crate::host::container_tools::TestContainerToolEntry {
-                tool: ContainerTool::GitCredentialHelper,
-                platform: ContainerToolPlatform::LinuxAmd64,
-                contents: b"helper",
-            }],
-        )
-        .unwrap();
-        let runtime_dir = temp.path().join("runtime");
-        let _runtime = stage_git_credentials(
-            &ResolvedConfig::default(),
-            &runtime_dir,
-            ContainerToolPlatform::LinuxAmd64,
-            None,
-            Some(source_dir),
-        )
-        .unwrap();
-        let helper_path = runtime_dir.join(GIT_CREDENTIAL_HELPER_NAME);
-
-        assert_eq!(mode(&runtime_dir), 0o700);
-        assert_eq!(mode(&helper_path), 0o755);
-        assert_eq!(
-            fs::read(runtime_dir.join("git-credential-decune")).unwrap(),
-            b"helper"
-        );
-        assert_eq!(fs::read(&helper_path).unwrap(), b"helper");
-    }
-
-    #[test]
-    fn runtime_stages_container_helper_for_read_only_mode() {
-        let temp = TempDir::new().unwrap();
-        let source_dir = temp.path().join("tools");
-        crate::host::container_tools::write_test_container_tools_bundle(
-            &source_dir,
-            &[crate::host::container_tools::TestContainerToolEntry {
-                tool: ContainerTool::GitCredentialHelper,
-                platform: ContainerToolPlatform::LinuxAmd64,
-                contents: b"helper",
-            }],
-        )
-        .unwrap();
-        let runtime_dir = temp.path().join("runtime");
-        let mut config = ResolvedConfig::default();
-        config.credentials.git.https = GitHttpsMode::HostHelperReadOnly;
-
-        let _runtime = stage_git_credentials(
-            &config,
-            &runtime_dir,
-            ContainerToolPlatform::LinuxAmd64,
-            None,
-            Some(source_dir),
-        )
-        .unwrap();
-
-        assert_eq!(
-            fs::read(runtime_dir.join(GIT_CREDENTIAL_HELPER_NAME)).unwrap(),
-            b"helper"
-        );
-    }
-
-    #[test]
     fn helper_setup_script_requires_staged_real_binary_before_configuring_helper() {
-        let config = ResolvedConfig::default();
+        let config = ResolvedConfig {
+            host: HostPermissions {
+                git_user: true,
+                git_https: GitHttpsMode::ReadOnly,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
 
-        let script = git_credential_helper_setup_script(&config.credentials.git).unwrap();
+        let script = git_credential_helper_setup_script(config.host).unwrap();
 
         let helper_guard_command = format!("test -x {}", shell_quote(GIT_CREDENTIAL_HELPER_TARGET));
         let helper_guard = script.find(&helper_guard_command).unwrap();
@@ -884,11 +741,18 @@ mod tests {
 
     #[test]
     fn user_config_setup_script_is_independent_from_helper_architecture_guard() {
-        let config = ResolvedConfig::default();
+        let config = ResolvedConfig {
+            host: HostPermissions {
+                git_user: true,
+                git_https: GitHttpsMode::ReadOnly,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
 
-        let helper_script = git_credential_helper_setup_script(&config.credentials.git).unwrap();
+        let helper_script = git_credential_helper_setup_script(config.host).unwrap();
         let user_script = git_user_config_setup_script_from_values(
-            &config.credentials.git,
+            config.host,
             Some("Octo User"),
             Some("octo@example.test"),
         );
@@ -910,75 +774,6 @@ mod tests {
             detail.as_deref(),
             Some("Missing Git credential helper container tool: /run/decune/git-credential-decune")
         );
-    }
-
-    #[test]
-    fn host_gitconfig_is_staged_privately_when_copied() {
-        let temp = TempDir::new().unwrap();
-        let home = temp.path().join("home");
-        fs::create_dir_all(&home).unwrap();
-        fs::write(home.join(".gitconfig"), "[user]\n\tname = Octo\n").unwrap();
-        let runtime_dir = temp.path().join("runtime");
-        let mut config = ResolvedConfig::default();
-        config.credentials.git.https = GitHttpsMode::Off;
-        config.credentials.git.copy_user = false;
-        config.credentials.git.copy_global_config = true;
-
-        let _runtime = stage_git_credentials(
-            &config,
-            &runtime_dir,
-            ContainerToolPlatform::LinuxAmd64,
-            Some(&home.join(".gitconfig")),
-            None,
-        )
-        .unwrap();
-
-        assert_eq!(mode(&runtime_dir.join("host-gitconfig")), 0o600);
-    }
-
-    #[test]
-    fn host_gitconfig_is_staged_when_https_is_off_and_copy_global_config_is_enabled() {
-        let temp = TempDir::new().unwrap();
-        let home = temp.path().join("home");
-        fs::create_dir_all(&home).unwrap();
-        fs::write(home.join(".gitconfig"), "[user]\n\tname = Octo\n").unwrap();
-        let runtime_dir = temp.path().join("runtime");
-        let mut config = ResolvedConfig::default();
-        config.credentials.git.https = GitHttpsMode::Off;
-        config.credentials.git.copy_user = false;
-        config.credentials.git.copy_global_config = true;
-
-        let runtime = stage_git_credentials(
-            &config,
-            &runtime_dir,
-            ContainerToolPlatform::LinuxAmd64,
-            Some(&home.join(".gitconfig")),
-            None,
-        )
-        .unwrap();
-
-        let staged = runtime_dir.join("host-gitconfig");
-        assert_eq!(mode(&staged), 0o600);
-        assert_eq!(
-            fs::read_to_string(&staged).unwrap(),
-            "[user]\n\tname = Octo\n"
-        );
-        drop(runtime);
-        assert!(!staged.exists());
-    }
-
-    #[test]
-    fn setup_script_omits_copy_global_config_when_https_is_off() {
-        let mut config = ResolvedConfig::default();
-        config.credentials.git.https = GitHttpsMode::Off;
-        config.credentials.git.copy_user = false;
-        config.credentials.git.copy_global_config = true;
-
-        let script = git_credential_helper_setup_script(&config.credentials.git).unwrap();
-
-        assert_eq!(script, "");
-        assert!(!script.contains("credential.helper"));
-        assert!(!script.contains("Missing Git credential helper container tool"));
     }
 
     #[test]
@@ -1012,9 +807,5 @@ mod tests {
         let value = host_git_config_value_from(&git, "user.name");
 
         assert_eq!(value, None);
-    }
-
-    fn mode(path: &Path) -> u32 {
-        fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 }

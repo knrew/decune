@@ -1,28 +1,30 @@
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Context, Result, bail};
+use serde_json::Value;
 
 use crate::{
     config::{
         MountBindOptionsHashInput, MountHashInput, MountVolumeDriverConfigHashInput,
         MountVolumeOptionsHashInput,
+        hash::DotfileHashInput,
         layer::LayerDevcontainerMount,
         resolved::{ResolvedConfig, ResolvedDevcontainerSource},
         types::MountType,
         variables::expand_variables,
     },
     docker::{
-        dotfiles::{DotfileSkeletonPlan, dotfile_mount_plan},
+        dotfiles::{DotfileSkeletonPlan, dotfile_mount_plan, materialize_dotfile_skeletons},
         mounts::{
-            DockerMountSpec, HostPathCreateMode, MountBindOptions, MountVolumeOptions,
-            config_mount_specs_with_host_path_create,
-            devcontainer_mount_spec_with_host_path_create, normalize_container_path,
+            DockerMountSpec, MountBindOptions, MountVolumeOptions, config_mount_plan,
+            creates_bind_source, materialize_bind_source_dirs, normalize_container_path,
+            reject_workspace_target, workspace_mount_spec as devcontainer_workspace_mount_spec,
         },
     },
     workspace::Workspace,
 };
 
-use super::{MountResolution, WorkspaceLocation};
+use super::{MountResolution, UpPlan, WorkspaceLocation};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::up) enum WorkspaceLocationValidation {
@@ -48,7 +50,9 @@ pub(crate) fn default_workspace_folder(workspace: &Workspace) -> String {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(in crate::up) struct WorkspaceMountPlan {
     pub(in crate::up) mounts: Vec<DockerMountSpec>,
+    pub(in crate::up) bind_source_dirs: Vec<String>,
     pub(in crate::up) dotfile_skeletons: Vec<DotfileSkeletonPlan>,
+    pub(in crate::up) dotfile_hash_inputs: BTreeMap<String, DotfileHashInput>,
 }
 
 pub(in crate::up) fn workspace_mount_plan_from_resolved(
@@ -58,73 +62,70 @@ pub(in crate::up) fn workspace_mount_plan_from_resolved(
     variables: &crate::config::variables::VariableContext,
     mount_resolution: MountResolution,
     state_root: &Path,
+    compose_volumes: &[Value],
 ) -> Result<WorkspaceMountPlan> {
-    if matches!(
+    let compose = matches!(
         config.devcontainer.source,
         Some(ResolvedDevcontainerSource::Compose(_))
-    ) {
-        if !mount_resolution.resolves_config_mounts() {
-            return Ok(WorkspaceMountPlan::default());
-        }
-        let mut mounts = config_mount_specs_with_host_path_create(
-            config,
-            workspace_root,
-            variables,
-            host_path_create_mode(mount_resolution),
-        )?;
-        let dotfiles = dotfile_mount_plan(config, workspace_root, variables, state_root)?;
-        mounts.extend(dotfiles.mounts);
-        return Ok(WorkspaceMountPlan {
-            mounts,
-            dotfile_skeletons: dotfiles.skeletons,
-        });
+    );
+    let mut plan = WorkspaceMountPlan::default();
+    if !compose {
+        plan.mounts.push(workspace_mount);
+    }
+    if !mount_resolution.resolves_config_mounts() {
+        return Ok(plan);
     }
 
-    let workspace_target = workspace_mount.target.clone();
-    let mut mounts = vec![workspace_mount];
-    let mut dotfile_skeletons = Vec::new();
-    if mount_resolution.resolves_config_mounts() {
-        let config_mounts = config_mount_specs_with_host_path_create(
-            config,
-            workspace_root,
-            variables,
-            host_path_create_mode(mount_resolution),
-        )?;
-        reject_workspace_mount_target_conflicts(&workspace_target, &config_mounts)?;
-        mounts.extend(config_mounts);
-
-        let dotfiles = dotfile_mount_plan(config, workspace_root, variables, state_root)?;
-        reject_workspace_mount_target_conflicts(&workspace_target, &dotfiles.mounts)?;
-        mounts.extend(dotfiles.mounts);
-        dotfile_skeletons = dotfiles.skeletons;
+    let protected_targets = if compose {
+        compose_workspace_targets(compose_volumes, workspace_root)
+    } else {
+        vec![plan.mounts[0].target.clone()]
+    };
+    let dotfiles = dotfile_mount_plan(config, workspace_root, variables, state_root)?;
+    for mount in &dotfiles.mounts {
+        reject_workspace_target(&mount.target, &protected_targets)?;
     }
 
-    Ok(WorkspaceMountPlan {
-        mounts,
-        dotfile_skeletons,
-    })
+    let config_mounts = config_mount_plan(config, workspace_root, variables, &protected_targets)?;
+    plan.bind_source_dirs = config_mounts.bind_source_dirs;
+    if !compose
+        && creates_bind_source(plan.mounts[0].bind_options.as_ref())
+        && let Some(source) = &plan.mounts[0].source
+    {
+        plan.bind_source_dirs.push(source.clone());
+    }
+    plan.mounts.extend(config_mounts.mounts);
+    plan.mounts.extend(dotfiles.mounts);
+    plan.dotfile_skeletons = dotfiles.skeletons;
+    plan.dotfile_hash_inputs = dotfiles.hash_inputs;
+    Ok(plan)
 }
 
-fn reject_workspace_mount_target_conflicts(
-    workspace_target: &str,
-    mounts: &[DockerMountSpec],
-) -> Result<()> {
-    let workspace_target = normalize_container_path(workspace_target);
-    if mounts
-        .iter()
-        .any(|mount| normalize_container_path(&mount.target) == workspace_target)
-    {
-        bail!("Mount target conflicts with workspace mount target: {workspace_target}");
-    }
+pub(in crate::up) fn materialize_mounts(plan: &UpPlan) -> Result<()> {
+    materialize_bind_source_dirs(&plan.bind_source_dirs)?;
+    materialize_dotfile_skeletons(&plan.dotfile_skeletons)
+}
 
-    Ok(())
+fn compose_workspace_targets(volumes: &[Value], workspace_root: &Path) -> Vec<String> {
+    volumes
+        .iter()
+        .filter(|volume| volume["type"].as_str() == Some("bind"))
+        .filter_map(|volume| {
+            let source = Path::new(volume["source"].as_str()?);
+            let target = volume["target"].as_str()?;
+            (source == workspace_root
+                || source
+                    .canonicalize()
+                    .is_ok_and(|resolved| resolved == workspace_root))
+            .then(|| normalize_container_path(target))
+        })
+        .collect()
 }
 
 pub(super) fn resolve_workspace_location<F>(
     workspace: &Workspace,
     config: &ResolvedConfig,
     validation: WorkspaceLocationValidation,
-    mount_resolution: MountResolution,
     variables_for_workspace_folder: F,
 ) -> Result<WorkspaceLocation>
 where
@@ -149,7 +150,7 @@ where
         None => validate_workspace_folder(&default_folder)?,
     };
     let variables = variables_for_workspace_folder(&workspace_folder);
-    let workspace_mount = workspace_mount_spec(workspace, config, &variables, mount_resolution)?;
+    let workspace_mount = workspace_mount_spec(workspace, config, &variables)?;
     let workspace_folder = if explicit_workspace_folder.is_some() {
         workspace_folder
     } else {
@@ -199,14 +200,12 @@ fn workspace_mount_spec(
     workspace: &Workspace,
     config: &ResolvedConfig,
     variables: &crate::config::variables::VariableContext,
-    mount_resolution: MountResolution,
 ) -> Result<DockerMountSpec> {
     if let Some(workspace_mount) = &config.devcontainer.workspace_mount {
-        return devcontainer_mount_spec_with_host_path_create(
+        return devcontainer_workspace_mount_spec(
             &LayerDevcontainerMount::String(workspace_mount.clone()),
             workspace.root(),
             variables,
-            host_path_create_mode(mount_resolution),
         )
         .context("Failed to resolve workspaceMount");
     }
@@ -220,15 +219,6 @@ fn workspace_mount_spec(
         bind_options: None,
         volume_options: None,
     })
-}
-
-const fn host_path_create_mode(mount_resolution: MountResolution) -> HostPathCreateMode {
-    match mount_resolution {
-        MountResolution::ReadOnly => HostPathCreateMode::ReadOnly,
-        MountResolution::Resolve | MountResolution::DeferConfigMounts => {
-            HostPathCreateMode::Materialize
-        }
-    }
 }
 
 pub(crate) fn mount_hash_inputs(mounts: &[DockerMountSpec]) -> Vec<MountHashInput> {
@@ -364,6 +354,26 @@ mod tests {
         assert_eq!(
             default_workspace_folder(&workspace),
             "/workspaces/Project Name!"
+        );
+    }
+
+    #[test]
+    fn protects_all_primary_compose_bind_targets_sharing_workspace_root() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let service: crate::runtime::compose_cli::ComposeConfigService =
+            serde_json::from_value(serde_json::json!({
+                "volumes": [
+                    {"type": "bind", "source": root.join("."), "target": "/code/."},
+                    {"type": "bind", "source": root, "target": "/alternate//workspace"},
+                    {"type": "bind", "source": root.join("tools"), "target": "/tools"},
+                    {"type": "volume", "source": "cache", "target": "/cache"}
+                ]
+            }))
+            .unwrap();
+        assert_eq!(
+            super::compose_workspace_targets(&service.volumes, &root),
+            ["/code", "/alternate/workspace"],
         );
     }
 

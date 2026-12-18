@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::state::WorkspaceState;
+use crate::{
+    state::{WorkspaceState, container_ids_match},
+    up::existing::credential_mounts_match,
+};
 
 use super::{
     aggregate::{
@@ -193,6 +196,30 @@ fn config_status(
     }
     if current_config.is_some_and(|config| config.error.is_some()) {
         return ConfigStatus::Unreadable;
+    }
+    if let Some(auth) = current_config.and_then(|config| config.auth.as_ref())
+        && !evidence.containers.is_empty()
+    {
+        let Some(state) = state else {
+            return ConfigStatus::Missing;
+        };
+        if state.host != Some(auth.host)
+            || state.ssh_agent_identity != auth.ssh_identity
+            || auth.mounts.as_ref().is_none_or(|required| {
+                evidence
+                    .containers
+                    .iter()
+                    .find(|container| {
+                        container
+                            .id
+                            .as_deref()
+                            .is_some_and(|id| container_ids_match(&state.container_id, id))
+                    })
+                    .is_none_or(|primary| !credential_mounts_match(&primary.mounts, required))
+            })
+        {
+            return ConfigStatus::NeedsRebuild;
+        }
     }
     if let Some(current_hash) = current_config.and_then(|config| config.config_hash.as_deref()) {
         let hashes = docker_config_hashes(evidence);
@@ -416,6 +443,7 @@ mod tests {
                 remote_user_home: Some(forbidden[1].to_owned()),
                 remote_user_shell: Some(forbidden[2].to_owned()),
                 shell_override: None,
+                shutdown_action: None,
                 config_changed: false,
                 workspace_folder: "/workspaces/project".to_owned(),
                 user_env_probe: UserEnvProbeSnapshot::LoginInteractiveShell,
@@ -825,6 +853,8 @@ mod tests {
     }
     fn state(container_id: &str, config_hash: &str) -> WorkspaceState {
         WorkspaceState {
+            host: None,
+            ssh_agent_identity: None,
             version: 1,
             workspace: "/workspace".to_owned(),
             mode: WorkspaceModeSnapshot::Unknown,
@@ -850,6 +880,7 @@ mod tests {
             config_file: Some("/workspace/.devcontainer/devcontainer.json".to_owned()),
             config_hash: Some(config_hash.to_owned()),
             error: None,
+            auth: None,
         }
     }
     fn container(
@@ -861,6 +892,7 @@ mod tests {
         health_status: HealthStatus,
     ) -> ContainerEvidence {
         ContainerEvidence {
+            mounts: Vec::new(),
             workspace_id: workspace_id.to_owned(),
             id: Some(id.to_owned()),
             name: Some(format!("/{id}")),

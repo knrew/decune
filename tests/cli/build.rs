@@ -290,20 +290,6 @@ fn up_detach_warns_on_changed_dockerfile_build_context_before_reuse() {
         )
         .unwrap();
     workspace
-        .write_file(
-            ".decune/config.toml",
-            r"
-            version = 1
-
-            [credentials.git]
-            enabled = false
-
-            [credentials.github]
-            enabled = false
-            ",
-        )
-        .unwrap();
-    workspace
         .write_file(".devcontainer/build-state", "ok\n")
         .unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
@@ -452,17 +438,6 @@ fn up_dockerfile_metadata_label_is_merged() {
             RUN adduser -D -u 1000 -h /home/devuser devuser
             LABEL devcontainer.metadata="{\"remoteUser\":\"devuser\",\"updateRemoteUserUID\":false,\"remoteEnv\":{\"FROM_DOCKERFILE_LABEL\":\"set\"}}"
             "#,
-        )
-        .unwrap();
-    workspace
-        .write_file(
-            ".decune/config.toml",
-            r"
-            version = 1
-
-            [credentials.github]
-            enabled = false
-            ",
         )
         .unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();

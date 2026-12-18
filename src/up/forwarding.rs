@@ -837,7 +837,7 @@ mod tests {
     #[test]
     fn automatic_compose_published_port_relocation_does_not_enable_auto_forwarding() {
         let mut config = compose_config("app");
-        config.ports.auto.enabled = false;
+        config.ports.auto.mode = crate::config::types::AutoForwardMode::Off;
         config.compose.published_ports.automatic_relocation = true;
         let plan = test_up_plan_with_config(config);
 

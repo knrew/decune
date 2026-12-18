@@ -132,8 +132,16 @@ impl DockerCli {
         }
     }
 
-    pub(crate) async fn stop_container(&self, container: &str, timeout_seconds: i32) -> Result<()> {
-        let command = docker_cmd(["stop", "--time", &timeout_seconds.to_string(), container]);
+    pub(crate) async fn stop_container(
+        &self,
+        container: &str,
+        timeout_seconds: Option<i32>,
+    ) -> Result<()> {
+        let mut command = docker_cmd(["stop"]);
+        if let Some(seconds) = timeout_seconds {
+            command = command.arg("--time").arg(seconds.to_string());
+        }
+        let command = command.arg(container);
         let output = self.runner.run_capture(command.clone()).await?;
         if output.exit_code == 0 || is_not_found_or_not_running(&output) {
             Ok(())
@@ -1236,7 +1244,7 @@ fn up_container_summary_from_inspect(container: ContainerInspect) -> Result<UpCo
     })
 }
 
-fn up_mount_summary_from_inspect(
+pub(crate) fn up_mount_summary_from_inspect(
     mount: crate::docker::container::ContainerMount,
 ) -> Option<UpMountSummary> {
     let mount_type = mount_type_from_summary(mount.typ.as_deref())?;
@@ -1513,6 +1521,22 @@ mod tests {
             .unwrap_err();
 
         assert!(error.to_string().contains("network plugin not found"));
+    }
+
+    #[test]
+    fn stop_preserves_container_grace_period_unless_a_timeout_is_requested() {
+        let runner = FakeRuntimeCommand::new(vec![Ok(output(b"")), Ok(output(b""))]);
+        let client = DockerCli::new(Arc::new(runner.clone()));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            client.stop_container("service", None).await.unwrap();
+            client.stop_container("app", Some(12)).await.unwrap();
+        });
+        let commands = runner.commands();
+        assert_eq!(commands[0].args_vec(), ["stop", "service"]);
+        assert_eq!(commands[1].args_vec(), ["stop", "--time", "12", "app"]);
     }
 
     #[test]

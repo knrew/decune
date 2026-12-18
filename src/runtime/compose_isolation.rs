@@ -9,7 +9,7 @@ pub(crate) use diagnostics::{
     COMPOSE_CLONE_ISOLATION_INVALID, COMPOSE_CLONE_ISOLATION_POOL_EXHAUSTED,
     COMPOSE_CLONE_ISOLATION_UNSUPPORTED, validate_compose_isolation_diagnostics,
 };
-pub(crate) use endpoints::plan_compose_isolation_endpoints;
+pub(crate) use endpoints::{plan_compose_isolation_endpoints, validate_endpoint_template};
 pub(crate) use plan::{
     ComposeIsolationNameRewritePlanInput, ComposeIsolationPlanInput,
     ComposeIsolationSubnetPlanInput, apply_compose_isolation_name_rewrites,

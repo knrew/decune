@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    config::resolved::ResolvedUserEnvProbe,
+    config::resolved::{HostPermissions, ResolvedUserEnvProbe},
     workspace::{WorkspaceId, decune_state_root},
 };
 
@@ -23,6 +23,10 @@ pub(crate) fn state_file_path(state_dir: impl AsRef<Path>) -> PathBuf {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkspaceState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) host: Option<HostPermissions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ssh_agent_identity: Option<String>,
     pub(crate) version: u32,
     pub(crate) workspace: String,
     #[serde(default)]
@@ -69,6 +73,8 @@ pub(crate) struct ExecContextState {
     pub(crate) remote_user_shell: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) shell_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) shutdown_action: Option<crate::config::resolved::ResolvedShutdownAction>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) config_changed: bool,
     pub(crate) workspace_folder: String,
@@ -317,6 +323,8 @@ pub(crate) enum LifecycleCompletion {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StateContainerSnapshot {
+    pub(crate) host: Option<HostPermissions>,
+    pub(crate) ssh_agent_identity: Option<String>,
     pub(crate) container_id: String,
     pub(crate) image: String,
     pub(crate) config_hash: String,
@@ -498,6 +506,8 @@ fn write_state_for_container_with_metadata(
 ) -> Result<WorkspaceState> {
     let state_dir = state_dir.as_ref();
     let state = WorkspaceState {
+        host: container.host,
+        ssh_agent_identity: container.ssh_agent_identity,
         version: STATE_VERSION,
         workspace: workspace_root.display().to_string(),
         mode: container.mode,
@@ -691,7 +701,8 @@ pub fn remove_state_runtime_dirs(state_dir: Option<&Path>, runtime_dir: &Path) -
     if let Some(state_dir) = state_dir {
         remove_dir_if_exists(state_dir)?;
     }
-    remove_dir_if_exists(runtime_dir)
+    remove_dir_if_exists(runtime_dir)?;
+    remove_dir_if_exists(&crate::workspace::host_credentials_dir(runtime_dir))
 }
 
 fn remove_dir_if_exists(path: &Path) -> Result<()> {
@@ -776,12 +787,16 @@ mod tests {
         fs::create_dir_all(&runtime_dir).unwrap();
         fs::write(state_dir.join("state.toml"), "version = 1\n").unwrap();
         fs::write(runtime_dir.join("socket"), "").unwrap();
+        let auth = crate::workspace::host_credentials_dir(&runtime_dir);
+        fs::create_dir_all(&auth).unwrap();
+        fs::write(auth.join("github-token"), "").unwrap();
 
         remove_state_runtime_dirs(Some(&state_dir), &runtime_dir).unwrap();
         remove_state_runtime_dirs(Some(&state_dir), &runtime_dir).unwrap();
 
         assert!(!state_dir.exists());
         assert!(!runtime_dir.exists());
+        assert!(!auth.exists());
     }
 
     #[test]
@@ -792,6 +807,8 @@ mod tests {
             &state_dir,
             Path::new("/workspace/project"),
             StateContainerSnapshot {
+                host: None,
+                ssh_agent_identity: None,
                 container_id: "container-a".to_owned(),
                 image: "decune/project:hash-a".to_owned(),
                 config_hash: "hash-a".to_owned(),
@@ -828,6 +845,8 @@ mod tests {
             &state_dir,
             Path::new("/workspace/project"),
             StateContainerSnapshot {
+                host: None,
+                ssh_agent_identity: None,
                 container_id: "container-a".to_owned(),
                 image: "decune/project:hash-a".to_owned(),
                 config_hash: "hash-a".to_owned(),
@@ -870,6 +889,8 @@ mod tests {
             &state_dir,
             Path::new("/workspace/project"),
             StateContainerSnapshot {
+                host: None,
+                ssh_agent_identity: None,
                 container_id: "container-a".to_owned(),
                 image: "alpine:3.20".to_owned(),
                 config_hash: "hash-a".to_owned(),
@@ -945,6 +966,8 @@ mod tests {
             &state_dir,
             Path::new("/workspace/project"),
             StateContainerSnapshot {
+                host: None,
+                ssh_agent_identity: None,
                 container_id: "container-a".to_owned(),
                 image: "decune/project:hash-a".to_owned(),
                 config_hash: "hash-a".to_owned(),
@@ -1019,6 +1042,8 @@ last_started_at = "unix:2"
             &state_dir,
             Path::new("/workspace/project"),
             StateContainerSnapshot {
+                host: None,
+                ssh_agent_identity: None,
                 container_id: "container-a".to_owned(),
                 image: "decune/project:hash-a".to_owned(),
                 config_hash: "hash-a".to_owned(),
@@ -1060,6 +1085,8 @@ last_started_at = "unix:2"
             &state_dir,
             Path::new("/workspace/project"),
             StateContainerSnapshot {
+                host: None,
+                ssh_agent_identity: None,
                 container_id: "container-a".to_owned(),
                 image: "decune/project:hash-a".to_owned(),
                 config_hash: "hash-a".to_owned(),
@@ -1080,6 +1107,8 @@ last_started_at = "unix:2"
             &state_dir,
             Path::new("/workspace/project"),
             StateContainerSnapshot {
+                host: None,
+                ssh_agent_identity: None,
                 container_id: "container-a".to_owned(),
                 image: "decune/project:hash-a".to_owned(),
                 config_hash: "hash-a".to_owned(),
@@ -1101,6 +1130,8 @@ last_started_at = "unix:2"
             &state_dir,
             Path::new("/workspace/project"),
             StateContainerSnapshot {
+                host: None,
+                ssh_agent_identity: None,
                 container_id: "container-a".to_owned(),
                 image: "decune/project:hash-a".to_owned(),
                 config_hash: "hash-a".to_owned(),
@@ -1127,6 +1158,8 @@ last_started_at = "unix:2"
             &state_dir,
             Path::new("/workspace/project"),
             StateContainerSnapshot {
+                host: None,
+                ssh_agent_identity: None,
                 container_id: "container-a".to_owned(),
                 image: "decune/project:hash-a".to_owned(),
                 config_hash: "hash-a".to_owned(),
@@ -1151,6 +1184,8 @@ last_started_at = "unix:2"
             &state_dir,
             Path::new("/workspace/project"),
             StateContainerSnapshot {
+                host: None,
+                ssh_agent_identity: None,
                 container_id: "container-a".to_owned(),
                 image: "decune/project:hash-a".to_owned(),
                 config_hash: "hash-a".to_owned(),
@@ -1171,6 +1206,8 @@ last_started_at = "unix:2"
             &state_dir,
             Path::new("/workspace/project"),
             StateContainerSnapshot {
+                host: None,
+                ssh_agent_identity: None,
                 container_id: "container-a".to_owned(),
                 image: "decune/project:hash-a".to_owned(),
                 config_hash: "hash-a".to_owned(),
@@ -1216,6 +1253,8 @@ last_started_at = "unix:2"
             &state_dir,
             Path::new("/workspace/project"),
             StateContainerSnapshot {
+                host: None,
+                ssh_agent_identity: None,
                 container_id: "container-a".to_owned(),
                 image: "decune/project:hash-a".to_owned(),
                 config_hash: "hash-a".to_owned(),
@@ -1232,6 +1271,8 @@ last_started_at = "unix:2"
 
     fn image_snapshot(container_id: &str, config_hash: &str) -> StateContainerSnapshot {
         StateContainerSnapshot {
+            host: None,
+            ssh_agent_identity: None,
             container_id: container_id.to_owned(),
             image: "decune/project:hash-a".to_owned(),
             config_hash: config_hash.to_owned(),
@@ -1247,6 +1288,7 @@ last_started_at = "unix:2"
             remote_user_home: Some("/home/vscode".to_owned()),
             remote_user_shell: None,
             shell_override: None,
+            shutdown_action: None,
             config_changed: false,
             workspace_folder: "/workspaces/project".to_owned(),
             user_env_probe: UserEnvProbeSnapshot::LoginInteractiveShell,
@@ -1453,6 +1495,8 @@ last_used_at = "unix:3"
             &state_dir,
             Path::new("/workspace/project"),
             StateContainerSnapshot {
+                host: None,
+                ssh_agent_identity: None,
                 container_id: "container-a".to_owned(),
                 image: "decune/project:hash-a".to_owned(),
                 config_hash: "hash-a".to_owned(),

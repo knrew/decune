@@ -75,11 +75,8 @@ fn status_workspace_with_creatable_bind_mount_does_not_create_source() {
             r#"
 version = 1
 
-[[mounts]]
-source = "generated/cache"
-target = "/cache"
-type = "bind"
-create = "directory"
+[mounts]
+"/cache" = { bind = "generated/cache", create_dir = true }
 "#,
         )
         .unwrap();

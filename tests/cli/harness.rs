@@ -135,6 +135,17 @@ thread_local! {
     };
 }
 
+pub fn write_global_host_config(settings: &str) {
+    TEST_WORKSPACE.with(|workspace| {
+        workspace
+            .write_file(
+                "config/decune/config.toml",
+                format!("version = 1\n[host]\n{settings}\n"),
+            )
+            .must();
+    });
+}
+
 fn default_path() -> OsString {
     TEST_WORKSPACE.with(|temp| support::path_with_prepended(temp.path().join("bin")).must())
 }

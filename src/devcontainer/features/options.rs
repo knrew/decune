@@ -13,9 +13,6 @@ pub(crate) fn feature_option_env(
     let mut env_sources = BTreeMap::new();
 
     for (option, schema) in &metadata.options {
-        if option == "enabled" {
-            continue;
-        }
         validate_feature_option_schema(&feature.id, option, schema)?;
         if feature.options.contains_key(option) {
             continue;
@@ -27,9 +24,6 @@ pub(crate) fn feature_option_env(
     }
 
     for (option, value) in &feature.options {
-        if option == "enabled" {
-            continue;
-        }
         let schema = metadata.options.get(option);
         if let Some(schema) = schema {
             validate_feature_option_schema(&feature.id, option, schema)?;
@@ -64,7 +58,6 @@ pub(super) fn feature_options_sort_key(
 ) -> Vec<(String, String)> {
     options
         .iter()
-        .filter(|(key, _)| key.as_str() != "enabled")
         .map(|(key, value)| (key.clone(), feature_option_sort_value(value)))
         .collect()
 }
@@ -211,7 +204,7 @@ mod tests {
         FeatureInstallInput, FeatureMetadata, FeatureOptionSchema, parse_feature_ref,
     };
     #[test]
-    fn feature_option_env_uses_defaults_and_skips_reserved_enabled() {
+    fn feature_option_env_applies_explicit_enabled_option() {
         let feature = feature_install_input(
             "ghcr.io/example/features/tool:1",
             FeatureMetadata {
@@ -241,18 +234,18 @@ mod tests {
         .with_options([
             ("version", toml::Value::String("1.2".to_owned())),
             ("installTools", toml::Value::Boolean(false)),
-            ("enabled", toml::Value::Boolean(true)),
+            ("enabled", toml::Value::Boolean(false)),
         ]);
 
         let env = feature_option_env(&feature.feature, &feature.metadata).unwrap();
 
         assert_eq!(env.get("VERSION").map(String::as_str), Some("1.2"));
         assert_eq!(env.get("INSTALLTOOLS").map(String::as_str), Some("false"));
-        assert!(!env.contains_key("ENABLED"));
+        assert_eq!(env.get("ENABLED").map(String::as_str), Some("false"));
     }
 
     #[test]
-    fn feature_option_env_skips_reserved_enabled_metadata_default() {
+    fn feature_option_env_applies_enabled_metadata_default() {
         let feature = feature_install_input(
             "ghcr.io/example/features/tool:1",
             FeatureMetadata {
@@ -283,7 +276,7 @@ mod tests {
         let env = feature_option_env(&feature.feature, &feature.metadata).unwrap();
 
         assert_eq!(env.get("VERSION").map(String::as_str), Some("latest"));
-        assert!(!env.contains_key("ENABLED"));
+        assert_eq!(env.get("ENABLED").map(String::as_str), Some("true"));
     }
 
     #[test]

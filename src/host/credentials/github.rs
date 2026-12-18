@@ -1,123 +1,348 @@
 use std::{
     collections::BTreeMap,
-    fs, io,
-    io::Write,
+    fs::{File, OpenOptions, TryLockError},
+    io::{self, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::Duration,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
+use super::runtime::{GITHUB_CLI_CONFIG_TARGET, GITHUB_CLI_TOKEN_TARGET};
 use crate::{
-    config::{
-        resolved::{ResolvedConfig, ResolvedGithubCredentials},
-        types::GithubCredentialsMode,
-    },
     docker::{
-        exec::{ExecCommandSpec, exec_capture, exec_capture_output},
+        client::DockerClient,
+        exec::{ExecCommandSpec, exec_capture_output},
         user::ResolvedRemoteUser,
     },
-    host::{
-        credentials::{
-            CredentialMountPlan,
-            runtime::{
-                GITHUB_CLI_CONFIG_TARGET, GITHUB_CLI_LEGACY_TOKEN_DIR_NAME,
-                GITHUB_CLI_LEGACY_TOKEN_FILE_NAME, GITHUB_CLI_SECRET_DIR_NAME,
-                GITHUB_CLI_TOKEN_FILE_NAME, GITHUB_CLI_TOKEN_TARGET, GithubCliRuntime,
-                cleanup_github_cli_token_file_best_effort, shell_quote,
-            },
-        },
-        runtime::prepare_private_runtime_dir,
-    },
+    host::runtime::prepare_private_runtime_dir,
     ui,
+    workspace::host_credentials_dir,
 };
 
-const GITHUB_CLI_FEATURE_CANONICAL_ID: &str = "ghcr.io/devcontainers/features/github-cli";
-
-pub fn prepare_github_cli_runtime(
-    plan: &CredentialMountPlan<'_>,
-    token: Option<&str>,
-) -> Result<GithubCliRuntime> {
-    let runtime_dir = plan.runtime_dir;
-    let Some(token_file) = &plan.github_token_file else {
-        remove_github_cli_token_file(runtime_dir)?;
-        return Ok(GithubCliRuntime { token_file: None });
-    };
-    let token = token.context("Missing GitHub CLI token for the planned token file")?;
-    ui::notice(
-        "GitHub credential forwarding is enabled; disable [credentials.github] for untrusted repositories.",
-    );
-
-    remove_legacy_github_cli_token_file(runtime_dir)?;
-    prepare_private_runtime_dir(runtime_dir, "GitHub CLI")?;
-
-    let secret_dir = runtime_dir.join(GITHUB_CLI_SECRET_DIR_NAME);
-    fs::create_dir_all(&secret_dir).with_context(|| {
-        format!(
-            "Failed to create GitHub CLI secret directory: {}",
-            secret_dir.display()
-        )
-    })?;
-    fs::set_permissions(&secret_dir, fs::Permissions::from_mode(0o700)).with_context(|| {
-        format!(
-            "Failed to set GitHub CLI secret directory permissions: {}",
-            secret_dir.display()
-        )
-    })?;
-
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(token_file)
-        .with_context(|| {
-            format!(
-                "Failed to create GitHub CLI token file: {}",
-                token_file.display()
-            )
-        })?;
-    file.write_all(token.as_bytes()).with_context(|| {
-        format!(
-            "Failed to write GitHub CLI token file: {}",
-            token_file.display()
-        )
-    })?;
-    file.sync_all().with_context(|| {
-        format!(
-            "Failed to sync GitHub CLI token file: {}",
-            token_file.display()
-        )
-    })?;
-    fs::set_permissions(token_file, fs::Permissions::from_mode(0o600)).with_context(|| {
-        format!(
-            "Failed to set GitHub CLI token file permissions: {}",
-            token_file.display()
-        )
-    })?;
-
-    Ok(GithubCliRuntime {
-        token_file: Some(token_file.to_owned()),
-    })
+pub(crate) async fn lock_workspace(root: &Path) -> Result<File> {
+    let directory = File::open(root)
+        .with_context(|| format!("Failed to open workspace for locking: {}", root.display()))?;
+    while !try_exclusive(&directory)? {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(directory)
 }
 
 pub(super) fn github_token_path(runtime_dir: &Path) -> PathBuf {
-    runtime_dir
-        .join(GITHUB_CLI_SECRET_DIR_NAME)
-        .join(GITHUB_CLI_TOKEN_FILE_NAME)
+    host_credentials_dir(runtime_dir).join("github-token")
 }
 
-pub(crate) fn remove_github_cli_token_file(runtime_dir: &Path) -> Result<()> {
-    for token_file in github_cli_token_cleanup_paths(runtime_dir) {
-        match fs::remove_file(&token_file) {
+fn open_private(path: &Path, create: bool) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(create)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o777 != 0o600 {
+        return Err(io::Error::other("expected a regular file with mode 0600"));
+    }
+    Ok(file)
+}
+
+pub(crate) fn prepare_empty_github_token_mount(runtime_dir: &Path) -> Result<()> {
+    prepare_private_runtime_dir(&host_credentials_dir(runtime_dir), "GitHub CLI")?;
+    // Docker otherwise creates a root-owned directory for the nested file mount.
+    prepare_private_runtime_dir(&runtime_dir.join("secrets"), "GitHub CLI mount")?;
+    let path = github_token_path(runtime_dir);
+    open_private(&path, true).with_context(|| {
+        format!(
+            "Failed to prepare GitHub CLI token mount: {}",
+            path.display()
+        )
+    })?;
+    Ok(())
+}
+
+fn read_token(runtime_dir: &Path) -> Result<Option<String>> {
+    let path = github_token_path(runtime_dir);
+    let token = open_private(&path, false)
+        .and_then(io::read_to_string)
+        .with_context(|| {
+            format!(
+                "Failed to read active GitHub CLI token file: {}",
+                path.display()
+            )
+        })?;
+    Ok((!token.is_empty()).then_some(token))
+}
+
+fn set_token(runtime_dir: &Path, token: &str) -> Result<()> {
+    let path = github_token_path(runtime_dir);
+    let write = || -> io::Result<()> {
+        let mut file = open_private(&path, false)?;
+        file.set_len(0)?;
+        file.write_all(token.as_bytes())?;
+        file.sync_all()
+    };
+    write().with_context(|| format!("Failed to update GitHub CLI token file: {}", path.display()))
+}
+
+fn try_exclusive(file: &File) -> Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(error)) => Err(error).context("Failed to lock credential session"),
+    }
+}
+
+fn open_lease(runtime_dir: &Path, create: bool) -> Result<Option<File>> {
+    let path = host_credentials_dir(runtime_dir).join("github-lease");
+    match open_private(&path, create) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if !create && error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| {
+            format!(
+                "Failed to open GitHub CLI session lease: {}",
+                path.display()
+            )
+        }),
+    }
+}
+
+pub enum GithubCliJoin {
+    Inactive,
+    Active(GithubCliSession),
+    DeferredShutdown(PendingShutdown),
+}
+
+pub enum GithubCliRelease {
+    Shared,
+    Idle,
+    DeferredShutdown(PendingShutdown),
+}
+
+pub struct PendingShutdown(File);
+
+impl PendingShutdown {
+    pub(crate) fn complete(self) -> Result<()> {
+        write_owner(&self.0, "")
+    }
+}
+
+pub(crate) struct GithubCliSession {
+    lease: File,
+    token: Option<String>,
+}
+
+// Workspace locking serializes changes to the lease. A shared kernel lock is held for the entire
+// use period, including exec, and is released automatically when a process dies.
+impl GithubCliSession {
+    pub(crate) async fn start(
+        client: &DockerClient,
+        runtime_dir: &Path,
+        container: &str,
+        remote_user: &ResolvedRemoteUser,
+    ) -> Result<Self> {
+        let lease = open_lease(runtime_dir, true)?.context("Missing GitHub CLI session lease")?;
+        let token = if try_exclusive(&lease)? {
+            clear_idle(client, runtime_dir, &lease).await?;
+            write_owner(&lease, container)?;
+            let initialized = match set_token(runtime_dir, "") {
+                Ok(()) => initialize(client, runtime_dir, container, remote_user).await,
+                Err(error) => Err(error),
+            };
+            let token = match initialized {
+                Ok(token) => token,
+                Err(error) => {
+                    return cleanup_after_error(client, runtime_dir, container, &lease, error)
+                        .await;
+                }
+            };
+            if let Err(error) = lease
+                .lock_shared()
+                .context("Failed to join GitHub CLI session")
+            {
+                return cleanup_after_error(client, runtime_dir, container, &lease, error).await;
+            }
+            token
+        } else {
+            join(&lease, container)?;
+            read_token(runtime_dir)?
+        };
+        Ok(Self { lease, token })
+    }
+
+    pub(crate) async fn join_active(
+        client: &DockerClient,
+        runtime_dir: &Path,
+        container: &str,
+    ) -> Result<GithubCliJoin> {
+        let Some(lease) = open_lease(runtime_dir, false)? else {
+            return Ok(GithubCliJoin::Inactive);
+        };
+        if try_exclusive(&lease)? {
+            let (owner, pending) = read_owner(&lease)?;
+            if pending && owner == container {
+                clear(client, runtime_dir, container).await?;
+                return Ok(GithubCliJoin::DeferredShutdown(PendingShutdown(lease)));
+            }
+            clear_idle_owner(client, runtime_dir, &lease, &owner).await?;
+            return Ok(GithubCliJoin::Inactive);
+        }
+        join(&lease, container)?;
+        Ok(GithubCliJoin::Active(Self {
+            lease,
+            token: read_token(runtime_dir)?,
+        }))
+    }
+
+    pub(crate) fn request_shutdown(&self, container: &str) -> Result<()> {
+        use std::os::unix::fs::FileExt as _;
+
+        let (owner, pending) = read_owner(&self.lease)?;
+        ensure!(
+            owner == container,
+            "GitHub CLI session owner changed before shutdown"
+        );
+        if !pending {
+            self.lease
+                .write_all_at(b"\nstop", owner.len() as u64)
+                .context("Failed to record deferred shutdown")?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn token_for_redaction(&self) -> Option<String> {
+        self.token.clone()
+    }
+
+    pub(crate) async fn finish(
+        self,
+        client: &DockerClient,
+        runtime_dir: &Path,
+        container: &str,
+    ) -> Result<GithubCliRelease> {
+        if !leave(&self.lease)? {
+            return Ok(GithubCliRelease::Shared);
+        }
+        clear(client, runtime_dir, container).await?;
+        let (owner, pending) = read_owner(&self.lease)?;
+        ensure!(
+            owner == container,
+            "GitHub CLI session owner changed before cleanup"
+        );
+        if pending {
+            return Ok(GithubCliRelease::DeferredShutdown(PendingShutdown(
+                self.lease,
+            )));
+        }
+        write_owner(&self.lease, "")?;
+        Ok(GithubCliRelease::Idle)
+    }
+}
+
+fn read_owner(lease: &File) -> Result<(String, bool)> {
+    use std::os::unix::fs::FileExt as _;
+
+    let mut bytes = [0; 128];
+    let len = lease
+        .read_at(&mut bytes, 0)
+        .context("Failed to read GitHub CLI session owner")?;
+    let entry = std::str::from_utf8(&bytes[..len]).context("Invalid GitHub CLI session owner")?;
+    let owner = entry.strip_suffix("\nstop");
+    Ok((owner.unwrap_or(entry).to_owned(), owner.is_some()))
+}
+
+fn write_owner(lease: &File, container: &str) -> Result<()> {
+    use std::os::unix::fs::FileExt as _;
+
+    lease
+        .set_len(0)
+        .context("Failed to reset GitHub CLI session owner")?;
+    lease
+        .write_all_at(container.as_bytes(), 0)
+        .context("Failed to record GitHub CLI session owner")
+}
+
+fn join(lease: &File, container: &str) -> Result<()> {
+    ensure!(
+        read_owner(lease)?.0 == container,
+        "Another container is using this workspace's GitHub CLI session"
+    );
+    lease
+        .try_lock_shared()
+        .context("Failed to join GitHub CLI session")
+}
+
+fn leave(lease: &File) -> Result<bool> {
+    lease
+        .unlock()
+        .context("Failed to leave GitHub CLI session")?;
+    try_exclusive(lease)
+}
+
+pub(crate) async fn clear_idle(
+    client: &DockerClient,
+    runtime_dir: &Path,
+    lease: &File,
+) -> Result<()> {
+    let (owner, _) = read_owner(lease)?;
+    clear_idle_owner(client, runtime_dir, lease, &owner).await
+}
+
+async fn clear_idle_owner(
+    client: &DockerClient,
+    runtime_dir: &Path,
+    lease: &File,
+    owner: &str,
+) -> Result<()> {
+    if !owner.is_empty() {
+        clear(client, runtime_dir, owner).await?;
+        write_owner(lease, "")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_no_active_github_session(runtime_dir: &Path) -> Result<Option<File>> {
+    let Some(lease) = open_lease(runtime_dir, false)? else {
+        return Ok(None);
+    };
+    ensure!(
+        try_exclusive(&lease)?,
+        "A session is using GitHub CLI credentials for this workspace. Exit the session before stopping or recreating its container."
+    );
+    Ok(Some(lease))
+}
+
+pub(crate) fn remove_runtime_tokens(runtime_dir: &Path) -> Result<()> {
+    for (directory, name) in [("secrets", "github-token"), ("gh-token", "token")] {
+        let directory = runtime_dir.join(directory);
+        match directory.symlink_metadata() {
+            Ok(meta) => ensure!(
+                meta.is_dir(),
+                "Expected a GitHub CLI directory: {}",
+                directory.display()
+            ),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!(
+                        "Failed to inspect GitHub CLI directory: {}",
+                        directory.display()
+                    )
+                });
+            }
+        }
+        let path = directory.join(name);
+        match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(error).with_context(|| {
                     format!(
-                        "Failed to remove GitHub CLI token file: {}",
-                        token_file.display()
+                        "Failed to remove stale GitHub CLI token: {}",
+                        path.display()
                     )
                 });
             }
@@ -126,729 +351,327 @@ pub(crate) fn remove_github_cli_token_file(runtime_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn remove_legacy_github_cli_token_file(runtime_dir: &Path) -> Result<()> {
-    let token_file = runtime_dir
-        .join(GITHUB_CLI_LEGACY_TOKEN_DIR_NAME)
-        .join(GITHUB_CLI_LEGACY_TOKEN_FILE_NAME);
-    match fs::remove_file(&token_file) {
+pub(crate) fn cleanup_github_cli_token_file(runtime_dir: &Path) -> Result<()> {
+    let path = github_token_path(runtime_dir);
+    match open_private(&path, false) {
+        Ok(file) => file
+            .set_len(0)
+            .with_context(|| format!("Failed to clear GitHub CLI token file: {}", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error)
+            .with_context(|| format!("Failed to open GitHub CLI token file: {}", path.display())),
+    }
+}
+
+pub(crate) fn remove_github_cli_token_file(runtime_dir: &Path) -> Result<()> {
+    cleanup_github_cli_token_file(runtime_dir)?;
+    let path = github_token_path(runtime_dir);
+    match std::fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).with_context(|| {
-            format!(
-                "Failed to remove legacy GitHub CLI token file: {}",
-                token_file.display()
-            )
-        }),
+        Err(error) => Err(error)
+            .with_context(|| format!("Failed to remove GitHub CLI token file: {}", path.display())),
     }
 }
 
-pub(crate) fn cleanup_github_cli_token_file(runtime_dir: &Path) {
-    for token_file in github_cli_token_cleanup_paths(runtime_dir) {
-        cleanup_github_cli_token_file_best_effort(&token_file);
-    }
-}
-
-fn github_cli_token_cleanup_paths(runtime_dir: &Path) -> [std::path::PathBuf; 2] {
-    [
-        github_token_path(runtime_dir),
-        runtime_dir
-            .join(GITHUB_CLI_LEGACY_TOKEN_DIR_NAME)
-            .join(GITHUB_CLI_LEGACY_TOKEN_FILE_NAME),
-    ]
-}
-
-pub(crate) async fn setup_github_cli_credentials(
-    client: &crate::docker::client::DockerClient,
+async fn cleanup_after_error<T>(
+    client: &DockerClient,
+    runtime_dir: &Path,
     container: &str,
-    config: &ResolvedConfig,
-    remote_user: &ResolvedRemoteUser,
-) -> Result<()> {
-    if !github_cli_credentials_enabled(&config.credentials.github) {
-        return Ok(());
-    }
-
-    if !github_token_file_accessible(client, container).await {
-        clear_github_cli_config_dir(client, container).await;
-        return Ok(());
-    }
-
-    let Some(remote_home) = remote_user.home.as_deref() else {
-        ui::warn(&format!(
-            "GitHub CLI token forwarding is unavailable in container: {container}: remote user home is unavailable"
-        ));
-        return Ok(());
-    };
-
-    let Some(github_cli_path) = resolve_github_cli_path(client, container, remote_user).await
-    else {
-        ui::warn(&format!(
-            "GitHub CLI token forwarding is unavailable in container: {container}"
-        ));
-        if github_cli_feature_is_configured(config) {
-            ui::warn("GitHub CLI Feature is configured but gh is not available in the container");
-        }
-        return Ok(());
-    };
-
-    if prepare_github_cli_config_dir(client, container, remote_user)
+    lease: &File,
+    error: anyhow::Error,
+) -> Result<T> {
+    match clear(client, runtime_dir, container)
         .await
-        .is_err()
+        .and_then(|()| write_owner(lease, ""))
     {
-        ui::warn(&format!(
-            "GitHub CLI token forwarding is unavailable in container: {container}"
-        ));
-        return Ok(());
+        Ok(()) => Err(error),
+        Err(cleanup) => Err(error.context(format!("GitHub CLI cleanup also failed: {cleanup:#}"))),
     }
-
-    let login_result = exec_capture(
-        client,
-        container,
-        &ExecCommandSpec {
-            command: vec![
-                "/bin/sh".to_owned(),
-                "-c".to_owned(),
-                github_cli_auth_login_script(&config.credentials.github, &github_cli_path),
-            ],
-            user: Some("root".to_owned()),
-            working_dir: None,
-            env: BTreeMap::from([(
-                "DECUNE_GH_CONFIG_OWNER".to_owned(),
-                format!("{}:{}", remote_user.uid, remote_user.gid),
-            )]),
-            redactions: Vec::new(),
-            tty: false,
-        },
-    )
-    .await
-    .with_context(|| format!("Failed to login GitHub CLI in container: {container}"));
-    if login_result.is_err() {
-        ui::warn(&format!(
-            "GitHub CLI token forwarding is unavailable in container: {container}"
-        ));
-        return Ok(());
-    }
-
-    let setup_git_result = exec_capture(
-        client,
-        container,
-        &ExecCommandSpec {
-            command: vec![
-                "/bin/sh".to_owned(),
-                "-lc".to_owned(),
-                github_cli_setup_git_script(&config.credentials.github, &github_cli_path),
-            ],
-            user: Some(remote_user.user.clone()),
-            working_dir: Some(remote_home.to_owned()),
-            env: BTreeMap::from([("HOME".to_owned(), remote_home.to_owned())]),
-            redactions: Vec::new(),
-            tty: false,
-        },
-    )
-    .await
-    .with_context(|| {
-        format!("Failed to setup GitHub CLI Git integration in container: {container}")
-    });
-    if setup_git_result.is_err() {
-        ui::warn(&format!(
-            "GitHub CLI token forwarding is unavailable in container: {container}"
-        ));
-    }
-
-    Ok(())
 }
 
-async fn prepare_github_cli_config_dir(
-    client: &crate::docker::client::DockerClient,
-    container: &str,
-    remote_user: &ResolvedRemoteUser,
-) -> Result<()> {
-    let script = format!(
-        "set -e\nmkdir -p {config_dir}\nrm -rf {config_dir}/* {config_dir}/.[!.]* {config_dir}/..?* 2>/dev/null || true\nchown {uid}:{gid} {config_dir}\nchmod 700 {config_dir}\n",
-        config_dir = shell_quote(GITHUB_CLI_CONFIG_TARGET),
-        uid = remote_user.uid,
-        gid = remote_user.gid,
-    );
-
-    exec_capture(
-        client,
-        container,
-        &ExecCommandSpec {
-            command: vec!["/bin/sh".to_owned(), "-c".to_owned(), script],
-            user: Some("root".to_owned()),
-            working_dir: None,
-            env: BTreeMap::new(),
-            redactions: Vec::new(),
-            tty: false,
-        },
-    )
-    .await
-    .with_context(|| {
-        format!("Failed to prepare GitHub CLI config directory in container: {container}")
-    })?;
-
-    Ok(())
-}
-
-async fn clear_github_cli_config_dir(
-    client: &crate::docker::client::DockerClient,
-    container: &str,
-) {
-    let config_dir = shell_quote(GITHUB_CLI_CONFIG_TARGET);
-    let script = format!(
-        "if [ -d {config_dir} ]; then rm -rf {config_dir}/* {config_dir}/.[!.]* {config_dir}/..?* 2>/dev/null || true; fi\n"
-    );
-
-    _ = exec_capture(
-        client,
-        container,
-        &ExecCommandSpec {
-            command: vec!["/bin/sh".to_owned(), "-c".to_owned(), script],
-            user: Some("root".to_owned()),
-            working_dir: None,
-            env: BTreeMap::new(),
-            redactions: Vec::new(),
-            tty: false,
-        },
-    )
-    .await;
-}
-
-async fn github_token_file_accessible(
-    client: &crate::docker::client::DockerClient,
-    container: &str,
-) -> bool {
-    let output = exec_capture_output(
-        client,
-        container,
-        &ExecCommandSpec {
-            command: vec![
-                "/bin/sh".to_owned(),
-                "-c".to_owned(),
-                format!("test -r {}", shell_quote(GITHUB_CLI_TOKEN_TARGET)),
-            ],
-            user: Some("root".to_owned()),
-            working_dir: None,
-            env: BTreeMap::new(),
-            redactions: Vec::new(),
-            tty: false,
-        },
-    )
-    .await;
-
-    matches!(output, Ok(output) if output.exit_code == 0)
-}
-
-async fn resolve_github_cli_path(
-    client: &crate::docker::client::DockerClient,
-    container: &str,
-    remote_user: &ResolvedRemoteUser,
-) -> Option<String> {
-    let remote_home = remote_user.home.as_deref()?;
-
-    let output = exec_capture_output(
-        client,
-        container,
-        &ExecCommandSpec {
-            command: vec![
-                "/bin/sh".to_owned(),
-                "-lc".to_owned(),
-                "command -v gh".to_owned(),
-            ],
-            user: Some(remote_user.user.clone()),
-            working_dir: Some(remote_home.to_owned()),
-            env: BTreeMap::from([("HOME".to_owned(), remote_home.to_owned())]),
-            redactions: Vec::new(),
-            tty: false,
-        },
-    )
-    .await;
-
-    let output = match output {
-        Ok(output) if output.exit_code == 0 => output,
-        _ => return None,
+async fn clear(client: &DockerClient, runtime_dir: &Path, container: &str) -> Result<()> {
+    let token_result = cleanup_github_cli_token_file(runtime_dir);
+    // Docker discards the tmpfs when the container stops.
+    let config_result = match client.cli().inspect_container_if_present(container).await {
+        Ok(Some(inspect))
+            if inspect
+                .state
+                .as_ref()
+                .is_some_and(|state| state.running == Some(true)) =>
+        {
+            reset_config_dir(client, container).await
+        }
+        Ok(_) => Ok(()),
+        Err(error) => Err(error),
     };
-    let stdout = String::from_utf8(output.stdout).ok()?;
-    let path = stdout.lines().next()?.trim();
-    if path.starts_with('/') {
-        Some(path.to_owned())
-    } else {
-        None
-    }
+    token_result.and(config_result)
 }
 
-fn github_cli_auth_login_script(credentials: &ResolvedGithubCredentials, gh_path: &str) -> String {
-    if !github_cli_credentials_enabled(credentials) {
-        return String::new();
-    }
-
-    format!(
-        "set -e\ntoken_file={token_file}\nGH_CONFIG_DIR={config_dir} {gh_path} auth login --with-token < \"$token_file\"\nchown -R {config_owner} {config_dir}\nchmod 700 {config_dir}\n",
-        config_dir = shell_quote(GITHUB_CLI_CONFIG_TARGET),
-        token_file = shell_quote(GITHUB_CLI_TOKEN_TARGET),
-        gh_path = shell_quote(gh_path),
-        config_owner = "${DECUNE_GH_CONFIG_OWNER:?}",
+async fn reset_config_dir(client: &DockerClient, container: &str) -> Result<()> {
+    let script = r#"set -eu
+test -d "$GH_CONFIG_DIR"
+rm -rf -- "$GH_CONFIG_DIR"/* "$GH_CONFIG_DIR"/.[!.]* "$GH_CONFIG_DIR"/..?*
+"#;
+    let output = run_script(
+        client,
+        container,
+        "root",
+        "-c",
+        script,
+        &[],
+        BTreeMap::new(),
     )
+    .await
+    .with_context(|| {
+        format!("Failed to clear GitHub CLI config directory in container: {container}")
+    })?;
+    ensure!(
+        output.exit_code == 0,
+        "Failed to clear GitHub CLI config directory in container: {container}"
+    );
+    Ok(())
 }
 
-fn github_cli_setup_git_script(credentials: &ResolvedGithubCredentials, gh_path: &str) -> String {
-    if !github_cli_credentials_enabled(credentials) {
-        return String::new();
-    }
-
-    format!(
-        "set -e\nGH_CONFIG_DIR={config_dir} {gh_path} auth setup-git\n",
-        config_dir = shell_quote(GITHUB_CLI_CONFIG_TARGET),
-        gh_path = shell_quote(gh_path),
+async fn initialize(
+    client: &DockerClient,
+    runtime_dir: &Path,
+    container: &str,
+    remote_user: &ResolvedRemoteUser,
+) -> Result<Option<String>> {
+    reset_config_dir(client, container).await?;
+    let env = remote_user
+        .home
+        .as_ref()
+        .map_or_else(BTreeMap::new, |home| {
+            BTreeMap::from([("HOME".to_owned(), home.clone())])
+        });
+    let mut output = run_script(
+        client,
+        container,
+        &remote_user.user,
+        "-lc",
+        "command -v gh",
+        &[],
+        env.clone(),
     )
+    .await
+    .with_context(|| format!("Failed to check for gh in container: {container}"))?;
+    if matches!(output.exit_code, 1 | 127) {
+        output = run_script(
+            client,
+            container,
+            &remote_user.user,
+            "-c",
+            "command -v gh",
+            &[],
+            env,
+        )
+        .await
+        .with_context(|| format!("Failed to check for gh in container: {container}"))?;
+    }
+    ensure!(
+        matches!(output.exit_code, 0 | 1 | 127),
+        "Failed to check for gh in container: {container}"
+    );
+    let gh = std::str::from_utf8(&output.stdout)
+        .ok()
+        .and_then(|text| text.lines().last())
+        .map(str::trim);
+    let Some(gh) = gh.filter(|path| output.exit_code == 0 && path.starts_with('/')) else {
+        ui::warn(&format!(
+            "GitHub CLI forwarding skipped: gh is unavailable in container {container}"
+        ));
+        return Ok(None);
+    };
+    let Some(token) = host_github_auth_token()? else {
+        ui::warn("GitHub CLI forwarding skipped: host gh is unavailable or unauthenticated");
+        return Ok(None);
+    };
+    set_token(runtime_dir, &token)?;
+
+    // Keep credential storage inside the dedicated tmpfs. Feed the credential on stdin and
+    // suppress gh output, which can contain credentials from third-party gh implementations.
+    let owner = format!("{}:{}", remote_user.uid, remote_user.gid);
+    let script = r#"set -eu
+unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+"$1" auth login --with-token --hostname github.com --insecure-storage < "$2" >/dev/null 2>&1
+chown -R "$3" "$GH_CONFIG_DIR"
+chmod 700 "$GH_CONFIG_DIR"
+"#;
+    let output = run_script(
+        client,
+        container,
+        "root",
+        "-c",
+        script,
+        &[gh, GITHUB_CLI_TOKEN_TARGET, &owner],
+        BTreeMap::new(),
+    )
+    .await
+    .with_context(|| format!("Failed to configure GitHub CLI in container: {container}"))?;
+    ensure!(
+        output.exit_code == 0,
+        "Failed to configure GitHub CLI in container: {container}"
+    );
+    Ok(Some(token))
 }
 
-pub(super) fn github_cli_credentials_enabled(credentials: &ResolvedGithubCredentials) -> bool {
-    credentials.enabled && credentials.mode == GithubCredentialsMode::GhTokenFile
+async fn run_script(
+    client: &DockerClient,
+    container: &str,
+    user: &str,
+    flags: &str,
+    script: &str,
+    args: &[&str],
+    mut env: BTreeMap<String, String>,
+) -> Result<crate::docker::exec::ExecOutput> {
+    env.insert(
+        "GH_CONFIG_DIR".to_owned(),
+        GITHUB_CLI_CONFIG_TARGET.to_owned(),
+    );
+    let mut command = vec![
+        "/bin/sh".to_owned(),
+        flags.to_owned(),
+        script.to_owned(),
+        "decune".to_owned(),
+    ];
+    command.extend(args.iter().map(|arg| (*arg).to_owned()));
+    exec_capture_output(
+        client,
+        container,
+        &ExecCommandSpec {
+            command,
+            user: Some(user.to_owned()),
+            working_dir: None,
+            env,
+            redactions: Vec::new(),
+            tty: false,
+        },
+    )
+    .await
 }
 
-fn github_cli_feature_is_configured(config: &ResolvedConfig) -> bool {
-    config
-        .features
-        .iter()
-        .any(|feature| feature.canonical_id == GITHUB_CLI_FEATURE_CANONICAL_ID)
-}
-
-pub fn host_github_auth_token() -> Option<String> {
-    host_github_auth_token_from(Path::new("gh"))
-}
-
-#[cfg(not(test))]
-pub(crate) fn host_github_auth_token_available() -> bool {
-    host_github_auth_token().is_some()
-}
-
-#[cfg(test)]
-pub(crate) const fn host_github_auth_token_available() -> bool {
-    false
-}
-
-fn host_github_auth_token_from(command: &Path) -> Option<String> {
-    let output = match Command::new(command)
-        .args(["auth", "token"])
+fn host_github_auth_token() -> Result<Option<String>> {
+    let output = match Command::new("gh")
+        .args(["auth", "token", "--hostname", "github.com"])
+        .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
     {
         Ok(output) => output,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-        Err(error) => {
-            ui::warn(&format!(
-                "GitHub CLI token forwarding is unavailable: failed to run host gh auth token: {error}"
-            ));
-            return None;
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).context("Failed to run host gh auth token"),
     };
-
     if !output.status.success() {
-        return None;
+        return Ok(None);
     }
-
-    let Ok(token) = String::from_utf8(output.stdout) else {
-        ui::warn(
-            "GitHub CLI token forwarding is unavailable: host gh auth token returned non-UTF-8 output",
-        );
-        return None;
-    };
-    normalize_github_token(&token)
-}
-
-fn normalize_github_token(token: &str) -> Option<String> {
+    let token = String::from_utf8(output.stdout)
+        .map_err(|error| error.utf8_error())
+        .context("Host gh auth token returned invalid UTF-8")?;
     let token = token.trim_end_matches(['\r', '\n']);
-    if token.is_empty() {
-        None
-    } else {
-        Some(format!("{token}\n"))
-    }
+    Ok((!token.is_empty()).then(|| format!("{token}\n")))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        os::unix::{fs::PermissionsExt, fs::symlink},
-        path::{Path, PathBuf},
-    };
-
-    use tempfile::TempDir;
-
     use super::*;
-    use crate::{
-        config::{
-            resolved::ResolvedConfig,
-            types::{GithubCredentialsMode, MountType},
-        },
-        docker::mounts::DockerMountSpec,
-        host::credentials::{CredentialForwarding, SshAgentSocket},
-    };
-
-    fn prepare_github(
-        config: &ResolvedConfig,
-        runtime_dir: &Path,
-        token: Option<&str>,
-    ) -> Result<(GithubCliRuntime, Vec<DockerMountSpec>)> {
-        let token = token.and_then(normalize_github_token);
-        let plan = CredentialForwarding::resolve(&config.credentials, SshAgentSocket::Missing)?
-            .mount_plan(runtime_dir, token.is_some());
-        let runtime = prepare_github_cli_runtime(&plan, token.as_deref())?;
-        Ok((runtime, plan.mounts()))
-    }
 
     #[test]
-    fn missing_host_gh_is_treated_as_absent_token() {
-        let missing_gh = PathBuf::from("/definitely/missing/decune-test-gh");
+    fn live_leases_prevent_other_sessions_from_rewriting_the_token() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = temp.path().join("runtime");
+        prepare_empty_github_token_mount(&runtime).unwrap();
+        set_token(&runtime, "example-token\n").unwrap();
+        let first = open_lease(&runtime, true).unwrap().unwrap();
+        assert!(try_exclusive(&first).unwrap());
+        write_owner(&first, "container-a").unwrap();
+        first.lock_shared().unwrap();
 
-        let token = host_github_auth_token_from(&missing_gh);
-
-        assert_eq!(token, None);
-    }
-
-    #[test]
-    fn unexecutable_host_gh_is_treated_as_absent_token() {
-        let temp = TempDir::new().unwrap();
-        let gh = temp.path().join("gh");
-        fs::write(&gh, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&gh, fs::Permissions::from_mode(0o644)).unwrap();
-
-        let token = host_github_auth_token_from(&gh);
-
-        assert_eq!(token, None);
-    }
-
-    #[test]
-    fn non_utf8_host_gh_token_output_is_treated_as_absent_token() {
-        let temp = TempDir::new().unwrap();
-        let gh = temp.path().join("gh");
-        fs::write(&gh, "#!/bin/sh\nprintf '\\377\\376'\n").unwrap();
-        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let token = host_github_auth_token_from(&gh);
-
-        assert_eq!(token, None);
-    }
-
-    #[test]
-    fn github_runtime_writes_private_token_file_and_read_only_mount() {
-        let temp = TempDir::new().unwrap();
-        let runtime_dir = temp.path().join("runtime");
-
-        let (runtime, mounts) = prepare_github(
-            &ResolvedConfig::default(),
-            &runtime_dir,
-            Some("test-secret\n"),
-        )
-        .unwrap();
-
-        assert_eq!(mode(&runtime_dir), 0o700);
-        assert_eq!(mode(&runtime_dir.join("secrets")), 0o700);
-        assert_eq!(mode(runtime.token_file.as_deref().unwrap()), 0o600);
+        let second = open_lease(&runtime, false).unwrap().unwrap();
+        assert!(!try_exclusive(&second).unwrap());
+        join(&second, "container-a").unwrap();
+        let other = open_lease(&runtime, false).unwrap().unwrap();
+        assert!(join(&other, "other-container").is_err());
+        // A concurrent fork can retain a copy until exec closes it.
+        let _inherited = second.try_clone().unwrap();
+        assert!(!leave(&first).unwrap());
+        assert!(ensure_no_active_github_session(&runtime).is_err());
         assert_eq!(
-            fs::read_to_string(runtime.token_file.as_deref().unwrap()).unwrap(),
-            "test-secret\n"
+            std::fs::read_to_string(github_token_path(&runtime)).unwrap(),
+            "example-token\n"
         );
-        assert_eq!(mounts.len(), 3);
-        assert!(
-            mounts
-                .iter()
-                .any(|mount| mount.target == GITHUB_CLI_TOKEN_TARGET
-                    && mount.mount_type == MountType::Bind
-                    && mount.read_only)
+        assert!(leave(&second).unwrap());
+        second.unlock().unwrap();
+        let _last = ensure_no_active_github_session(&runtime).unwrap();
+        cleanup_github_cli_token_file(&runtime).unwrap();
+        assert_eq!(
+            std::fs::metadata(github_token_path(&runtime))
+                .unwrap()
+                .len(),
+            0
         );
-        assert!(
-            mounts
-                .iter()
-                .any(|mount| mount.target == GITHUB_CLI_CONFIG_TARGET && !mount.read_only)
-        );
+        assert!(!github_token_path(&runtime).starts_with(&runtime));
     }
 
     #[test]
-    fn github_runtime_rejects_symlink_runtime_dir() {
-        let temp = TempDir::new().unwrap();
-        let target = temp.path().join("target");
-        let runtime_dir = temp.path().join("runtime");
-        fs::create_dir_all(&target).unwrap();
-        symlink(&target, &runtime_dir).unwrap();
+    fn cleanup_can_recover_a_lease_released_by_a_crashed_process() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = temp.path().join("runtime");
+        prepare_empty_github_token_mount(&runtime).unwrap();
+        let lease_path = host_credentials_dir(&runtime).join("github-lease");
+        let lease = open_lease(&runtime, true).unwrap().unwrap();
+        write_owner(&lease, "container-a").unwrap();
+        drop(lease);
+        set_token(&runtime, "leftover\n").unwrap();
 
-        let error = prepare_github(
-            &ResolvedConfig::default(),
-            &runtime_dir,
-            Some("test-secret\n"),
-        )
-        .unwrap_err();
-
-        assert!(
-            error
-                .to_string()
-                .contains("runtime directory must not be a symlink")
-        );
-    }
-
-    #[test]
-    fn github_runtime_scrubs_token_file_on_drop() {
-        let temp = TempDir::new().unwrap();
-        let runtime_dir = temp.path().join("runtime");
-        let token_path;
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "host::credentials::github::tests::crash_lease_child",
+                "--nocapture",
+            ])
+            .env("DECUNE_TEST_CRASH_LEASE", &lease_path)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         {
-            let (runtime, _) = prepare_github(
-                &ResolvedConfig::default(),
-                &runtime_dir,
-                Some("test-secret\n"),
-            )
-            .unwrap();
-            token_path = runtime.token_file.as_deref().unwrap().to_owned();
-            assert!(token_path.exists());
+            use std::io::BufRead as _;
+            let output = std::io::BufReader::new(child.stdout.take().unwrap());
+            assert!(
+                output
+                    .lines()
+                    .map_while(Result::ok)
+                    .any(|line| line == "lease held")
+            );
         }
-
-        assert!(token_path.exists());
-        assert_eq!(fs::read_to_string(&token_path).unwrap(), "");
-        assert_eq!(mode(&token_path), 0o600);
-    }
-
-    #[test]
-    fn github_runtime_keeps_stable_token_mount_file_for_refresh() {
-        let temp = TempDir::new().unwrap();
-        let runtime_dir = temp.path().join("runtime");
-        let first_source;
-        let first_token_path;
-        {
-            let (runtime, mounts) = prepare_github(
-                &ResolvedConfig::default(),
-                &runtime_dir,
-                Some("first-secret\n"),
-            )
-            .unwrap();
-            first_source = mounts
-                .iter()
-                .find(|mount| mount.target == GITHUB_CLI_TOKEN_TARGET)
-                .and_then(|mount| mount.source.clone())
-                .unwrap();
-            first_token_path = runtime.token_file.as_deref().unwrap().to_owned();
-        }
-
-        assert!(first_token_path.exists());
-        assert_eq!(fs::read_to_string(&first_token_path).unwrap(), "");
-        assert!(Path::new(&first_source).parent().unwrap().is_dir());
-
-        let (runtime, mounts) = prepare_github(
-            &ResolvedConfig::default(),
-            &runtime_dir,
-            Some("second-secret\n"),
-        )
-        .unwrap();
-        let second_source = mounts
-            .iter()
-            .find(|mount| mount.target == GITHUB_CLI_TOKEN_TARGET)
-            .and_then(|mount| mount.source.as_deref())
-            .unwrap();
-
-        assert_eq!(second_source, first_source);
+        let before_crash = ensure_no_active_github_session(&runtime);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(before_crash.is_err());
+        let recovered = ensure_no_active_github_session(&runtime).unwrap().unwrap();
         assert_eq!(
-            fs::read_to_string(runtime.token_file.as_deref().unwrap()).unwrap(),
-            "second-secret\n"
+            read_owner(&recovered).unwrap(),
+            ("container-a".to_owned(), false)
         );
-    }
-
-    #[test]
-    fn github_token_cleanup_removes_only_token_file_and_keeps_secret_directory() {
-        let temp = TempDir::new().unwrap();
-        let runtime_dir = temp.path().join("runtime");
-        let secret_dir = runtime_dir.join("secrets");
-        fs::create_dir_all(&secret_dir).unwrap();
-        fs::write(secret_dir.join("github-token"), "test-secret\n").unwrap();
-        fs::write(secret_dir.join("metadata"), "keep\n").unwrap();
-
-        remove_github_cli_token_file(&runtime_dir).unwrap();
-
-        assert!(secret_dir.is_dir());
-        assert!(!secret_dir.join("github-token").exists());
+        cleanup_github_cli_token_file(&runtime).unwrap();
         assert_eq!(
-            fs::read_to_string(secret_dir.join("metadata")).unwrap(),
-            "keep\n"
+            std::fs::metadata(github_token_path(&runtime))
+                .unwrap()
+                .len(),
+            0
         );
     }
 
     #[test]
-    fn github_token_cleanup_removes_legacy_token_file() {
-        let temp = TempDir::new().unwrap();
-        let runtime_dir = temp.path().join("runtime");
-        let legacy_dir = runtime_dir.join("gh-token");
-        fs::create_dir_all(&legacy_dir).unwrap();
-        fs::write(legacy_dir.join("token"), "test-secret\n").unwrap();
-        fs::write(legacy_dir.join("metadata"), "keep\n").unwrap();
-
-        remove_github_cli_token_file(&runtime_dir).unwrap();
-
-        assert!(legacy_dir.is_dir());
-        assert!(!legacy_dir.join("token").exists());
-        assert_eq!(
-            fs::read_to_string(legacy_dir.join("metadata")).unwrap(),
-            "keep\n"
-        );
-    }
-
-    #[test]
-    fn github_token_cleanup_ignores_missing_token_file() {
-        let temp = TempDir::new().unwrap();
-        let runtime_dir = temp.path().join("runtime");
-        let secret_dir = runtime_dir.join("secrets");
-        fs::create_dir_all(&secret_dir).unwrap();
-
-        remove_github_cli_token_file(&runtime_dir).unwrap();
-
-        assert!(secret_dir.is_dir());
-    }
-
-    fn assert_no_github_mounts(runtime: &GithubCliRuntime, mounts: &[DockerMountSpec]) {
-        assert!(runtime.token_file.is_none());
-        assert!(
-            mounts
-                .iter()
-                .all(|mount| mount.target != GITHUB_CLI_TOKEN_TARGET
-                    && mount.target != GITHUB_CLI_CONFIG_TARGET)
-        );
-    }
-
-    #[test]
-    fn github_runtime_removes_stale_token_file_when_disabled() {
-        let temp = TempDir::new().unwrap();
-        let runtime_dir = temp.path().join("runtime");
-        let (token_file, marker_file) = seed_stale_github_token_file(&runtime_dir);
-        let mut config = ResolvedConfig::default();
-        config.credentials.github.enabled = false;
-
-        let (runtime, mounts) =
-            prepare_github(&config, &runtime_dir, Some("test-secret\n")).unwrap();
-
-        assert_no_github_mounts(&runtime, &mounts);
-        assert!(!token_file.exists());
-        assert_eq!(fs::read_to_string(marker_file).unwrap(), "keep\n");
-    }
-
-    #[test]
-    fn github_runtime_removes_stale_token_file_when_mode_is_off() {
-        let temp = TempDir::new().unwrap();
-        let runtime_dir = temp.path().join("runtime");
-        let (token_file, marker_file) = seed_stale_github_token_file(&runtime_dir);
-        let mut config = ResolvedConfig::default();
-        config.credentials.github.mode = GithubCredentialsMode::Off;
-
-        let (runtime, mounts) =
-            prepare_github(&config, &runtime_dir, Some("test-secret\n")).unwrap();
-
-        assert_no_github_mounts(&runtime, &mounts);
-        assert!(!token_file.exists());
-        assert_eq!(fs::read_to_string(marker_file).unwrap(), "keep\n");
-    }
-
-    #[test]
-    fn github_runtime_removes_stale_token_file_when_token_is_unavailable() {
-        let temp = TempDir::new().unwrap();
-        let runtime_dir = temp.path().join("runtime");
-        let (token_file, marker_file) = seed_stale_github_token_file(&runtime_dir);
-
-        let (runtime, mounts) =
-            prepare_github(&ResolvedConfig::default(), &runtime_dir, None).unwrap();
-
-        assert_no_github_mounts(&runtime, &mounts);
-        assert!(!token_file.exists());
-        assert_eq!(fs::read_to_string(marker_file).unwrap(), "keep\n");
-    }
-
-    #[test]
-    fn github_runtime_removes_stale_token_file_when_token_is_empty() {
-        let temp = TempDir::new().unwrap();
-        let runtime_dir = temp.path().join("runtime");
-        let (token_file, marker_file) = seed_stale_github_token_file(&runtime_dir);
-
-        let (runtime, mounts) =
-            prepare_github(&ResolvedConfig::default(), &runtime_dir, Some("\n")).unwrap();
-
-        assert_no_github_mounts(&runtime, &mounts);
-        assert!(!token_file.exists());
-        assert_eq!(fs::read_to_string(marker_file).unwrap(), "keep\n");
-    }
-
-    #[test]
-    fn github_runtime_omits_mount_when_disabled() {
-        let temp = TempDir::new().unwrap();
-        let runtime_dir = temp.path().join("runtime");
-        let mut config = ResolvedConfig::default();
-        config.credentials.github.enabled = false;
-
-        let (runtime, mounts) =
-            prepare_github(&config, &runtime_dir, Some("test-secret\n")).unwrap();
-
-        assert_no_github_mounts(&runtime, &mounts);
-    }
-
-    #[test]
-    fn github_runtime_omits_mount_when_mode_is_off() {
-        let temp = TempDir::new().unwrap();
-        let runtime_dir = temp.path().join("runtime");
-        let mut config = ResolvedConfig::default();
-        config.credentials.github.mode = GithubCredentialsMode::Off;
-
-        let (runtime, mounts) =
-            prepare_github(&config, &runtime_dir, Some("test-secret\n")).unwrap();
-
-        assert_no_github_mounts(&runtime, &mounts);
-    }
-
-    #[test]
-    fn github_auth_login_script_uses_secret_token_file_without_embedding_token() {
-        let script = github_cli_auth_login_script(
-            &ResolvedConfig::default().credentials.github,
-            "/opt/github cli/bin/gh",
-        );
-
-        assert!(script.contains("GH_CONFIG_DIR='/run/decune/gh'"));
-        assert!(script.contains("token_file='/run/decune/secrets/github-token'"));
-        assert!(
-            script.contains("'/opt/github cli/bin/gh' auth login --with-token < \"$token_file\"")
-        );
-        assert!(!script.contains("gh auth setup-git"));
-        assert!(!script.contains(".decune-token"));
-        assert!(!script.contains("test-secret"));
-    }
-
-    #[test]
-    fn github_auth_login_script_does_not_copy_token_into_config_dir() {
-        let script = github_cli_auth_login_script(
-            &ResolvedConfig::default().credentials.github,
-            "/opt/github cli/bin/gh",
-        );
-
-        assert!(!script.contains("cp "));
-        assert!(!script.contains(".decune-token"));
-    }
-
-    #[test]
-    fn github_setup_git_script_uses_config_dir_without_token_file() {
-        let script = github_cli_setup_git_script(
-            &ResolvedConfig::default().credentials.github,
-            "/opt/github cli/bin/gh",
-        );
-
-        assert!(script.contains("GH_CONFIG_DIR='/run/decune/gh'"));
-        assert!(script.contains("'/opt/github cli/bin/gh' auth setup-git"));
-        assert!(!script.contains("github-token"));
-        assert!(!script.contains("test-secret"));
-    }
-
-    fn mode(path: &Path) -> u32 {
-        fs::metadata(path).unwrap().permissions().mode() & 0o777
-    }
-
-    fn seed_stale_github_token_file(runtime_dir: &Path) -> (PathBuf, PathBuf) {
-        let token_dir = runtime_dir.join("secrets");
-        fs::create_dir_all(&token_dir).unwrap();
-        let token_file = token_dir.join("github-token");
-        let marker_file = token_dir.join("marker");
-        fs::write(&token_file, "stale-secret\n").unwrap();
-        fs::write(&marker_file, "keep\n").unwrap();
-        (token_file, marker_file)
+    fn crash_lease_child() {
+        let Some(path) = std::env::var_os("DECUNE_TEST_CRASH_LEASE") else {
+            return;
+        };
+        let file = open_private(Path::new(&path), false).unwrap();
+        file.lock_shared().unwrap();
+        println!("lease held");
+        std::io::stdout().flush().unwrap();
+        std::thread::park();
     }
 }

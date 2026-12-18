@@ -69,6 +69,8 @@ decune のテストの網羅範囲は、少なくとも以下の挙動グルー�
 
 ## テスト fixture 管理
 
+設定例は `tests/fixtures/config/` に置き、実際の loader で検証します。設定ファイルには `version = 1` が必要です。hook の argv は順序に意味があるため、decune config の fixture では Taplo の配列の並べ替えを無効にしています。
+
 テストで使う長いシェルスクリプト、TOML、JSON、YAML、Dockerfile は、原則として `tests/fixtures` 配下に置き、テスト実行時に読み込みます。新規のテスト fixture に `include_str!` / `include_bytes!` は使いません。
 
 配置は用途別に揃えます。
@@ -98,7 +100,7 @@ Docker を使うテストを含む全体検証には、Docker デーモンと Do
 
 `tests/cli` の `decune()` と `decune_process()` は、テストスレッドごとに `XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`XDG_CACHE_HOME`、`XDG_RUNTIME_DIR`、`GH_CONFIG_DIR` を一時ディレクトリに向けます。Docker の接続設定を使えるように、既定では `HOME` を引き継ぎます。
 
-Git はシステム設定を読まず、テストスレッドごとの空の一時ファイルを `GIT_CONFIG_GLOBAL` に使います。ホストの Git 設定を試すテストでは、テスト用のファイルを `GIT_CONFIG_GLOBAL` に指定してください。`copy_global_config` は `~/.gitconfig` を直接読むため、そのファイルを置いた一時ディレクトリを `HOME` にも指定してください。
+Git はシステム設定を読まず、テストスレッドごとの空の一時ファイルを `GIT_CONFIG_GLOBAL` に使います。ホストの Git 設定を試すテストでは、テスト用のファイルを `GIT_CONFIG_GLOBAL` に指定してください。ホスト連携を使うテストだけ、一時的な global の `[host]` で必要な許可を指定します。
 
 同じスレッドで作った `up` や `down` のコマンドは状態を共有します。別のスレッドで実行する場合は、コマンドをテスト側で作ってから渡してください。`--test-threads=1` で直列に実行しても、各テストが同じスレッドで動くとは限りません。ほかのテストから設定、状態、Feature archive cache を分離するには、該当する環境変数にテスト専用の一時ディレクトリを指定してください。
 
@@ -169,7 +171,7 @@ cargo run --locked -p xtask -- assemble-dist --dist-dir target/dist --version 0.
 
 - 公開挙動、CLI の契約、設定スキーマと既定値、セキュリティ境界、diagnostic code の発生条件の正は specification.md。
 - インストールと日常操作の手順、信頼していないリポジトリでの推奨設定の正は usage.md。
-- 設定(container_env / remote_env / features / dotfiles / mounts / credentials / hooks / container.cli)の使い方・挙動説明の正は configuration.md。
+- 設定(container_env / remote_env / features / dotfiles / mounts / host / hooks / session)の使い方・挙動説明の正は configuration.md。
 - forwarding と published port の概念説明・使い分け、relocation / mapping の確認方法の正は ports.md。clone isolation の使い方の正は clone-isolation.md。
 - diagnostic code への対処の正は ports.md と clone-isolation.md のトラブルシューティング。specification.md には対処を書かない。
 - ソースからのインストール、検証コマンド、テストの網羅範囲の要求、ドキュメント執筆規約の正はこの文書。

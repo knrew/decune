@@ -1,2 +1,4 @@
-shell   = "/usr/local/bin/decune-attached-shell"
 version = 1
+
+[session]
+shell = "/usr/local/bin/decune-attached-shell"

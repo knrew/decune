@@ -135,7 +135,6 @@ mod tests {
         assert!(error.to_string().contains(
             "Service-qualified port forwarding is only supported in Docker Compose mode"
         ));
-        assert!(error.to_string().contains("db:5432"));
     }
 
     #[test]
@@ -164,7 +163,6 @@ mod tests {
         assert!(error.to_string().contains(
             "Service-qualified port forwarding is only supported in Docker Compose mode"
         ));
-        assert!(error.to_string().contains("db:5432"));
     }
 
     #[test]
@@ -184,7 +182,7 @@ mod tests {
             r#"
 version = 1
 
-[[ports]]
+[[forward.manual]]
 service = "db"
 container = 5432
 "#,
@@ -193,9 +191,10 @@ container = 5432
 
         let error = build_up_plan(&workspace, None, ConfigLayer::default()).unwrap_err();
 
-        assert!(error.to_string().contains(
-            "Service-qualified port forwarding is only supported in Docker Compose mode"
-        ));
-        assert!(error.to_string().contains("db:5432"));
+        assert!(
+            error
+                .to_string()
+                .contains("forward.manual.service requires a Compose workspace")
+        );
     }
 }

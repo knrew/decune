@@ -18,31 +18,30 @@ Compose プロジェクト名と既定命名のネットワーク / ボリュー
 
 ## 有効化
 
-各クローンの `<workspace>/.decune/config.toml` に同じ設定を置きます。
+必要な項目を個別に指定します。以下は project の例です。サービス `app` が公開する TCP 502 を `127.0.0.1:1502` に固定し、ほかの固定 TCP ポートは競合したときだけ移します。
 
 ```toml
 version = 1
 
-[compose.clone_isolation]
-enabled = true
+[compose]
+relocate_ports = true
+rewrite_container_names = true
+rewrite_resource_names = true
 
-[compose.clone_isolation.networks]
-relocation = true
-subnet_pool = "10.224.0.0/16"
-
-[[compose.clone_isolation.endpoints]]
+[[compose.published_ports]]
 service = "app"
-env = "AGENT_ENDPOINT"
-value = "http://${decune.network.appnet.gateway}:9000"
+target = 502
+host = 1502
+host_ip = "127.0.0.1"
+
+[compose.subnets]
+pool = "10.224.0.0/16"
+
+[compose.subnets.endpoints.app]
+AGENT_ENDPOINT = "http://${decune.network.appnet.gateway}:9000"
 ```
 
-`enabled = true` にすると次が有効になります。
-
-- fixed TCP published port は空いているホスト側ポートへ relocation されます。`[compose.published_ports].automatic_relocation` 未指定時の既定が true に切り替わります。確認方法と explicit published port mapping は [ports.md](ports.md) を参照してください。
-- 明示的な `container_name` と、external ではないトップレベルリソースの固定 `name` はワークスペース固有名(`<name>-<workspace_id>`)へ書き換えられます。`[compose.clone_isolation.names]` の `rewrite_container_names` / `rewrite_resource_names`(いずれも既定 true)で個別に無効化できます。
-- `[compose.clone_isolation.networks].relocation = true` と `subnet_pool` を設定した場合、固定 IPv4 サブネットはプール内のワークスペース固有サブネットへ移ります。
-
-設定キーのスキーマと既定値は [specification.md 5.12 節](specification.md#512-composeclone_isolation)を参照してください。
+もう一方のクローンでは `[[compose.published_ports]]` のレコードを外します。両方が 1502 を明示すると競合します。固定名とサブネットの変更を既存の環境に反映するには `decune rebuild` を実行してください。
 
 ## name rewrite
 
@@ -53,38 +52,11 @@ value = "http://${decune.network.appnet.gateway}:9000"
 
 ## network relocation
 
-固定 IPv4 サブネットをワークスペースごとに分離するには、`relocation = true` と `subnet_pool` を設定します。
-
-```toml
-[compose.clone_isolation.networks]
-relocation = true
-subnet_pool = "10.224.0.0/16"
-# subnet_prefix = 24
-```
-
-- `subnet_pool` は relocation 先を割り当てる IPv4 CIDR のプールで、`relocation = true` のとき必須です。`subnet_prefix` を省略すると元のサブネットのプレフィックス長を維持します。
-- 元の IPAM 設定の `gateway` / `ip_range` / `aux_addresses` は、元のサブネット内の相対位置(オフセット)を保って新しいサブネットへ移ります。`subnet_prefix` を狭めた結果それらを収容できない場合は、起動前にエラーになります。
-- 固定 IPv4 サブネットを検出した構成では、割り当て結果が元のサブネットと同じでも decune-generated Compose override に Compose の `!override` タグを使うため、Docker Compose v2.24.4 以上が必要です。
-
-割り当て規則と再利用の契約は [specification.md 8.9.3 節](specification.md#893-network-relocation)を参照してください。
+project の `[compose.subnets]` で固定 IPv4 サブネットの再割り当てを有効にします。端末ごとに使える範囲が異なる場合は `pool` だけを global に移します。プレフィックス長を変更したい場合は project に `prefix` も指定します。
 
 ## clone isolation endpoint 宣言
 
-固定のゲートウェイやサブネットをサービスの環境変数に埋め込んでいる構成では、`[[compose.clone_isolation.endpoints]]` で対象のサービス・環境変数・値のテンプレートを宣言します。
-
-```toml
-[[compose.clone_isolation.endpoints]]
-service = "app"
-env = "HOST_AGENT_ENDPOINT"
-value = "grpc://${decune.network.grpc.gateway}:50051"
-```
-
-- `${decune.network.<network-key>.gateway}` と `${decune.network.<network-key>.subnet}` は relocation 後の値へ展開されます。それ以外の `$` は Compose のホスト環境変数の展開を行わず、そのままの文字列としてコンテナへ渡されます。
-- relocation されたネットワークに接続するサービスの環境変数に旧ゲートウェイ / 旧サブネットのアドレスが残っていると、`decune up` は起動前に停止します。1 つの環境変数から複数の relocation されたネットワークを参照している場合は、各ネットワークの旧アドレスを対応するプレースホルダーに置き換えてください。
-- この stale 検出の対象はサービスの環境変数だけです。`extra_hosts`、`command`、設定ファイル内の旧アドレスは自動で検出・書き換えされないため、利用者が追随させてください。
-- endpoint を宣言したまま `[compose.clone_isolation].enabled = false` にすると、宣言は無効として扱われ警告が表示されます。
-
-プレースホルダーと展開の契約は [specification.md 8.9.4 節](specification.md#894-clone-isolation-endpoint-宣言)を参照してください。
+上の例では `app` の `AGENT_ENDPOINT` に再割り当て後のゲートウェイを使います。Compose の `environment` は上書きできます。primary の `container_env` に同じ変数があれば、どちらかの指定を外してください。[展開と検証の規則](specification.md#894-clone-isolation-endpoint-宣言)も参照してください。
 
 ## 制限
 
@@ -99,11 +71,11 @@ value = "grpc://${decune.network.grpc.gateway}:50051"
 diagnostic code への対処は次のとおりです。発生条件の定義は [specification.md 13.2 節](specification.md#132-compose-clone-isolation)を参照してください。
 
 - `compose_fixed_name_conflict`: 固定 `container_name` またはトップレベルリソースの固定 `name` が、既存の Docker リソースと衝突しています。診断に表示される衝突相手を確認して停止・削除するか、clone isolation の name rewrite を有効化してください。
-- `compose_network_subnet_overlap`: 固定 IPv4 サブネットが既存 Docker ネットワークのサブネットと重複しています。衝突相手のネットワークを確認して削除するか、network relocation(`relocation = true` と `subnet_pool`)を有効化してください。
-- `compose_clone_isolation_invalid`: clone isolation の設定または対象ネットワークの状態が不正です。network relocation を無効にしたままプレースホルダーを参照していないか、`subnet_prefix` がゲートウェイ / `ip_range` / `aux_addresses` を収容できるかを見直してください。既存ネットワークの再作成が必要でコンテナが接続されたままの場合は、`decune down` の後に `decune rebuild` を実行してください。
+- `compose_network_subnet_overlap`: 固定 IPv4 サブネットが既存 Docker ネットワークのサブネットと重複しています。衝突相手のネットワークを確認して削除するか、network relocation(project の `[compose.subnets]` と `pool`)を有効化してください。
+- `compose_clone_isolation_invalid`: clone isolation の設定または対象ネットワークの状態が不正です。network relocation を無効にしたままプレースホルダーを参照していないか、`prefix` がゲートウェイ / `ip_range` / `aux_addresses` を収容できるかを見直してください。既存ネットワークの再作成が必要でコンテナが接続されたままの場合は、`decune down` の後に `decune rebuild` を実行してください。
 - `compose_clone_isolation_unsupported`: IPv6 / 固定アドレス、解釈できない IPAM 設定、`!override` を必要とする構成での古い Docker Compose など、decune が安全に書き換えできない構成です。該当する構成を Compose ファイルから外すか、Docker Compose を v2.24.4 以上へ更新してください。
-- `compose_clone_isolation_pool_exhausted`: `subnet_pool` 内に割り当て可能な空きスロットがありません。プールを広げるか、`subnet_prefix` を見直すか、不要になったワークスペースのネットワークを削除してください。
-- `compose_clone_isolation_endpoint_unsafe`: relocation 後のサービスの環境変数に旧サブネット / 旧ゲートウェイのアドレスが残っています。該当の環境変数を `[[compose.clone_isolation.endpoints]]` で宣言し、旧アドレスをプレースホルダーへ置き換えてください。
+- `compose_clone_isolation_pool_exhausted`: `pool` 内に割り当て可能な空きスロットがありません。プールを広げるか、`prefix` を見直すか、不要になったワークスペースのネットワークを削除してください。
+- `compose_clone_isolation_endpoint_unsafe`: relocation 後のサービスの環境変数に旧サブネット / 旧ゲートウェイのアドレスが残っています。該当の環境変数を `[compose.subnets.endpoints.<サービス名>]` で宣言し、旧アドレスをプレースホルダーへ置き換えてください。
 
 ### 復旧手順
 

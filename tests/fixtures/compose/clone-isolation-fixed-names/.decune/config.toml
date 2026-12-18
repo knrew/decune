@@ -1,4 +1,5 @@
 version = 1
 
-[compose.clone_isolation]
-enabled = true
+[compose]
+rewrite_container_names = true
+rewrite_resource_names  = true

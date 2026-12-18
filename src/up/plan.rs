@@ -8,12 +8,11 @@ use anyhow::{Context, Result};
 use crate::{
     config::{
         ConfigHashInput, ConfigLayer, ConfigMergeInput, config_hash, load::load_config_file,
-        resolve_config, resolved::ResolvedConfig,
+        path::ConfigPathOrigin, resolve_config, resolved::ResolvedConfig,
     },
     devcontainer::{json::DevcontainerJson, metadata::parse_metadata},
     docker::{
         build::build_hash_input,
-        mounts::DockerMountSpec,
         ports::resolve_forward_ports,
         resource::DockerResources,
         user::{EffectiveUsers, UidGidSyncPlan},
@@ -92,7 +91,7 @@ pub(crate) fn build_up_plan_with_image_metadata(
     )
 }
 
-pub(super) fn build_preliminary_up_plan_with_forwarding_resolution(
+pub(crate) fn build_preliminary_up_plan_with_forwarding_resolution(
     workspace: &Workspace,
     explicit_config_path: Option<&Path>,
     cli_layer: ConfigLayer,
@@ -111,25 +110,6 @@ pub(super) fn build_preliminary_up_plan_with_forwarding_resolution(
     )
 }
 
-pub(crate) fn build_up_plan_with_forwarding_resolution(
-    workspace: &Workspace,
-    explicit_config_path: Option<&Path>,
-    cli_layer: ConfigLayer,
-    forwarding_resolution: ForwardingResolution,
-    update_features: bool,
-    skip_global_config: bool,
-) -> Result<UpPlan> {
-    build_up_plan_inner(
-        workspace,
-        explicit_config_path,
-        cli_layer,
-        Vec::new(),
-        false,
-        MountResolution::Resolve,
-        UpPlanResolution::new(forwarding_resolution, update_features, skip_global_config),
-    )
-}
-
 pub(crate) fn build_read_only_up_plan_with_forwarding_resolution(
     workspace: &Workspace,
     explicit_config_path: Option<&Path>,
@@ -144,7 +124,7 @@ pub(crate) fn build_read_only_up_plan_with_forwarding_resolution(
         cli_layer,
         Vec::new(),
         false,
-        MountResolution::ReadOnly,
+        MountResolution::Resolve,
         UpPlanResolution::new(forwarding_resolution, update_features, skip_global_config),
     )
 }
@@ -163,7 +143,7 @@ pub(super) fn build_up_plan_with_image_metadata_and_forwarding_resolution(
         cli_layer,
         image_metadata,
         ignored_image_metadata_forwarding,
-        MountResolution::Resolve,
+        MountResolution::DeferConfigMounts,
         resolution,
     )
 }
@@ -172,9 +152,7 @@ const fn workspace_validation_for_mount_resolution(
     mount_resolution: MountResolution,
 ) -> WorkspaceLocationValidation {
     match mount_resolution {
-        MountResolution::Resolve | MountResolution::ReadOnly => {
-            WorkspaceLocationValidation::ConfigResolved
-        }
+        MountResolution::Resolve => WorkspaceLocationValidation::ConfigResolved,
         MountResolution::DeferConfigMounts => WorkspaceLocationValidation::Preliminary,
     }
 }
@@ -197,6 +175,7 @@ fn static_workspace_mount_plan(
         &mount_variables,
         mount_resolution,
         workspace.paths().state_dir(),
+        &[],
     )
 }
 
@@ -207,7 +186,7 @@ struct StaticConfigHashInputContext<'a> {
     config_layers: &'a ConfigMergeInput,
     static_expansion: &'a StaticPlanExpansion,
     compose_project: Option<&'a ComposeProjectPlan>,
-    mounts: &'a [DockerMountSpec],
+    mount_plan: &'a WorkspaceMountPlan,
     mount_resolution: MountResolution,
     update_features: bool,
 }
@@ -221,7 +200,7 @@ fn static_config_hash_input<'a>(
     let config_layers = context.config_layers;
     let static_expansion = context.static_expansion;
     let compose_project = context.compose_project;
-    let mounts = context.mounts;
+    let mount_plan = context.mount_plan;
     let mount_resolution = context.mount_resolution;
     let update_features = context.update_features;
     let mut hash_input = ConfigHashInput::new(config);
@@ -239,7 +218,10 @@ fn static_config_hash_input<'a>(
     hash_input.feature_locks =
         feature_lock_hash_inputs(workspace, devcontainer_file, config, update_features)?;
     if mount_resolution.resolves_config_mounts() {
-        hash_input.resolved_mounts = mount_hash_inputs(mounts);
+        hash_input.resolved_mounts = mount_hash_inputs(&mount_plan.mounts);
+        hash_input
+            .resolved_dotfiles
+            .clone_from(&mount_plan.dotfile_hash_inputs);
     }
     add_internal_hash_versions(&mut hash_input, config);
     hash_input.uid_gid_sync =
@@ -297,12 +279,10 @@ pub(super) fn rebuild_up_plan_with_image_metadata_layers(
         &devcontainer_file,
         &mut config,
         workspace_validation,
-        mount_resolution,
     )?;
     let compose_project = compose_project_plan(workspace, &devcontainer_file, &config)?;
     let mount_plan =
         static_workspace_mount_plan(workspace, &config, &static_expansion, mount_resolution)?;
-    let mounts = mount_plan.mounts;
     let hash_input = static_config_hash_input(&StaticConfigHashInputContext {
         workspace,
         devcontainer_file: &devcontainer_file,
@@ -310,7 +290,7 @@ pub(super) fn rebuild_up_plan_with_image_metadata_layers(
         config_layers: &config_layers,
         static_expansion: &static_expansion,
         compose_project: compose_project.as_ref(),
-        mounts: &mounts,
+        mount_plan: &mount_plan,
         mount_resolution,
         update_features: resolution.update_features,
     })?;
@@ -348,9 +328,11 @@ pub(super) fn rebuild_up_plan_with_image_metadata_layers(
         effective_users: EffectiveUsers::root(),
         uid_gid_sync_plan: UidGidSyncPlan::default(),
         workspace_folder: static_expansion.workspace_location.workspace_folder,
-        mounts,
+        mounts: mount_plan.mounts,
+        bind_source_dirs: mount_plan.bind_source_dirs,
         dotfile_skeletons: mount_plan.dotfile_skeletons,
         forward_ports,
+        ssh_agent_identity: None,
         ignored_detached_forwarding,
     })
 }
@@ -370,26 +352,29 @@ fn build_up_plan_inner(
         ForwardingResolution::Resolve => metadata.to_config_layer()?,
         ForwardingResolution::IgnoreDetached => metadata.to_config_layer_without_forward_ports()?,
     };
-    let project_raw = load_config_file(workspace.paths().project_config_path())?;
-    let use_global_config =
-        !resolution.skip_global_config && project_raw.use_global_config.unwrap_or(true);
-    let global_layer = if use_global_config {
-        Some(ConfigLayer::from_raw_decune_with_origin(
-            load_config_file(workspace.paths().global_config_path())?,
-            crate::config::path::ConfigPathOrigin::Global,
-        ))
+    let primary = devcontainer_layer.compose_primary();
+    let project = load_config_file(
+        workspace.paths().project_config_path(),
+        ConfigPathOrigin::Project,
+        primary,
+    )?;
+    let global_layer = if !resolution.skip_global_config && project.use_global_config {
+        Some(
+            load_config_file(
+                workspace.paths().global_config_path(),
+                ConfigPathOrigin::Global,
+                primary,
+            )?
+            .layer,
+        )
     } else {
         None
     };
-    let project_layer = ConfigLayer::from_raw_decune_with_origin(
-        project_raw,
-        crate::config::path::ConfigPathOrigin::Project,
-    );
     let config_layers = ConfigMergeInput {
         image_metadata,
         global: global_layer,
         devcontainer: Some(devcontainer_layer),
-        project: Some(project_layer),
+        project: Some(project.layer),
         cli: Some(cli_layer),
         ..ConfigMergeInput::default()
     };
@@ -401,12 +386,10 @@ fn build_up_plan_inner(
         devcontainer_json.path(),
         &mut config,
         workspace_validation,
-        mount_resolution,
     )?;
     let compose_project = compose_project_plan(workspace, devcontainer_json.path(), &config)?;
     let mount_plan =
         static_workspace_mount_plan(workspace, &config, &static_expansion, mount_resolution)?;
-    let mounts = mount_plan.mounts;
     let hash_input = static_config_hash_input(&StaticConfigHashInputContext {
         workspace,
         devcontainer_file: devcontainer_json.path(),
@@ -414,7 +397,7 @@ fn build_up_plan_inner(
         config_layers: &config_layers,
         static_expansion: &static_expansion,
         compose_project: compose_project.as_ref(),
-        mounts: &mounts,
+        mount_plan: &mount_plan,
         mount_resolution,
         update_features: resolution.update_features,
     })?;
@@ -452,9 +435,11 @@ fn build_up_plan_inner(
         effective_users: EffectiveUsers::root(),
         uid_gid_sync_plan: UidGidSyncPlan::default(),
         workspace_folder: static_expansion.workspace_location.workspace_folder,
-        mounts,
+        mounts: mount_plan.mounts,
+        bind_source_dirs: mount_plan.bind_source_dirs,
         dotfile_skeletons: mount_plan.dotfile_skeletons,
         forward_ports,
+        ssh_agent_identity: None,
         ignored_detached_forwarding,
     })
 }
@@ -471,10 +456,7 @@ mod tests {
     };
 
     use super::super::mounts::default_workspace_folder;
-    use super::{
-        build_preliminary_up_plan_with_forwarding_resolution, build_up_plan,
-        build_up_plan_with_forwarding_resolution,
-    };
+    use super::{build_preliminary_up_plan_with_forwarding_resolution, build_up_plan};
 
     struct EnvVarGuard {
         name: &'static str,
@@ -552,8 +534,8 @@ mod tests {
             r#"
 version = 1
 
-[container.cli]
-enabled = false
+[session]
+container_cli = false
 
 [container_env]
 GLOBAL_CONTAINER = "global"
@@ -578,7 +560,7 @@ GLOBAL_REMOTE = "global"
         let plan = build_up_plan(&workspace, None, ConfigLayer::default()).unwrap();
 
         assert!(plan.config_layers.global.is_none());
-        assert!(plan.config.container.cli.enabled);
+        assert!(plan.config.session.container_cli);
         assert!(plan.config.devcontainer.container_env.is_empty());
         assert!(plan.config.devcontainer.remote_env.is_empty());
     }
@@ -595,11 +577,8 @@ GLOBAL_REMOTE = "global"
             r#"
 version = 1
 
-[compose.clone_isolation]
-enabled = true
-
-[compose.clone_isolation.networks]
-subnet_pool = "not-a-cidr"
+[compose.subnets]
+pool = "not-a-cidr"
 "#,
         )
         .unwrap();
@@ -609,9 +588,9 @@ subnet_pool = "not-a-cidr"
         assert!(
             error
                 .to_string()
-                .contains("compose_clone_isolation_invalid")
+                .contains("compose.subnets.pool must be an IPv4 CIDR")
         );
-        assert!(error.to_string().contains("must be a valid IPv4 CIDR"));
+        assert!(!error.to_string().contains("not-a-cidr"));
     }
 
     #[test]
@@ -624,8 +603,8 @@ subnet_pool = "not-a-cidr"
             r#"
 version = 1
 
-[container.cli]
-enabled = false
+[session]
+container_cli = false
 
 [container_env]
 GLOBAL_CONTAINER = "global"
@@ -641,7 +620,7 @@ GLOBAL_REMOTE = "global"
         let workspace = Workspace::resolve(&root).unwrap();
         write_devcontainer(&workspace, r#"{"image":"alpine:3.20"}"#);
 
-        let plan = build_up_plan_with_forwarding_resolution(
+        let plan = build_preliminary_up_plan_with_forwarding_resolution(
             &workspace,
             None,
             ConfigLayer::default(),
@@ -652,7 +631,7 @@ GLOBAL_REMOTE = "global"
         .unwrap();
 
         assert!(plan.config_layers.global.is_none());
-        assert!(plan.config.container.cli.enabled);
+        assert!(plan.config.session.container_cli);
         assert!(plan.config.devcontainer.container_env.is_empty());
         assert!(plan.config.devcontainer.remote_env.is_empty());
     }
@@ -753,7 +732,7 @@ GLOBAL_REMOTE = "global"
         );
 
         let attached = build_up_plan(&workspace, None, ConfigLayer::default()).unwrap();
-        let detached = build_up_plan_with_forwarding_resolution(
+        let detached = super::build_read_only_up_plan_with_forwarding_resolution(
             &workspace,
             None,
             ConfigLayer::default(),
@@ -803,16 +782,15 @@ GLOBAL_REMOTE = "global"
                 r"
 version = 1
 
-[[ports]]
+[[forward.manual]]
 container = 4321
 host = {host_port}
-require_local = true
 "
             ),
         )
         .unwrap();
 
-        let plan = build_up_plan_with_forwarding_resolution(
+        let plan = build_preliminary_up_plan_with_forwarding_resolution(
             &workspace,
             None,
             ConfigLayer::default(),
@@ -839,7 +817,7 @@ require_local = true
         "#,
         );
 
-        let plan = build_up_plan_with_forwarding_resolution(
+        let plan = build_preliminary_up_plan_with_forwarding_resolution(
             &workspace,
             None,
             ConfigLayer::default(),
@@ -896,6 +874,7 @@ require_local = true
         )
         .unwrap();
 
+        assert!(plan.config.devcontainer.workspace_folder.is_none());
         assert_eq!(plan.workspace_folder, "/workspace");
         assert_eq!(plan.mounts[0].target, "/workspace");
     }
@@ -957,10 +936,8 @@ require_local = true
             r#"
 version = 1
 
-[[mounts]]
-source = "project-cache"
-target = "/opt/${containerWorkspaceFolderBasename}"
-type = "volume"
+[mounts]
+"/opt/${containerWorkspaceFolderBasename}" = { volume = "project-cache" }
 "#,
         )
         .unwrap();
@@ -989,10 +966,8 @@ type = "volume"
                 r#"
 version = 1
 
-[[mounts]]
-source = "project-cache"
-target = "{}"
-type = "volume"
+[mounts]
+"{}" = {{ volume = "project-cache" }}
 "#,
                 default_workspace_folder(&workspace)
             ),
@@ -1025,10 +1000,8 @@ type = "volume"
                 r#"
 version = 1
 
-[[mounts]]
-source = "project-cache"
-target = "{}/."
-type = "volume"
+[mounts]
+"{}/." = {{ volume = "project-cache" }}
 "#,
                 default_workspace_folder(&workspace)
             ),

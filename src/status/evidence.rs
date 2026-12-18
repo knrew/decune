@@ -7,22 +7,29 @@ use std::{
 use anyhow::{Context, Result};
 
 use crate::{
-    config::{ConfigLayer, resolved::ResolvedDevcontainerSource},
+    config::{
+        ConfigLayer,
+        resolved::{HostPermissions, ResolvedDevcontainerSource},
+    },
     devcontainer::json::discover as discover_devcontainer_json,
     docker::{
         container::ContainerInspect,
+        mounts::DockerMountSpec,
         resource::{
             WORKSPACE_LABEL, compose_project_name_from_labels, compose_service_name_from_labels,
             config_hash_from_labels, managed_workspace_id_from_container,
             managed_workspace_id_from_labels, workspace_path_from_labels,
         },
     },
+    host::credentials::{CredentialForwarding, CredentialMountPlan},
     runtime::{
         compose_cli::{ComposeProjectPlan, DockerComposeCli},
-        docker_cli::{DockerCli, DockerVolumeInspect},
+        docker_cli::{DockerCli, DockerVolumeInspect, up_mount_summary_from_inspect},
     },
     state::{WorkspaceState, container_ids_match, load_state_file},
-    up::{ForwardingResolution, build_read_only_up_plan_with_forwarding_resolution},
+    up::{
+        ForwardingResolution, UpMountSummary, build_read_only_up_plan_with_forwarding_resolution,
+    },
     workspace::{Workspace, is_valid_workspace_id},
 };
 
@@ -53,6 +60,7 @@ struct ComposeProjectContext {
 
 #[derive(Debug, Clone)]
 pub(super) struct ContainerEvidence {
+    pub(super) mounts: Vec<UpMountSummary>,
     pub(super) workspace_id: String,
     pub(super) id: Option<String>,
     pub(super) name: Option<String>,
@@ -91,6 +99,14 @@ pub(super) struct CurrentWorkspaceConfig {
     pub(super) config_file: Option<String>,
     pub(super) config_hash: Option<String>,
     pub(super) error: Option<String>,
+    pub(super) auth: Option<CurrentHostAccess>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct CurrentHostAccess {
+    pub(super) host: HostPermissions,
+    pub(super) mounts: Option<Vec<DockerMountSpec>>,
+    pub(super) ssh_identity: Option<String>,
 }
 
 pub(super) fn current_workspace_config(workspace: &Workspace) -> Result<CurrentWorkspaceConfig> {
@@ -104,6 +120,7 @@ pub(super) fn current_workspace_config(workspace: &Workspace) -> Result<CurrentW
                 config_file: None,
                 config_hash: None,
                 error: Some(format!("{error:#}")),
+                auth: None,
             });
         }
     };
@@ -116,19 +133,32 @@ pub(super) fn current_workspace_config(workspace: &Workspace) -> Result<CurrentW
         false,
         false,
     ) {
-        Ok(plan) => Ok(CurrentWorkspaceConfig {
-            mode: mode_from_source(plan.config.devcontainer.source.as_ref()),
-            compose_project: plan.compose_project,
-            config_file,
-            config_hash: Some(plan.resources.config_hash),
-            error: None,
-        }),
+        Ok(plan) => {
+            let host = plan.config.host;
+            let credentials = CredentialForwarding::from_host(host)
+                .ok()
+                .map(|forwarding| forwarding.mount_plan(workspace.paths().runtime_dir()));
+            Ok(CurrentWorkspaceConfig {
+                mode: mode_from_source(plan.config.devcontainer.source.as_ref()),
+                compose_project: plan.compose_project,
+                config_file,
+                config_hash: Some(plan.resources.config_hash),
+                error: None,
+                auth: Some(CurrentHostAccess {
+                    host,
+                    mounts: credentials.as_ref().map(CredentialMountPlan::mounts),
+                    ssh_identity: credentials
+                        .and_then(|plan| plan.ssh_identity().map(str::to_owned)),
+                }),
+            })
+        }
         Err(error) => Ok(CurrentWorkspaceConfig {
             mode: WorkspaceMode::Unknown,
             compose_project: None,
             config_file,
             config_hash: None,
             error: Some(format!("{error:#}")),
+            auth: None,
         }),
     }
 }
@@ -342,6 +372,13 @@ fn container_evidence_from_labels(
     let run_state = container_run_state(container.state.as_ref());
     let health_status = container_health_status(container.state.as_ref());
     ContainerEvidence {
+        mounts: container
+            .mounts
+            .iter()
+            .flatten()
+            .cloned()
+            .filter_map(up_mount_summary_from_inspect)
+            .collect(),
         workspace_id,
         id: container.id.clone(),
         name: container.name.clone(),
@@ -707,6 +744,7 @@ mod tests {
                 config_file: Some("/workspace/.devcontainer/devcontainer.json".to_owned()),
                 config_hash: Some("hash".to_owned()),
                 error: None,
+                auth: None,
             }),
         );
 
@@ -929,6 +967,8 @@ mod tests {
     }
     fn state(container_id: &str, config_hash: &str) -> WorkspaceState {
         WorkspaceState {
+            host: None,
+            ssh_agent_identity: None,
             version: 1,
             workspace: "/workspace".to_owned(),
             mode: WorkspaceModeSnapshot::Unknown,

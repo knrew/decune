@@ -107,27 +107,23 @@ struct ComposeOverrideStartup {
     command: Vec<String>,
 }
 
-pub(super) fn warn_on_compose_published_port_relocations(
-    plan: &UpPlan,
-    port_plan: &ComposePublishedPortPlan,
-) {
-    for message in compose_published_port_relocation_warning_messages(plan, port_plan) {
+pub(super) fn warn_on_compose_published_port_relocations(port_plan: &ComposePublishedPortPlan) {
+    for message in compose_published_port_relocation_warning_messages(port_plan) {
         ui::warn(&message);
     }
 }
 
 fn compose_published_port_relocation_warning_messages(
-    plan: &UpPlan,
     port_plan: &ComposePublishedPortPlan,
 ) -> Vec<String> {
-    if !plan.config.compose.published_ports.warn_on_relocation {
-        return Vec::new();
-    }
-
     port_plan
         .entries
         .iter()
-        .filter(|entry| entry.relocated)
+        .filter(|entry| {
+            entry.relocated
+                && entry.allocation_reason
+                    != crate::runtime::compose_ports::ComposePublishedPortAllocationReason::Mapping
+        })
         .map(|entry| {
             format!(
                 "Compose published port relocation changed service `{}` target {}/{} from {} to {}",
@@ -489,8 +485,10 @@ mod tests {
                 bind_options: None,
                 volume_options: None,
             }],
+            bind_source_dirs: Vec::new(),
             dotfile_skeletons: Vec::new(),
             forward_ports: Vec::new(),
+            ssh_agent_identity: None,
             ignored_detached_forwarding: false,
         };
 
@@ -893,8 +891,7 @@ mod tests {
     }
 
     #[test]
-    fn compose_published_port_relocation_warning_messages_follow_config() {
-        let mut plan = generated_override_test_plan(Vec::new());
+    fn compose_published_port_relocation_warning_messages_report_automatic_changes() {
         let port_plan = ComposePublishedPortPlan {
             entries: vec![ComposePublishedPortPlanEntry {
                 service: "app".to_owned(),
@@ -917,14 +914,7 @@ mod tests {
             }],
         };
 
-        assert_eq!(
-            compose_published_port_relocation_warning_messages(&plan, &port_plan),
-            Vec::<String>::new()
-        );
-
-        plan.config.compose.published_ports.warn_on_relocation = true;
-        let messages = compose_published_port_relocation_warning_messages(&plan, &port_plan);
-
+        let messages = compose_published_port_relocation_warning_messages(&port_plan);
         assert_eq!(messages.len(), 1);
         assert!(messages[0].contains("Compose published port relocation changed"));
         assert!(messages[0].contains("service `app`"));

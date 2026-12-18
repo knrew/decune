@@ -1,0 +1,18 @@
+version = 1
+
+[compose]
+relocate_ports          = true
+rewrite_container_names = true
+rewrite_resource_names  = true
+
+[[compose.published_ports]]
+host    = 1502
+host_ip = "127.0.0.1"
+service = "app"
+target  = 502
+
+[compose.subnets]
+pool = "10.224.0.0/16"
+
+[compose.subnets.endpoints.app]
+AGENT_ENDPOINT = "http://${decune.network.appnet.gateway}:9000"
