@@ -1,6 +1,48 @@
 use crate::harness::*;
 
 #[test]
+fn up_skips_invalid_global_config_only_when_disabled() {
+    let config_home = support::TempWorkspace::new().unwrap();
+    let global = config_home
+        .write_file("decune/config.toml", "version = [")
+        .unwrap();
+    for (args, project) in [
+        (&["--no-global-config"][..], "version = 1\n"),
+        (&[][..], "version = 1\nuse_global_config = false\n"),
+    ] {
+        let workspace = support::TempWorkspace::new().unwrap();
+        workspace
+            .write_file(
+                ".devcontainer/devcontainer.json",
+                r#"{"image":"alpine:3.20"}"#,
+            )
+            .unwrap();
+        let up = || {
+            let mut command = decune();
+            command
+                .env("XDG_CONFIG_HOME", config_home.path())
+                .args(["up", "--detach"]);
+            command
+        };
+        with_clean_workspace_containers(workspace.path(), || {
+            up().arg(workspace.path())
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains(global.to_str().unwrap()));
+
+            workspace
+                .write_file(".decune/config.toml", project)
+                .unwrap();
+            up().args(args)
+                .arg(workspace.path())
+                .assert()
+                .success()
+                .stderr(predicate::str::contains("Started dev container"));
+        });
+    }
+}
+
+#[test]
 fn up_detach_publishes_app_port() {
     let workspace = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();

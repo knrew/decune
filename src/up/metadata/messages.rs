@@ -147,8 +147,7 @@ fn has_extra_bind_mounts(config: &ResolvedConfig) -> bool {
         .any(|mount| mount.mount_type == MountType::Bind)
         || config
             .devcontainer
-            .mounts
-            .iter()
+            .all_mounts()
             .any(devcontainer_mount_is_bind_or_unknown)
         || config
             .devcontainer

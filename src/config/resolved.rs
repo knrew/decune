@@ -20,8 +20,7 @@ use crate::runtime::compose_isolation::{COMPOSE_CLONE_ISOLATION_INVALID, Ipv4Cid
 pub(crate) struct ResolvedConfig {
     pub(crate) shell: Option<String>,
     pub(crate) features: Vec<ResolvedFeature>,
-    pub(crate) dotfile_entries: Vec<ResolvedDotfileEntry>,
-    pub(crate) dotfiles: Vec<ResolvedDotfile>,
+    pub(crate) dotfiles: Vec<ResolvedDotfileEntry>,
     pub(crate) mounts: Vec<ResolvedMount>,
     pub(crate) ports: ResolvedPorts,
     pub(crate) compose: ResolvedCompose,
@@ -68,6 +67,15 @@ pub(crate) struct ResolvedDotfile {
 pub(crate) enum ResolvedDotfileEntry {
     Enabled(ResolvedDotfile),
     Disabled(ResolvedDotfileDisable),
+}
+
+impl ResolvedDotfileEntry {
+    pub(crate) fn target(&self) -> &str {
+        match self {
+            Self::Enabled(dotfile) => &dotfile.target,
+            Self::Disabled(dotfile) => &dotfile.target,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,6 +247,8 @@ fn invalid_clone_isolation(detail: impl std::fmt::Display) -> anyhow::Error {
 pub(crate) struct ResolvedDevcontainer {
     pub(crate) source: Option<ResolvedDevcontainerSource>,
     pub(crate) override_feature_install_order: Vec<String>,
+    pub(crate) image_mounts: Vec<ResolvedDevcontainerMount>,
+    pub(crate) feature_mounts: Vec<ResolvedDevcontainerMount>,
     pub(crate) mounts: Vec<ResolvedDevcontainerMount>,
     pub(crate) workspace_mount: Option<String>,
     pub(crate) workspace_folder: Option<String>,
@@ -267,6 +277,8 @@ impl Default for ResolvedDevcontainer {
         Self {
             source: None,
             override_feature_install_order: Vec::new(),
+            image_mounts: Vec::new(),
+            feature_mounts: Vec::new(),
             mounts: Vec::new(),
             workspace_mount: None,
             workspace_folder: None,
@@ -293,6 +305,13 @@ impl Default for ResolvedDevcontainer {
 }
 
 impl ResolvedDevcontainer {
+    pub(crate) fn all_mounts(&self) -> impl Iterator<Item = &ResolvedDevcontainerMount> {
+        self.image_mounts
+            .iter()
+            .chain(&self.feature_mounts)
+            .chain(&self.mounts)
+    }
+
     pub(crate) fn init_enabled(&self) -> bool {
         self.init.unwrap_or(false)
     }

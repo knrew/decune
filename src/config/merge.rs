@@ -21,21 +21,21 @@ pub(crate) fn resolve_config(input: ConfigMergeInput) -> ResolvedConfig {
     let mut accumulator = MergeAccumulator::default();
 
     for layer in input.image_metadata {
-        accumulator.apply_layer(layer, PortSourcePriority::ImageMetadata);
+        accumulator.apply_layer(layer, LayerSource::ImageMetadata);
     }
 
     for layer in input.feature_metadata {
-        accumulator.apply_layer(layer, PortSourcePriority::ImageMetadata);
+        accumulator.apply_layer(layer, LayerSource::FeatureMetadata);
     }
 
-    for (layer, source_priority) in [
-        (input.global, PortSourcePriority::Global),
-        (input.devcontainer, PortSourcePriority::Devcontainer),
-        (input.project, PortSourcePriority::Project),
-        (input.cli, PortSourcePriority::Cli),
+    for (layer, source) in [
+        (input.global, LayerSource::Global),
+        (input.devcontainer, LayerSource::Devcontainer),
+        (input.project, LayerSource::Project),
+        (input.cli, LayerSource::Cli),
     ] {
         if let Some(layer) = layer {
-            accumulator.apply_layer(layer, source_priority);
+            accumulator.apply_layer(layer, source);
         }
     }
 
@@ -65,7 +65,7 @@ fn merge_feature_devcontainer_metadata_into_resolved(
     target: &mut ResolvedDevcontainer,
     devcontainer: LayerDevcontainerMetadata,
 ) {
-    target.mounts.splice(0..0, devcontainer.mounts);
+    target.feature_mounts.splice(0..0, devcontainer.mounts);
     for (key, value) in devcontainer.container_env {
         target.container_env.entry(key).or_insert(value);
     }
@@ -121,8 +121,7 @@ fn merge_feature_devcontainer_metadata_into_resolved(
 struct MergeAccumulator {
     shell: Option<String>,
     features: Vec<ResolvedFeature>,
-    dotfile_entries: Vec<ResolvedDotfileEntry>,
-    dotfiles: Vec<ResolvedDotfile>,
+    dotfiles: Vec<ResolvedDotfileEntry>,
     mounts: Vec<ResolvedMount>,
     ports: Vec<MergedPort>,
     auto_ports: ResolvedAutoPorts,
@@ -163,7 +162,17 @@ impl MergedPort {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum PortSourcePriority {
+    Metadata,
+    Global,
+    Devcontainer,
+    Project,
+    Cli,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LayerSource {
     ImageMetadata,
+    FeatureMetadata,
     Global,
     Devcontainer,
     Project,
@@ -171,7 +180,7 @@ enum PortSourcePriority {
 }
 
 impl MergeAccumulator {
-    fn apply_layer(&mut self, layer: ConfigLayer, source_priority: PortSourcePriority) {
+    fn apply_layer(&mut self, layer: ConfigLayer, source: LayerSource) {
         if let Some(shell) = layer.shell {
             self.shell = Some(shell);
         }
@@ -188,6 +197,15 @@ impl MergeAccumulator {
             self.merge_mount(mount);
         }
 
+        let source_priority = match source {
+            LayerSource::ImageMetadata | LayerSource::FeatureMetadata => {
+                PortSourcePriority::Metadata
+            }
+            LayerSource::Global => PortSourcePriority::Global,
+            LayerSource::Devcontainer => PortSourcePriority::Devcontainer,
+            LayerSource::Project => PortSourcePriority::Project,
+            LayerSource::Cli => PortSourcePriority::Cli,
+        };
         for port in layer.ports {
             self.merge_port(port, source_priority);
         }
@@ -204,7 +222,7 @@ impl MergeAccumulator {
         self.merge_container(&layer.container);
 
         if let Some(devcontainer) = layer.devcontainer {
-            self.merge_devcontainer(devcontainer);
+            self.merge_devcontainer(devcontainer, source);
         }
 
         self.merge_credentials(&layer.credentials);
@@ -245,37 +263,24 @@ impl MergeAccumulator {
     }
 
     fn merge_dotfile(&mut self, dotfile: LayerDotfile) {
-        if !dotfile.enabled {
-            remove_by_identity(&mut self.dotfiles, |existing| {
-                existing.target == dotfile.target
-            });
-            replace_dotfile_entry_by_target(
-                &mut self.dotfile_entries,
-                ResolvedDotfileEntry::Disabled(ResolvedDotfileDisable {
-                    target: dotfile.target,
-                    origin: dotfile.origin,
-                }),
-            );
-            return;
-        }
-
-        if let Some(source) = dotfile.source {
-            let resolved = ResolvedDotfile {
+        let entry = if let Some(source) = dotfile.source {
+            ResolvedDotfileEntry::Enabled(ResolvedDotfile {
                 source,
                 target: dotfile.target,
                 read_only: dotfile.read_only,
                 resolve_symlink: dotfile.resolve_symlink,
                 on_conflict: dotfile.on_conflict,
                 origin: dotfile.origin,
-            };
-            replace_by_identity(&mut self.dotfiles, resolved.clone(), |left, right| {
-                left.target == right.target
-            });
-            replace_dotfile_entry_by_target(
-                &mut self.dotfile_entries,
-                ResolvedDotfileEntry::Enabled(resolved),
-            );
-        }
+            })
+        } else {
+            ResolvedDotfileEntry::Disabled(ResolvedDotfileDisable {
+                target: dotfile.target,
+                origin: dotfile.origin,
+            })
+        };
+        replace_by_identity(&mut self.dotfiles, entry, |left, right| {
+            left.target() == right.target()
+        });
     }
 
     fn merge_compose(&mut self, compose: &crate::config::layer::LayerCompose) {
@@ -440,7 +445,7 @@ impl MergeAccumulator {
         }
     }
 
-    fn merge_devcontainer(&mut self, devcontainer: LayerDevcontainerMetadata) {
+    fn merge_devcontainer(&mut self, devcontainer: LayerDevcontainerMetadata, source: LayerSource) {
         if let Some(source) = devcontainer.source {
             self.devcontainer.source = Some(source);
         }
@@ -449,7 +454,15 @@ impl MergeAccumulator {
             self.devcontainer.override_feature_install_order =
                 devcontainer.override_feature_install_order;
         }
-        self.devcontainer.mounts.extend(devcontainer.mounts);
+        let mounts = match source {
+            LayerSource::ImageMetadata => &mut self.devcontainer.image_mounts,
+            LayerSource::FeatureMetadata => &mut self.devcontainer.feature_mounts,
+            LayerSource::Devcontainer
+            | LayerSource::Global
+            | LayerSource::Project
+            | LayerSource::Cli => &mut self.devcontainer.mounts,
+        };
+        mounts.extend(devcontainer.mounts);
         if let Some(workspace_mount) = devcontainer.workspace_mount {
             self.devcontainer.workspace_mount = Some(workspace_mount);
         }
@@ -542,7 +555,6 @@ impl MergeAccumulator {
         ResolvedConfig {
             shell: self.shell,
             features: self.features,
-            dotfile_entries: self.dotfile_entries,
             dotfiles: self.dotfiles,
             mounts: self.mounts,
             ports: ResolvedPorts {
@@ -601,28 +613,6 @@ fn append_unique(target: &mut Vec<String>, values: Vec<String>) {
         if !target.iter().any(|existing| existing == &value) {
             target.push(value);
         }
-    }
-}
-
-fn replace_dotfile_entry_by_target(
-    entries: &mut Vec<ResolvedDotfileEntry>,
-    entry: ResolvedDotfileEntry,
-) {
-    let target = dotfile_entry_target(&entry);
-    if let Some(position) = entries
-        .iter()
-        .position(|existing| dotfile_entry_target(existing) == target)
-    {
-        entries[position] = entry;
-    } else {
-        entries.push(entry);
-    }
-}
-
-fn dotfile_entry_target(entry: &ResolvedDotfileEntry) -> &str {
-    match entry {
-        ResolvedDotfileEntry::Enabled(dotfile) => &dotfile.target,
-        ResolvedDotfileEntry::Disabled(dotfile) => &dotfile.target,
     }
 }
 
@@ -718,6 +708,8 @@ mod tests {
     fn empty_input_resolves_documented_defaults() {
         let config = resolve_config(ConfigMergeInput::default());
 
+        assert!(config.devcontainer.container_env.is_empty());
+        assert!(config.devcontainer.remote_env.is_empty());
         assert_eq!(config.shell, None);
         assert_eq!(config.features, Vec::new());
         assert_eq!(config.dotfiles, Vec::new());
@@ -861,6 +853,27 @@ REMOTE_PROJECT = ""
                 ("REMOTE_SHARED".to_owned(), "project".to_owned()),
             ])
         );
+    }
+
+    #[test]
+    fn empty_project_values_override_global_and_devcontainer_environment() {
+        let config = resolve_config(ConfigMergeInput {
+            global: Some(env_metadata_layer("GLOBAL", "GLOBAL")),
+            devcontainer: Some(env_metadata_layer("DEVCONTAINER", "DEVCONTAINER")),
+            project: Some(raw_layer(
+                r#"
+version = 1
+[container_env]
+CONTAINER_SHARED = ""
+[remote_env]
+REMOTE_SHARED = ""
+"#,
+            )),
+            ..ConfigMergeInput::default()
+        });
+
+        assert_eq!(config.devcontainer.container_env["CONTAINER_SHARED"], "");
+        assert_eq!(config.devcontainer.remote_env["REMOTE_SHARED"], "");
     }
 
     #[test]
@@ -1562,11 +1575,13 @@ on_conflict = "backup"
             ..ConfigMergeInput::default()
         });
 
-        assert_eq!(config.dotfiles.len(), 1);
-        assert_eq!(config.dotfiles[0].source, ".decune/nvim");
-        assert!(!config.dotfiles[0].read_only);
-        assert!(!config.dotfiles[0].resolve_symlink);
-        assert_eq!(config.dotfiles[0].on_conflict, DotfileConflict::Backup);
+        let [ResolvedDotfileEntry::Enabled(dotfile)] = config.dotfiles.as_slice() else {
+            panic!("expected one enabled dotfile");
+        };
+        assert_eq!(dotfile.source, ".decune/nvim");
+        assert!(!dotfile.read_only);
+        assert!(!dotfile.resolve_symlink);
+        assert_eq!(dotfile.on_conflict, DotfileConflict::Backup);
     }
 
     #[test]
@@ -1589,9 +1604,12 @@ type = "bind"
             ..ConfigMergeInput::default()
         });
 
-        assert!(config.dotfiles[0].read_only);
-        assert!(config.dotfiles[0].resolve_symlink);
-        assert_eq!(config.dotfiles[0].on_conflict, DotfileConflict::Fail);
+        let [ResolvedDotfileEntry::Enabled(dotfile)] = config.dotfiles.as_slice() else {
+            panic!("expected one enabled dotfile");
+        };
+        assert!(dotfile.read_only);
+        assert!(dotfile.resolve_symlink);
+        assert_eq!(dotfile.on_conflict, DotfileConflict::Fail);
         assert!(!config.mounts[0].read_only);
         assert!(config.mounts[0].resolve_symlink);
         assert_eq!(config.mounts[0].create, None);
@@ -1642,6 +1660,7 @@ target = ".config/nvim"
 version = 1
 
 [[dotfiles]]
+source = "ignored"
 target = ".config/nvim"
 enabled = false
 "#,
@@ -1649,7 +1668,10 @@ enabled = false
             ..ConfigMergeInput::default()
         });
 
-        assert_eq!(config.dotfiles, Vec::new());
+        let [ResolvedDotfileEntry::Disabled(dotfile)] = config.dotfiles.as_slice() else {
+            panic!("expected one disabled dotfile");
+        };
+        assert_eq!(dotfile.target, ".config/nvim");
     }
 
     #[test]

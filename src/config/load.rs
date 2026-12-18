@@ -47,9 +47,13 @@ fn validate_version(config: &RawDecuneConfig, path: &Path) -> Result<()> {
 mod tests {
     use std::fs;
 
-    use crate::config::schema::{
-        RawCommand, RawDotfileConflict, RawGitHttpsMode, RawGithubCredentialsMode, RawHookLocation,
-        RawMountType, RawOnAutoForward, RawPortProtocol, RawSshAgentMode,
+    use crate::config::{
+        ConfigLayer, ConfigMergeInput, resolve_config,
+        resolved::ResolvedConfig,
+        schema::{
+            RawCommand, RawDotfileConflict, RawGitHttpsMode, RawGithubCredentialsMode,
+            RawHookLocation, RawMountType, RawOnAutoForward, RawPortProtocol, RawSshAgentMode,
+        },
     };
 
     use super::*;
@@ -168,6 +172,11 @@ shell = false
         let config = load_config_file(&path).unwrap();
 
         assert_eq!(config, RawDecuneConfig::empty());
+        let resolved = resolve_config(ConfigMergeInput {
+            project: Some(ConfigLayer::from_raw_decune(config)),
+            ..Default::default()
+        });
+        assert_eq!(resolved, ResolvedConfig::default());
     }
 
     #[test]

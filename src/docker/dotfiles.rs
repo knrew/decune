@@ -182,7 +182,7 @@ mod tests {
     use crate::{
         config::{
             path::ConfigPathOrigin,
-            resolved::{ResolvedConfig, ResolvedDotfile},
+            resolved::{ResolvedConfig, ResolvedDotfile, ResolvedDotfileEntry::Enabled},
             types::{DotfileConflict, MountType},
             variables::{VariableContext, VariableContextInput},
         },
@@ -220,14 +220,14 @@ mod tests {
         let source = workspace.path().join(".decune/nvim");
         fs::create_dir_all(&source).unwrap();
         let config = ResolvedConfig {
-            dotfiles: vec![ResolvedDotfile {
+            dotfiles: vec![Enabled(ResolvedDotfile {
                 source: ".decune/nvim".to_owned(),
                 target: ".config/nvim".to_owned(),
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
                 origin: ConfigPathOrigin::Project,
-            }],
+            })],
             ..ResolvedConfig::default()
         };
 
@@ -263,14 +263,14 @@ mod tests {
         fs::write(&real_source, "[user]\nname = decune\n").unwrap();
         unix_fs::symlink(&real_source, &link_source).unwrap();
         let config = ResolvedConfig {
-            dotfiles: vec![ResolvedDotfile {
+            dotfiles: vec![Enabled(ResolvedDotfile {
                 source: "linked-gitconfig".to_owned(),
                 target: ".gitconfig".to_owned(),
                 read_only: true,
                 resolve_symlink: false,
                 on_conflict: DotfileConflict::Fail,
                 origin: ConfigPathOrigin::Project,
-            }],
+            })],
             ..ResolvedConfig::default()
         };
 
@@ -294,14 +294,14 @@ mod tests {
         let source = workspace.path().join("gitconfig");
         fs::write(&source, "[user]\nname = test\n").unwrap();
         let config = ResolvedConfig {
-            dotfiles: vec![ResolvedDotfile {
+            dotfiles: vec![Enabled(ResolvedDotfile {
                 source: "gitconfig".to_owned(),
                 target: ".gitconfig".to_owned(),
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
                 origin: ConfigPathOrigin::Project,
-            }],
+            })],
             ..ResolvedConfig::default()
         };
 
@@ -328,14 +328,14 @@ mod tests {
         fs::create_dir_all(&source_dir).unwrap();
         fs::write(source_dir.join("config.yml"), "content").unwrap();
         let config = ResolvedConfig {
-            dotfiles: vec![ResolvedDotfile {
+            dotfiles: vec![Enabled(ResolvedDotfile {
                 source: "lazygit".to_owned(),
                 target: ".config/lazygit".to_owned(),
                 read_only: true,
                 resolve_symlink: false,
                 on_conflict: DotfileConflict::Fail,
                 origin: ConfigPathOrigin::Project,
-            }],
+            })],
             ..ResolvedConfig::default()
         };
 
