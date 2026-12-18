@@ -48,20 +48,7 @@ fn up_detach_copies_host_git_user_config_when_https_is_off() {
             "#,
         )
         .unwrap();
-    workspace
-        .write_file(
-            ".decune/config.toml",
-            r#"
-            version = 1
-
-            [credentials.git]
-            https = "off"
-
-            [credentials.github]
-            enabled = false
-            "#,
-        )
-        .unwrap();
+    write_global_host_config("git_user = true");
     let fake_path = fake_git_path(&host_tools, "cli/fake-bin/git-global-user.sh");
     let workspace_root = workspace.path().canonicalize().unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -153,17 +140,7 @@ fn up_detach_copies_host_git_user_config_when_helper_setup_fails() {
             "#,
         )
         .unwrap();
-    workspace
-        .write_file(
-            ".decune/config.toml",
-            r"
-            version = 1
-
-            [credentials.github]
-            enabled = false
-            ",
-        )
-        .unwrap();
+    write_global_host_config("git_user = true\ngit_https = \"read-write\"");
     let fake_path = fake_git_path(&host_tools, "cli/fake-bin/git-global-user.sh");
     let workspace_root = workspace.path().canonicalize().unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -202,7 +179,7 @@ fn up_detach_copies_host_git_user_config_when_helper_setup_fails() {
 }
 
 #[test]
-fn up_detach_copies_host_global_gitconfig_when_https_is_off_without_leaking_secret() {
+fn up_detach_does_not_copy_host_gitconfig_when_git_user_is_enabled() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_home = support::TempWorkspace::new().unwrap();
     workspace
@@ -228,27 +205,12 @@ fn up_detach_copies_host_global_gitconfig_when_https_is_off_without_leaking_secr
                 "dockerfile": "Dockerfile"
               },
               "remoteUser": "decune",
-              "postStartCommand": "test \"$(id -un)\" = decune && test -f \"$HOME/.gitconfig\" && grep -q \"$(printf %s%s global -secret)\" \"$HOME/.gitconfig\""
+              "postStartCommand": "test \"$(id -un)\" = decune && test ! -e \"$HOME/.gitconfig\""
             }
             "#,
         )
         .unwrap();
-    workspace
-        .write_file(
-            ".decune/config.toml",
-            r#"
-            version = 1
-
-            [credentials.git]
-            copy_user = false
-            copy_global_config = true
-            https = "off"
-
-            [credentials.github]
-            enabled = false
-            "#,
-        )
-        .unwrap();
+    write_global_host_config("git_user = true");
     host_home
         .write_file(
             ".gitconfig",
@@ -286,102 +248,6 @@ fn assert_global_secret_not_exposed(workspace_root: &Path) {
 }
 
 #[test]
-fn up_detach_keeps_copied_host_gitconfig_after_dotfile_gitconfig_setup() {
-    let workspace = support::TempWorkspace::new().unwrap();
-    let host_home = support::TempWorkspace::new().unwrap();
-    workspace.create_dir("dotfiles").unwrap();
-    workspace
-        .write_file("dotfiles/gitconfig", "[decune]\n  source = dotfiles\n")
-        .unwrap();
-    workspace
-        .write_file(
-            ".devcontainer/Dockerfile",
-            format!(
-                r#"
-            FROM alpine:3.20
-            RUN addgroup -g {gid} decunegrp \
-              && adduser -D -u {uid} -G decunegrp -h /home/decune decune \
-              && printf '%s\n' \
-              '#!/bin/sh' \
-              'set -eu' \
-              'if [ "$1" = config ] && [ "$2" = --global ]; then' \
-              '  case "$3" in' \
-              '    --unset-all)' \
-              '      if [ "$4" = credential.helper ] && [ -f "$HOME/.gitconfig" ]; then sed "/helper =/d;/helper=/d" "$HOME/.gitconfig" >"$HOME/.gitconfig.tmp" && mv "$HOME/.gitconfig.tmp" "$HOME/.gitconfig"; fi' \
-              '      exit 0' \
-              '      ;;' \
-              '    --add)' \
-              '      if [ "$4" = credential.helper ]; then printf "  helper = %s\n" "$5" >> "$HOME/.gitconfig"; exit 0; fi' \
-              '      ;;' \
-              '  esac' \
-              'fi' \
-              'echo "unexpected fake container git command: $*" >&2' \
-              'exit 91' \
-              >/usr/local/bin/git \
-              && chmod +x /usr/local/bin/git
-            "#,
-                uid = current_uid(),
-                gid = current_gid(),
-            ),
-        )
-        .unwrap();
-    workspace
-        .write_file(
-            ".devcontainer/devcontainer.json",
-            r#"
-            {
-              "build": {
-                "dockerfile": "Dockerfile"
-              },
-              "remoteUser": "decune",
-              "postStartCommand": "test \"$(id -un)\" = decune && test -f \"$HOME/.gitconfig\" && test ! -L \"$HOME/.gitconfig\" && grep -q 'global-secret' \"$HOME/.gitconfig\" && grep -q 'helper = /run/decune/git-credential-decune' \"$HOME/.gitconfig\" && ! grep -q 'source = dotfiles' \"$HOME/.gitconfig\""
-            }
-            "#,
-        )
-        .unwrap();
-    workspace
-        .write_file(
-            ".decune/config.toml",
-            r#"
-            version = 1
-
-            [[dotfiles]]
-            source = "dotfiles/gitconfig"
-            target = ".gitconfig"
-            read_only = true
-            on_conflict = "backup"
-
-            [credentials.git]
-            copy_global_config = true
-
-            [credentials.github]
-            enabled = false
-            "#,
-        )
-        .unwrap();
-    host_home
-        .write_file(
-            ".gitconfig",
-            "[credential]\n  helper = store\n[decune]\n  token = global-secret\n",
-        )
-        .unwrap();
-    let workspace_root = workspace.path().canonicalize().unwrap();
-
-    with_clean_workspace_containers_and_images(&workspace_root, || {
-        decune()
-            .env("HOME", host_home.path())
-            .env("GIT_CONFIG_GLOBAL", host_home.path().join(".gitconfig"))
-            .args(["up", "--detach"])
-            .arg(&workspace_root)
-            .assert()
-            .success()
-            .stdout(predicate::str::is_empty())
-            .stderr(predicate::str::contains("Started dev container"))
-            .stderr(predicate::str::contains("global-secret").not());
-    });
-}
-
-#[test]
 fn up_detach_does_not_expose_host_gitconfig_when_remote_user_uid_differs_from_host_uid() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_home = support::TempWorkspace::new().unwrap();
@@ -414,27 +280,12 @@ fn up_detach_does_not_expose_host_gitconfig_when_remote_user_uid_differs_from_ho
               },
               "remoteUser": "decune",
               "updateRemoteUserUID": false,
-              "postStartCommand": "test \"$(id -un)\" = decune && test -f \"$HOME/.gitconfig\" && grep -q \"$(printf %s%s global -secret)\" \"$HOME/.gitconfig\" && if printf 'decune-test\n' | su attacker -s /bin/sh -c \"test -r /run/decune/host-gitconfig && grep -q 'global-secret' /run/decune/host-gitconfig\"; then echo 'attacker read host gitconfig' >&2; exit 23; fi"
+              "postStartCommand": "test \"$(id -un)\" = decune && test ! -e \"$HOME/.gitconfig\" && if printf 'decune-test\n' | su attacker -s /bin/sh -c \"test -r /run/decune/host-gitconfig && grep -q 'global-secret' /run/decune/host-gitconfig\"; then echo 'attacker read host gitconfig' >&2; exit 23; fi"
             }
             "#,
         )
         .unwrap();
-    workspace
-        .write_file(
-            ".decune/config.toml",
-            r#"
-            version = 1
-
-            [credentials.git]
-            copy_user = false
-            copy_global_config = true
-            https = "off"
-
-            [credentials.github]
-            enabled = false
-            "#,
-        )
-        .unwrap();
+    write_global_host_config("git_user = true");
     host_home
         .write_file(
             ".gitconfig",
@@ -475,4 +326,39 @@ fn up_detach_does_not_expose_host_gitconfig_when_remote_user_uid_differs_from_ho
     if let Err(payload) = result {
         std::panic::resume_unwind(payload);
     }
+}
+
+#[test]
+fn up_detach_preserves_the_gitconfig_selected_as_a_dotfile() {
+    let workspace = support::TempWorkspace::new().must();
+    workspace
+        .write_file(
+            ".devcontainer/devcontainer.json",
+            r#"{
+          "image":"alpine:3.20",
+          "postStartCommand":"grep -q 'source = dotfiles' \"$HOME/.gitconfig\""
+        }"#,
+        )
+        .must();
+    workspace
+        .write_file("dotfiles/gitconfig", "[decune]\n  source = dotfiles\n")
+        .must();
+    workspace
+        .write_file(
+            ".decune/config.toml",
+            "version = 1\n[dotfiles]\n\".gitconfig\" = { source = \"./dotfiles/gitconfig\" }\n",
+        )
+        .must();
+    let host = support::TempWorkspace::new().must();
+    let config = host
+        .write_file(".gitconfig", "[decune]\n  source = host\n")
+        .must();
+    with_clean_workspace_containers(workspace.path(), || {
+        decune()
+            .env("GIT_CONFIG_GLOBAL", config)
+            .args(["up", "--detach"])
+            .arg(workspace.path())
+            .assert()
+            .success();
+    });
 }

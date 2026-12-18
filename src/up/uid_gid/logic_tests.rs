@@ -200,8 +200,10 @@ fn test_plan(config: ResolvedConfig, config_layers: ConfigMergeInput) -> UpPlan 
         uid_gid_sync_plan: UidGidSyncPlan::default(),
         workspace_folder: "/workspaces/project".to_owned(),
         mounts: Vec::new(),
+        bind_source_dirs: Vec::new(),
         dotfile_skeletons: Vec::new(),
         forward_ports: Vec::new(),
+        ssh_agent_identity: None,
         ignored_detached_forwarding: false,
     }
 }

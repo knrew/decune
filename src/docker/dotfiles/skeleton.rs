@@ -22,6 +22,21 @@ pub(crate) struct DotfileSkeletonPlan {
     entries: BTreeMap<PathBuf, DotfileSkeletonEntryKind>,
 }
 
+impl DotfileSkeletonPlan {
+    pub(super) fn entry_hash_inputs(&self) -> BTreeMap<String, Option<String>> {
+        self.entries
+            .iter()
+            .map(|(path, entry)| {
+                let target = match entry {
+                    DotfileSkeletonEntryKind::Directory => None,
+                    DotfileSkeletonEntryKind::Symlink { target } => Some(target.clone()),
+                };
+                (path.display().to_string(), target)
+            })
+            .collect()
+    }
+}
+
 /// Assigns backing mount targets uniquely across the whole dotfile mount plan.
 /// A shared backing mount is emitted only into the plan of the first entry that
 /// registers it, so per-entry plans are not self-contained: all entries' mounts
@@ -110,6 +125,7 @@ pub(super) fn skeleton_dotfile_mount_plan(
             read_only,
             entries: builder.skeleton_entries,
         }],
+        ..DotfileMountPlan::default()
     })
 }
 
@@ -757,7 +773,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
@@ -804,7 +820,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
@@ -864,7 +880,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
@@ -931,7 +947,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             }));
         }
         let config = ResolvedConfig {
@@ -1009,7 +1025,7 @@ mod tests {
                         read_only: true,
                         resolve_symlink: true,
                         on_conflict: DotfileConflict::Fail,
-                        origin: ConfigPathOrigin::Project,
+                        origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
                     })
                 })
                 .collect(),
@@ -1074,7 +1090,7 @@ mod tests {
                     read_only: true,
                     resolve_symlink: true,
                     on_conflict: DotfileConflict::Fail,
-                    origin: ConfigPathOrigin::Project,
+                    origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
                 }),
                 Enabled(ResolvedDotfile {
                     source: "dotfiles-src/tool".to_owned(),
@@ -1082,7 +1098,7 @@ mod tests {
                     read_only: false,
                     resolve_symlink: true,
                     on_conflict: DotfileConflict::Fail,
-                    origin: ConfigPathOrigin::Project,
+                    origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
                 }),
             ],
             ..ResolvedConfig::default()
@@ -1155,7 +1171,7 @@ mod tests {
                 read_only: false,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
@@ -1227,7 +1243,7 @@ mod tests {
                 read_only: false,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
@@ -1267,7 +1283,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
@@ -1322,7 +1338,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
@@ -1366,7 +1382,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
@@ -1431,7 +1447,7 @@ mod tests {
                 read_only: false,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
@@ -1487,7 +1503,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };

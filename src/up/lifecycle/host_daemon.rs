@@ -4,19 +4,19 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use tokio::task::JoinHandle;
+use tokio::{sync::oneshot, task::JoinHandle};
 
 use crate::{
-    config::{resolved::ResolvedGitCredentials, types::GitHttpsMode},
-    docker::user::resolve_remote_user,
+    config::types::GitHttpsMode,
+    docker::user::ResolvedRemoteUser,
     host::daemon::{
         HOST_DAEMON_VERSION_MISMATCH, HostDaemon, HostDaemonStartError,
         ensure_host_daemon_access_for_remote_user, ensure_host_daemon_available_for_remote_user,
-        host_daemon_metadata_is_version_incompatible,
+        host_daemon_metadata_is_version_incompatible, lock_daemon_session,
     },
     host::query_context::HostDaemonCliQueryPolicy,
     ui,
-    up::{exec_target::resolve_up_exec_target, start::StartedUpContainer},
+    up::UpPlan,
     workspace::Workspace,
 };
 
@@ -29,16 +29,24 @@ pub(in crate::up) enum HostDaemonSessionMode {
 }
 
 #[derive(Debug)]
-pub(in crate::up) struct HostDaemonGuard {
-    _daemon: Option<HostDaemon>,
-    monitor_task: Option<JoinHandle<()>>,
+pub(in crate::up) enum HostDaemonGuard {
+    Owned(HostDaemon),
+    Reused {
+        stop: oneshot::Sender<()>,
+        monitor: JoinHandle<Result<()>>,
+    },
 }
 
 impl HostDaemonGuard {
-    const fn owned(daemon: HostDaemon) -> Self {
-        Self {
-            _daemon: Some(daemon),
-            monitor_task: None,
+    pub(in crate::up) async fn stop(self) -> Result<()> {
+        match self {
+            Self::Owned(daemon) => daemon.stop().await,
+            Self::Reused { stop, monitor } => {
+                drop(stop);
+                monitor
+                    .await
+                    .context("Failed to stop the decune host daemon monitor")?
+            }
         }
     }
 
@@ -48,53 +56,37 @@ impl HostDaemonGuard {
         remote_group_id: u32,
         git_https_mode: GitHttpsMode,
         cli_query_policy: HostDaemonCliQueryPolicy,
-    ) -> Self {
-        Self {
-            _daemon: None,
-            monitor_task: Some(tokio::spawn(monitor_reused_host_daemon(
-                runtime_dir,
-                remote_user_id,
-                remote_group_id,
-                git_https_mode,
-                cli_query_policy,
-            ))),
-        }
-    }
-}
-
-impl Drop for HostDaemonGuard {
-    fn drop(&mut self) {
-        if let Some(task) = self.monitor_task.take() {
-            task.abort();
-        }
+    ) -> Result<Self> {
+        let session = lock_daemon_session(&runtime_dir)?;
+        let (stop, stopped) = oneshot::channel();
+        let monitor = tokio::spawn(monitor_reused_host_daemon(
+            runtime_dir,
+            session,
+            remote_user_id,
+            remote_group_id,
+            git_https_mode,
+            cli_query_policy,
+            stopped,
+        ));
+        Ok(Self::Reused { stop, monitor })
     }
 }
 
 pub(in crate::up) async fn start_host_daemon_for_up(
-    started: &StartedUpContainer,
+    workspace: &Workspace,
+    plan: &UpPlan,
+    remote_user: &ResolvedRemoteUser,
     session_mode: HostDaemonSessionMode,
 ) -> Result<HostDaemonGuard> {
-    let runtime_dir = started.workspace.paths().runtime_dir();
-    let target = resolve_up_exec_target(&started.plan, &started.outcome.container_name).await?;
-    let remote_user = resolve_remote_user(
-        &started.client,
-        &target.id,
-        &started.plan.effective_users,
-        &started.plan.uid_gid_sync_plan,
-    )
-    .await?;
-    let cli_query_policy = cli_query_policy_for_up(
-        session_mode,
-        started.plan.config.container.cli.enabled,
-        &started.workspace,
-    )?;
+    let cli_query_policy =
+        cli_query_policy_for_up(session_mode, plan.config.session.container_cli, workspace)?;
 
     start_host_daemon_for_remote_user(
-        runtime_dir,
-        started.workspace.id(),
+        workspace.paths().runtime_dir(),
+        workspace.id(),
         remote_user.uid,
         remote_user.gid,
-        daemon_git_https_mode(&started.plan.config.credentials.git),
+        plan.config.host.git_https,
         cli_query_policy,
     )
     .await
@@ -110,14 +102,6 @@ fn cli_query_policy_for_up(
             HostDaemonCliQueryPolicy::for_workspace(configured_enabled, workspace)
         }
         HostDaemonSessionMode::Detached => Ok(HostDaemonCliQueryPolicy::Disabled),
-    }
-}
-
-const fn daemon_git_https_mode(credentials: &ResolvedGitCredentials) -> GitHttpsMode {
-    if credentials.enabled {
-        credentials.https
-    } else {
-        GitHttpsMode::Off
     }
 }
 
@@ -138,7 +122,7 @@ async fn start_host_daemon_for_remote_user(
     )
     .await
     {
-        Ok(daemon) => Ok(HostDaemonGuard::owned(daemon)),
+        Ok(daemon) => Ok(HostDaemonGuard::Owned(daemon)),
         Err(error) => {
             if HostDaemonStartError::is_socket_already_in_use(&error) {
                 match ensure_host_daemon_access_for_remote_user(
@@ -149,13 +133,13 @@ async fn start_host_daemon_for_remote_user(
                     &cli_query_policy,
                 ) {
                     Ok(true) => {
-                        return Ok(HostDaemonGuard::reused(
+                        return HostDaemonGuard::reused(
                             runtime_dir.to_path_buf(),
                             remote_user_id,
                             remote_group_id,
                             git_https_mode,
                             cli_query_policy,
-                        ));
+                        );
                     }
                     Ok(false) => {
                         if host_daemon_metadata_is_version_incompatible(runtime_dir) {
@@ -185,18 +169,19 @@ async fn start_host_daemon_for_remote_user(
 
 async fn monitor_reused_host_daemon(
     runtime_dir: PathBuf,
+    _session: std::fs::File,
     remote_user_id: u32,
     remote_group_id: u32,
     git_https_mode: GitHttpsMode,
     cli_query_policy: HostDaemonCliQueryPolicy,
-) {
-    let mut _daemon = None;
+    mut stopped: oneshot::Receiver<()>,
+) -> Result<()> {
+    let mut daemon = None;
     let mut warned_failure = false;
-    let mut interval = tokio::time::interval(REUSED_HOST_DAEMON_MONITOR_INTERVAL);
-
-    loop {
-        interval.tick().await;
-
+    while tokio::time::timeout(REUSED_HOST_DAEMON_MONITOR_INTERVAL, &mut stopped)
+        .await
+        .is_err()
+    {
         match ensure_host_daemon_available_for_remote_user(
             &runtime_dir,
             remote_user_id,
@@ -227,7 +212,7 @@ async fn monitor_reused_host_daemon(
         .await
         {
             Ok(restarted) => {
-                _daemon = Some(restarted);
+                daemon = Some(restarted);
                 warned_failure = false;
             }
             Err(error) if HostDaemonStartError::is_socket_already_in_use(&error) => {
@@ -251,6 +236,10 @@ async fn monitor_reused_host_daemon(
             Err(error) => warn_once_about_host_daemon_monitor_failure(&mut warned_failure, &error),
         }
     }
+    if let Some(daemon) = daemon {
+        daemon.stop().await?;
+    }
+    Ok(())
 }
 
 fn warn_once_about_host_daemon_monitor_failure(warned: &mut bool, error: &anyhow::Error) {
@@ -276,40 +265,12 @@ mod tests {
     use tokio::net::{UnixListener, UnixStream};
 
     use super::{
-        HostDaemonSessionMode, cli_query_policy_for_up, daemon_git_https_mode,
-        start_host_daemon_for_remote_user,
+        HostDaemonSessionMode, cli_query_policy_for_up, start_host_daemon_for_remote_user,
     };
     use crate::{
-        config::{resolved::ResolvedGitCredentials, types::GitHttpsMode},
-        host::daemon::HostDaemon,
-        host::query_context::HostDaemonCliQueryPolicy,
-        up::test_support::test_workspace,
+        config::types::GitHttpsMode, host::daemon::HostDaemon,
+        host::query_context::HostDaemonCliQueryPolicy, up::test_support::test_workspace,
     };
-
-    #[test]
-    fn disabled_git_credentials_force_daemon_https_mode_off() {
-        let credentials = ResolvedGitCredentials {
-            enabled: false,
-            https: GitHttpsMode::HostHelper,
-            ..Default::default()
-        };
-
-        assert_eq!(daemon_git_https_mode(&credentials), GitHttpsMode::Off);
-    }
-
-    #[test]
-    fn enabled_git_credentials_preserve_daemon_https_mode() {
-        let credentials = ResolvedGitCredentials {
-            enabled: true,
-            https: GitHttpsMode::HostHelperReadOnly,
-            ..Default::default()
-        };
-
-        assert_eq!(
-            daemon_git_https_mode(&credentials),
-            GitHttpsMode::HostHelperReadOnly
-        );
-    }
 
     #[test]
     fn cli_query_policy_is_enabled_only_for_enabled_attached_sessions() {
@@ -354,7 +315,7 @@ mod tests {
                 "workspace-test",
                 remote_user_id,
                 remote_group_id,
-                GitHttpsMode::HostHelper,
+                GitHttpsMode::ReadWrite,
                 HostDaemonCliQueryPolicy::Disabled,
             )
             .await
@@ -384,7 +345,7 @@ mod tests {
                 &runtime_dir,
                 remote_user_id,
                 remote_group_id,
-                GitHttpsMode::HostHelper,
+                GitHttpsMode::ReadWrite,
                 cli_query_policy.clone(),
             )
             .await
@@ -395,7 +356,7 @@ mod tests {
                 "workspace-test",
                 remote_user_id,
                 remote_group_id,
-                GitHttpsMode::HostHelper,
+                GitHttpsMode::ReadWrite,
                 cli_query_policy,
             )
             .await
@@ -404,6 +365,9 @@ mod tests {
 
             existing.stop().await.unwrap();
 
+            crate::host::daemon::ensure_host_daemon_idle(&runtime_dir)
+                .await
+                .expect_err("a session is waiting to take over the socket");
             wait_for_socket(&runtime_dir.join("host-daemon.sock")).await;
             assert_eq!(mode(&runtime_dir), 0o711);
             assert_eq!(mode(&runtime_dir.join("host-daemon.sock")), 0o666);
@@ -412,7 +376,10 @@ mod tests {
                 existing_identity
             );
 
-            drop(guard);
+            guard.stop().await.unwrap();
+            crate::host::daemon::ensure_host_daemon_idle(&runtime_dir)
+                .await
+                .unwrap();
         });
     }
 
@@ -438,7 +405,7 @@ mod tests {
                 "workspace-test",
                 remote_user_id,
                 remote_group_id,
-                GitHttpsMode::HostHelper,
+                GitHttpsMode::ReadWrite,
                 enabled_policy(&runtime_dir, "state-a"),
             )
             .await
@@ -468,7 +435,7 @@ mod tests {
                 &runtime_dir,
                 remote_user_id,
                 remote_group_id,
-                GitHttpsMode::HostHelper,
+                GitHttpsMode::ReadWrite,
                 enabled_policy(&runtime_dir, "state-a"),
             )
             .await
@@ -479,7 +446,7 @@ mod tests {
                 "workspace-test",
                 remote_user_id,
                 remote_group_id,
-                GitHttpsMode::HostHelper,
+                GitHttpsMode::ReadWrite,
                 enabled_policy(&runtime_dir, "state-b"),
             )
             .await
@@ -522,7 +489,7 @@ mod tests {
                 "workspace-test",
                 remote_user_id,
                 remote_group_id,
-                GitHttpsMode::HostHelper,
+                GitHttpsMode::ReadWrite,
                 HostDaemonCliQueryPolicy::Disabled,
             )
             .await
@@ -562,7 +529,7 @@ mod tests {
                 "workspace-test",
                 remote_user_id,
                 world_access_gid,
-                GitHttpsMode::HostHelper,
+                GitHttpsMode::ReadWrite,
                 HostDaemonCliQueryPolicy::Disabled,
             )
             .await
@@ -602,7 +569,7 @@ mod tests {
                 "workspace-test",
                 remote_user_id,
                 group_access_gid,
-                GitHttpsMode::HostHelper,
+                GitHttpsMode::ReadWrite,
                 HostDaemonCliQueryPolicy::Disabled,
             )
             .await
@@ -638,7 +605,7 @@ mod tests {
                 "workspace-test",
                 remote_user_id,
                 remote_group_id,
-                GitHttpsMode::HostHelperReadOnly,
+                GitHttpsMode::ReadOnly,
                 HostDaemonCliQueryPolicy::Disabled,
             )
             .await
@@ -673,7 +640,7 @@ mod tests {
                 "workspace-test",
                 20001,
                 20001,
-                GitHttpsMode::HostHelper,
+                GitHttpsMode::ReadWrite,
                 HostDaemonCliQueryPolicy::Disabled,
             )
             .await
@@ -709,7 +676,7 @@ mod tests {
                 "workspace-test",
                 20001,
                 20001,
-                GitHttpsMode::HostHelper,
+                GitHttpsMode::ReadWrite,
                 HostDaemonCliQueryPolicy::Disabled,
             )
             .await

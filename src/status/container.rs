@@ -909,6 +909,7 @@ mod tests {
             remote_user_home: Some(EXEC_HOME.to_owned()),
             remote_user_shell: Some(EXEC_SHELL.to_owned()),
             shell_override: None,
+            shutdown_action: None,
             config_changed: false,
             workspace_folder: "/workspaces/project".to_owned(),
             user_env_probe: UserEnvProbeSnapshot::LoginInteractiveShell,
@@ -1038,6 +1039,8 @@ mod tests {
 
     fn workspace_state(config_hash: &str) -> WorkspaceState {
         WorkspaceState {
+            host: None,
+            ssh_agent_identity: None,
             version: 1,
             workspace: "/workspace".to_owned(),
             mode: WorkspaceModeSnapshot::Compose,

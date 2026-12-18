@@ -1,15 +1,15 @@
 //! `decune exec`: runs one command in the primary container with the user, environment, and
 //! working directory of the shell of the last `up`.
 //!
-//! The command reads only `state.toml` and the target container. It does not read
-//! `devcontainer.json` or the decune config, and it changes no state, runtime files, or Docker
-//! resources, so it can run beside an attached `decune up` session.
+//! The command uses the execution context recorded in `state.toml`. If the recorded
+//! container has an attached GitHub CLI session, exec shares its credential lease.
 
 use std::{collections::BTreeMap, path::PathBuf};
 
 use anyhow::{Context, Result, bail};
 
 use crate::{
+    config::resolved::HostPermissions,
     config::variables::{SensitiveEnvMap, SensitiveEnvValue, expand_remote_env_tracked},
     docker::{
         client::DockerClient,
@@ -17,10 +17,14 @@ use crate::{
         exec::{ExecCommandSpec, resolve_exec_env, run_attached_exec_stdio},
         resource::managed_workspace_id_from_container,
     },
+    host::credentials::{GithubCliSession, lock_workspace},
     state::{ExecContextState, load_state_file, state_file_path},
     terminal::StdioTerminals,
     ui,
-    up::{clamp_exit_code, mount_variable_context},
+    up::{
+        clamp_exit_code, finish_joined_session, finish_up, join_github_session,
+        mount_variable_context,
+    },
     workspace::Workspace,
 };
 
@@ -32,23 +36,38 @@ pub(crate) struct ExecOptions {
 /// Runs the command and returns its exit code, or 1 when the code is outside 0..=255.
 pub(crate) async fn run_exec(options: ExecOptions) -> Result<i32> {
     let workspace = Workspace::resolve(&options.workspace)?;
-    let context = load_exec_context(&workspace)?;
+    let workspace_lock = lock_workspace(workspace.root()).await?;
+    let (context, host) = load_exec_context(&workspace)?;
     let client = DockerClient::connect_from_env();
     let container = inspect_exec_target(&client, &workspace, &context).await?;
     if context.config_changed {
         warn_config_changed();
     }
-    let environment = recorded_exec_environment(&client, &workspace, &context, &container).await?;
-    let spec = ExecCommandSpec {
-        command: options.command,
-        user: Some(context.remote_user),
-        working_dir: Some(context.workspace_folder),
-        env: environment.env,
-        redactions: environment.redactions,
-        tty: StdioTerminals::detect().allocates_exec_tty(),
+    let github = if host.is_some_and(|host| host.github_cli) {
+        join_github_session(&client, &workspace, &context.container_id).await?
+    } else {
+        None
     };
+    drop(workspace_lock);
+    let container_id = context.container_id.clone();
+    let result = async {
+        let environment =
+            recorded_exec_environment(&client, &workspace, &context, &container, github.as_ref())
+                .await?;
+        let spec = ExecCommandSpec {
+            command: options.command,
+            user: Some(context.remote_user),
+            working_dir: Some(context.workspace_folder),
+            env: environment.env,
+            redactions: environment.redactions,
+            tty: StdioTerminals::detect().allocates_exec_tty(),
+        };
 
-    let exit_code = run_attached_exec_stdio(&client, &context.container_id, &spec).await?;
+        run_attached_exec_stdio(&client, &context.container_id, &spec).await
+    }
+    .await;
+    let cleanup = finish_joined_session(&client, &workspace, &container_id, github).await;
+    let (exit_code, ()) = finish_up(result, cleanup)?;
     Ok(clamp_exit_code(exit_code))
 }
 
@@ -62,6 +81,7 @@ pub async fn recorded_exec_environment(
     workspace: &Workspace,
     context: &ExecContextState,
     container: &ContainerInspect,
+    github: Option<&GithubCliSession>,
 ) -> Result<ExecEnvironment> {
     let container_env = container_env_from_inspect(container);
     let sensitive_container_env =
@@ -80,7 +100,8 @@ pub async fn recorded_exec_environment(
                 context.container_id
             )
         })?;
-    let remote_env_redactions = remote_env.sensitive.redaction_values();
+    let mut remote_env_redactions = remote_env.sensitive.redaction_values();
+    remote_env_redactions.extend(github.and_then(GithubCliSession::token_for_redaction));
     let mut probe_redactions = sensitive_container_env.redaction_values();
     probe_redactions.extend(remote_env_redactions.iter().cloned());
     let env = resolve_exec_env(
@@ -105,9 +126,16 @@ pub fn warn_config_changed() {
     );
 }
 
-fn load_exec_context(workspace: &Workspace) -> Result<ExecContextState> {
+fn load_exec_context(workspace: &Workspace) -> Result<(ExecContextState, Option<HostPermissions>)> {
     let state_dir = workspace.paths().state_dir();
-    let context = load_state_file(state_dir)?.and_then(|state| state.exec_context);
+    let context = load_state_file(state_dir)?.and_then(|state| {
+        state
+            .exec_context
+            .filter(|context| {
+                crate::state::container_ids_match(&state.container_id, &context.container_id)
+            })
+            .map(|context| (context, state.host))
+    });
     let Some(context) = context else {
         bail!(
             "No dev container started by decune up is recorded for workspace: {} (state file: {}). Run decune up to start the dev container.",

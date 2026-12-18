@@ -96,7 +96,7 @@ decune <COMMAND> [OPTIONS] [WORKSPACE]
 ## セキュリティ上の注意
 
 - `decune up` は、ビルド、Feature のインストールスクリプト、lifecycle command、decune hook などの任意コードを実行し得ます。`decune exec` も、実行のたびに `userEnvProbe` 対象のシェル起動ファイルを実行し得ます。信頼していないリポジトリでは、起動前に内容を確認してください。
-- credential forwarding は、ホストの Git 認証情報、SSH agent、GitHub トークンファイルへの到達性をコンテナ内プロセスに与え得ます。信頼していないリポジトリでは、無効化するか read-only に制限してください。
+- ホストの Git ユーザー情報、Git HTTPS、SSH agent、GitHub CLI 連携は既定で無効です。許可は global decune config の `[host]` で設定します。[ホスト連携の範囲](docs/configuration.md#host)を確認してください。
 
 確認ポイントと推奨設定は [docs/usage.md](docs/usage.md#安全な使い方)、セキュリティ境界の定義は [docs/specification.md](docs/specification.md#12-セキュリティ境界) を参照してください。
 

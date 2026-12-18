@@ -4,7 +4,6 @@ use crate::{
     docker::{
         client::DockerClient,
         container::{remove_container, stop_container},
-        dotfiles::materialize_dotfile_skeletons,
         mounts::DockerMountSpec,
     },
     host::forward::ServiceForwardRuntime,
@@ -48,7 +47,7 @@ pub(super) async fn start_stopped_existing_container(
     let container = state_container_snapshot(plan, container_id.clone());
     let existing_state = reusable_lifecycle_state(workspace, &container)?;
 
-    materialize_dotfile_skeletons(&plan.dotfile_skeletons)?;
+    crate::up::mounts::materialize_mounts(plan)?;
     start_container_and_verify_running(
         client,
         &container_name,
@@ -357,7 +356,7 @@ mod tests {
         });
     }
     #[test]
-    fn up_detach_recreates_legacy_container_missing_decune_runtime_mount() {
+    fn up_detach_requires_rebuild_for_unrecorded_legacy_container() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -397,7 +396,7 @@ mod tests {
                     "/run/decune"
                 ));
 
-                let recreated = run_detached_up(UpOptions {
+                let error = run_detached_up(UpOptions {
                     workspace: workspace.root().to_path_buf(),
                     config_path: None,
                     cli_layer: ConfigLayer::default(),
@@ -405,13 +404,13 @@ mod tests {
                     build: crate::up::UpBuildOptions::default(),
                     reuse: crate::up::UpReuseOptions::default(),
                 })
-                .await?;
-                assert!(!recreated.reused);
-                assert_ne!(legacy.container_id, recreated.container_id);
-
-                let recreated_inspect = client.cli().inspect_container(&container_name).await?;
-                assert!(container_has_mount_target(
-                    recreated_inspect.mounts.as_ref(),
+                .await
+                .expect_err("missing host permissions require rebuild");
+                assert!(error.to_string().contains("decune rebuild"), "{error:#}");
+                let retained = client.cli().inspect_container(&container_name).await?;
+                assert_eq!(retained.id.as_deref(), Some(legacy.container_id.as_str()));
+                assert!(!container_has_mount_target(
+                    retained.mounts.as_ref(),
                     "/run/decune"
                 ));
 

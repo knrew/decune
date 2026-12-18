@@ -16,20 +16,7 @@ fn up_detach_reuses_container_only_for_the_same_ssh_agent_socket() {
             "#,
         )
         .unwrap();
-    workspace
-        .write_file(
-            ".decune/config.toml",
-            r#"
-            version = 1
-
-            [credentials.git]
-            https = "off"
-
-            [credentials.github]
-            enabled = false
-            "#,
-        )
-        .unwrap();
+    write_global_host_config(r#"ssh_agent = "auto""#);
     let socket_path = socket_workspace.path().join("agent.sock");
     let _listener = UnixListener::bind(&socket_path).unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
@@ -56,12 +43,24 @@ fn up_detach_reuses_container_only_for_the_same_ssh_agent_socket() {
         };
         let id = up(&socket_path, "Started dev container");
         assert_eq!(up(&socket_path, "Reusing running dev container"), id);
-        assert_ne!(up(&other_socket, "Started dev container"), id);
+        decune()
+            .env("SSH_AUTH_SOCK", &other_socket)
+            .args(["up", "--detach"])
+            .arg(&workspace_root)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("decune rebuild"));
+        assert_eq!(
+            inspect_single_workspace_container(&workspace_root)
+                .unwrap()
+                .id,
+            Some(id)
+        );
     });
 }
 
 #[test]
-fn up_detach_recreates_container_when_ssh_agent_socket_becomes_unavailable() {
+fn up_detach_requires_rebuild_when_ssh_agent_socket_becomes_unavailable() {
     let workspace = support::TempWorkspace::new().unwrap();
     let socket_workspace = support::TempWorkspace::new().unwrap();
     workspace
@@ -74,20 +73,7 @@ fn up_detach_recreates_container_when_ssh_agent_socket_becomes_unavailable() {
             "#,
         )
         .unwrap();
-    workspace
-        .write_file(
-            ".decune/config.toml",
-            r#"
-            version = 1
-
-            [credentials.git]
-            https = "off"
-
-            [credentials.github]
-            enabled = false
-            "#,
-        )
-        .unwrap();
+    write_global_host_config(r#"ssh_agent = "auto""#);
     let socket_path = socket_workspace.path().join("agent.sock");
     let _listener = UnixListener::bind(&socket_path).unwrap();
     let workspace_root = workspace.path().canonicalize().unwrap();
@@ -124,14 +110,16 @@ fn up_detach_recreates_container_when_ssh_agent_socket_becomes_unavailable() {
         });
 
         decune()
-            .env_remove("SSH_AUTH_SOCK")
             .args(["up", "--detach"])
             .arg(&workspace_root)
             .assert()
-            .success()
-            .stdout(predicate::str::is_empty())
-            .stderr(predicate::str::contains("Started dev container"));
-
+            .failure()
+            .stderr(predicate::str::contains("decune rebuild"));
+        decune()
+            .args(["rebuild", "--detach"])
+            .arg(&workspace_root)
+            .assert()
+            .success();
         runtime.block_on(async {
             let inspect = inspect_single_workspace_container(&workspace_root).unwrap();
             assert_ne!(inspect.id.as_deref(), Some(first_id.as_str()));

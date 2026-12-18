@@ -26,10 +26,7 @@ use crate::{
     workspace::Workspace,
 };
 
-use super::{
-    ImageLookupPreparation, finalize_mounts_and_resources_for_plan,
-    maybe_auto_add_github_cli_feature_to_plan, prepare_feature_metadata_for_plan,
-};
+use super::{finalize_mounts_and_resources_for_plan, prepare_feature_metadata_for_plan};
 
 pub(in crate::up) async fn finalize_up_plan_mounts(
     client: &DockerClient,
@@ -68,18 +65,6 @@ pub(in crate::up) async fn finalize_up_plan_mounts(
         return Ok(FinalizeUpPlanResult::new(plan, false));
     }
 
-    let lookup = lookup_state.lookup_preparation(remote_user_image, build_for_lookup);
-    plan = Box::pin(maybe_auto_add_github_cli_feature_to_plan(
-        client,
-        workspace,
-        plan,
-        lookup,
-        options
-            .existing_container
-            .and_then(crate::up::existing::existing_container_config_hash),
-        options,
-    ))
-    .await?;
     if plan.config.features.is_empty() {
         remove_feature_lock_file(&workspace.root().join(".decune").join("features.lock.toml"))?;
     }
@@ -150,25 +135,6 @@ impl LookupImageState {
             using_existing_remote_user_image: false,
         }
     }
-
-    const fn lookup_preparation<'a>(
-        &'a mut self,
-        remote_user_image: Option<&'a str>,
-        build_for_lookup: Option<(bool, bool)>,
-    ) -> ImageLookupPreparation<'a> {
-        ImageLookupPreparation {
-            image: &mut self.image,
-            remote_user_image,
-            base_image: &mut self.base_image,
-            image_prepared: &mut self.image_prepared,
-            build_options: if self.using_existing_remote_user_image {
-                None
-            } else {
-                build_for_lookup
-            },
-            command_probe_build_options: build_for_lookup,
-        }
-    }
 }
 
 async fn prepare_initial_lookup_image_state(
@@ -236,7 +202,7 @@ async fn prepare_lookup_image_after_metadata(
         dockerfile_metadata.layers,
         options.forwarding == ForwardingResolution::IgnoreDetached
             && dockerfile_metadata.has_forward_ports,
-        MountResolution::Resolve,
+        MountResolution::DeferConfigMounts,
         UpPlanResolution::new(
             options.forwarding,
             options.update_features,

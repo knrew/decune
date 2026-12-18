@@ -49,7 +49,6 @@ pub(crate) fn forwarding_port_to_layer(
 
     Ok(LayerForwardPort {
         port: LayerPort {
-            enabled: true,
             service: parsed.service,
             container: parsed.container,
             host: parsed.host,

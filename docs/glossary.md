@@ -18,7 +18,7 @@
 
 ## CLI 用語
 
-- attached `decune up` session: シェル接続を維持したまま実行中の `decune up`(短縮形: attached session)。port forwarding、Git HTTPS の `host-helper`、`gh` の認証、コンテナ内からのクエリはこのセッションの間だけ有効。SSH agent の転送はホストのソケットの bind mount なので、セッションの終了後も使える。
+- attached `decune up` session: シェル接続を維持したまま実行中の `decune up`(短縮形: attached session)。port forwarding、Git HTTPS の認証、`gh` の認証、コンテナ内からのクエリはこのセッションの間だけ有効。SSH agent の転送はホストのソケットの bind mount なので、セッションの終了後も使える。
 - detached session: `--detach` を指定した `decune up` の session。attached `decune up` session の対語で、`up` の終了時に decune host daemon も停止し、port forwarding は維持されず、コンテナ内からのクエリは session 中も拒否する。
 - diagnostic code: 起動前検査や計画作成の失敗を識別する安定したコード(例: `compose_published_port_collision`)。定義は [specification.md 13 章](specification.md#13-diagnostic-code)、対処は [ports.md](ports.md) と [clone-isolation.md](clone-isolation.md)。
 
@@ -54,7 +54,7 @@
 
 ## ネットワーク用語
 
-- port forwarding: コンテナ側の port forward agent を経由して、ホスト側の待ち受けアドレスからコンテナのポートへ転送する decune の機能。`forwardPorts`、decune `[[ports]]`、CLI `-p` は port forwarding。
+- port forwarding: コンテナ側の port forward agent を経由して、ホスト側の待ち受けアドレスからコンテナのポートへ転送する decune の機能。`forwardPorts`、decune `[[forward.manual]]`、CLI `-p` は port forwarding。
 - port forward agent: port forwarding のコンテナ側を担うために decune がコンテナ内で起動するプロセス([specification.md 9 章](specification.md#9-ポート))。
 - published port: Docker がホスト側ポートとコンテナのポートを publish する設定。image-based / Dockerfile-based configuration では Dev Container `appPort`、Docker Compose-based configuration では Compose サービスの `ports` で指定する。
 - fixed TCP published port: ホスト側ポートを明示した TCP の Compose published port のエントリ(例: `3000:3000`)。published port mapping / relocation と clone isolation の分離対象になる単位([specification.md 8.8 節](specification.md#88-published-port-mapping-と-relocation))。
@@ -62,15 +62,15 @@
 - planned endpoint: decune が起動前に割り当てる予定のホスト側エンドポイント。Compose published port relocation では requested endpoint と異なる場合がある。
 - actual binding: Docker が実際に publish しているホスト側のバインディング。`decune ports --json` の `actual_bindings` で確認できる。
 - automatic published port relocation: fixed TCP published port の requested endpoint が使用できない場合に、decune が次に利用可能なホスト側ポートを自動探索するポリシー(短縮形: automatic relocation)。
-- explicit published port mapping: `[[compose.published_ports.mappings]]` で `service + protocol + target` に対応する planned endpoint を明示する設定。automatic relocation のポリシーとは独立して適用する。
-- clone isolation endpoint 宣言: 固定のネットワークアドレスを参照するサービスの環境変数を、Compose のネットワークキーと relocation 後のゲートウェイ / サブネットのプレースホルダーに対応付ける `[[compose.clone_isolation.endpoints]]` の宣言([specification.md 8.9.4 節](specification.md#894-clone-isolation-endpoint-宣言))。
-- automatic port forwarding: primary container 内で TCP で待ち受けているポートを検出して decune が転送する機能(短縮形: automatic forwarding)。`forwardPorts`、decune `[[ports]]`、CLI `-p` による利用者指定の転送は manual port forwarding(短縮形: manual forwarding)。
-- sidecar forwarding: `forwardPorts` の `"service:port"` 形式または `[[ports]].service` で明示する sidecar service への port forwarding。対象の sidecar service には port forward agent だけを配置する([specification.md 9.6 節](specification.md#96-compose-モードの-service-解決と-sidecar-forwarding))。
+- explicit published port mapping: `[[compose.published_ports]]` で `service + protocol + target` に対応する planned endpoint を明示する設定。automatic relocation のポリシーとは独立して適用する。
+- clone isolation endpoint 宣言: 固定のネットワークアドレスを参照するサービスの環境変数を、Compose のネットワークキーと relocation 後のゲートウェイ / サブネットのプレースホルダーに対応付ける `[compose.subnets.endpoints.<service>]` の宣言([specification.md 8.9.4 節](specification.md#894-clone-isolation-endpoint-宣言))。
+- automatic port forwarding: primary container 内で TCP で待ち受けているポートを検出して decune が転送する機能(短縮形: automatic forwarding)。`forwardPorts`、decune `[[forward.manual]]`、CLI `-p` による利用者指定の転送は manual port forwarding(短縮形: manual forwarding)。
+- sidecar forwarding: `forwardPorts` の `"service:port"` 形式または `[[forward.manual]].service` で明示する sidecar service への port forwarding。対象の sidecar service には port forward agent だけを配置する([specification.md 9.6 節](specification.md#96-compose-モードの-service-解決と-sidecar-forwarding))。
 
 ## セキュリティ用語
 
-- credential forwarding: ホストの Git 認証情報、SSH agent へのアクセス、GitHub CLI トークンへのアクセスをコンテナで利用可能にする仕組み。
-- decune host daemon: `decune up` の子タスクとして動き、`up` のプロセスが生きている間だけ Git HTTPS の `host-helper` と GitHub CLI のトークンファイルの管理、port forwarding の支援、attached `decune up` session の decune container CLI query を担当するプロセス。SSH agent の転送はこのプロセスを介さない。
+- credential forwarding: ホストの Git 認証情報、SSH agent へのアクセス、GitHub CLI トークンへのアクセスをコンテナで利用可能にする仕組み。global の `[host]` で個別に許可する。既定ではすべて無効。
+- decune host daemon: `decune up` の子タスクとして動き、`up` のプロセスが生きている間だけ Git HTTPS の認証要求の処理、port forwarding の支援、attached `decune up` session の decune container CLI query を担当するプロセス。SSH agent の転送はこのプロセスを介さない。
 - daemon handoff: decune host daemon を所有する `decune up` session の終了時に、daemon を再利用している別のセッションが同じポリシーと daemon query context で daemon を再起動して引き継ぐ処理([specification.md 12.4 節](specification.md#124-decune-host-daemon))。
 - container-side tools: decune がコンテナ内で実行するために配置する 3 ツール(`git-credential-decune`、port forward agent の `decune-forward-agent`、decune container CLI)の総称。リリースビルドでは bundle としてホスト側バイナリへ埋め込む([specification.md 11 章](specification.md#11-配布の契約))。
 - decune container CLI: primary container 内へ `/run/decune/decune` として配置され、通常は `/usr/local/bin/decune` の symlink から実行するコンテナ側クライアント。

@@ -15,7 +15,7 @@ use crate::{
     up::{
         build::plan_requires_workspace_layer,
         plan::{
-            build_up_plan_with_forwarding_resolution,
+            build_preliminary_up_plan_with_forwarding_resolution,
             build_up_plan_with_image_metadata_and_forwarding_resolution,
         },
         types::{ForwardingResolution, UpPlan, UpPlanResolution},
@@ -53,7 +53,7 @@ pub(in crate::up) async fn build_existing_container_decision_plan(
         .await?
     };
     if image_metadata.layers.is_empty() {
-        return build_up_plan_with_forwarding_resolution(
+        return build_preliminary_up_plan_with_forwarding_resolution(
             workspace,
             explicit_config_path,
             cli_layer,
@@ -84,7 +84,7 @@ pub(in crate::up) async fn prepare_image_based_metadata(
 ) -> Result<(UpPlan, bool)> {
     if preliminary_plan.build_context.is_some() {
         return Ok((
-            build_up_plan_with_forwarding_resolution(
+            build_preliminary_up_plan_with_forwarding_resolution(
                 workspace,
                 explicit_config_path,
                 cli_layer,
@@ -115,7 +115,7 @@ pub(in crate::up) async fn prepare_image_based_metadata(
     .await?;
     if image_metadata.layers.is_empty() {
         return Ok((
-            build_up_plan_with_forwarding_resolution(
+            build_preliminary_up_plan_with_forwarding_resolution(
                 workspace,
                 explicit_config_path,
                 cli_layer,

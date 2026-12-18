@@ -1,0 +1,11 @@
+{
+  "id": "enabled-option",
+  "name": "Enabled option",
+  "version": "1.0.0",
+  "options": {
+    "enabled": {
+      "type": "boolean",
+      "default": true
+    }
+  }
+}

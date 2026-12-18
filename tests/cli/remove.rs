@@ -144,11 +144,8 @@ fn down_and_rm_by_workspace_id_after_deleting_the_workspace() {
         .unwrap();
     let root = workspace.path().canonicalize().unwrap();
     let temp = support::TempWorkspace::new().unwrap();
-    temp.write_file(
-        "config/decune/config.toml",
-        "version = 1\n[credentials.github]\nenabled = false\n",
-    )
-    .unwrap();
+    temp.write_file("config/decune/config.toml", "version = 1\n")
+        .unwrap();
     with_clean_workspace_containers_and_images(&root, || {
         isolated_decune(&temp)
             .args(["up", "--detach"])
@@ -353,11 +350,10 @@ fn remove_reports_only_remaining_named_mounts(#[case] by_id: bool) {
     let unrelated = format!("{image}-unrelated");
     let user_volume = format!("{id:0>64}");
     let token = temp
-        .write_file(
-            format!("runtime/decune/{id}/secrets/github-token"),
-            "secret",
-        )
-        .must();
+        .create_dir(format!("runtime/decune/{id}.auth"))
+        .must()
+        .join("github-token");
+    write_test_github_token(&token, "secret");
     let mut args = vec!["remove"];
     if by_id {
         args.extend(["--workspace-id", &id]);
@@ -544,7 +540,7 @@ fn workspace_id_preserves_invalid_state_and_runtime_without_managed_resources() 
         .write_file(format!("state/decune/{id}/state.toml"), "invalid toml")
         .unwrap();
     let token = temp
-        .write_file(format!("runtime/decune/{id}/secrets/github-token"), "keep")
+        .write_file(format!("runtime/decune/{id}.auth/github-token"), "keep")
         .unwrap();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-status.sh");
 
@@ -654,7 +650,7 @@ fn unknown_workspace_id_leaves_runtime_data_alone() {
     let temp = support::TempWorkspace::new().unwrap();
     let id = "123456abcdef";
     let token = temp
-        .write_file(format!("runtime/decune/{id}/secrets/github-token"), "keep")
+        .write_file(format!("runtime/decune/{id}.auth/github-token"), "keep")
         .unwrap();
     let fake_path = fake_docker_path(&temp, "cli/fake-bin/docker-empty-status.sh");
 
@@ -670,6 +666,13 @@ fn unknown_workspace_id_leaves_runtime_data_alone() {
     }
 }
 
+fn write_test_github_token(path: &Path, contents: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fs::write(path, contents).must();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).must();
+}
+
 #[test]
 fn down_removes_github_token_file_and_keeps_secret_directory_without_container() {
     let workspace = support::TempWorkspace::new().unwrap();
@@ -679,8 +682,7 @@ fn down_removes_github_token_file_and_keeps_secret_directory_without_container()
     let workspace_id = workspace_id(&workspace_root);
     let token_dir = runtime_home
         .join("decune")
-        .join(&workspace_id)
-        .join("secrets");
+        .join(format!("{workspace_id}.auth"));
     let token_file = token_dir.join("github-token");
     let marker_file = token_dir.join("marker");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -689,7 +691,7 @@ fn down_removes_github_token_file_and_keeps_secret_directory_without_container()
         .unwrap();
 
     fs::create_dir_all(&token_dir).unwrap();
-    fs::write(&token_file, "github-test-secret\n").unwrap();
+    write_test_github_token(&token_file, "github-test-secret\n");
     fs::write(&marker_file, "keep\n").unwrap();
 
     runtime.block_on(async {
@@ -732,14 +734,13 @@ fn remove_no_confirm_removes_github_token_file_before_docker_access() {
     let workspace_id = workspace_id(&workspace_root);
     let token_dir = runtime_home
         .join("decune")
-        .join(&workspace_id)
-        .join("secrets");
+        .join(format!("{workspace_id}.auth"));
     let token_file = token_dir.join("github-token");
     let marker_file = token_dir.join("marker");
     let missing_docker_socket = path_roots.path().join("missing-docker.sock");
 
     fs::create_dir_all(&token_dir).unwrap();
-    fs::write(&token_file, "github-test-secret\n").unwrap();
+    write_test_github_token(&token_file, "github-test-secret\n");
     fs::write(&marker_file, "keep\n").unwrap();
 
     decune()
@@ -770,7 +771,8 @@ fn remove_without_no_confirm_fails_non_interactive_before_docker_and_state_clean
     let workspace_id = workspace_id(&workspace_root);
     let state_dir = state_home.join("decune").join(&workspace_id);
     let runtime_dir = runtime_home.join("decune").join(&workspace_id);
-    let token_dir = runtime_dir.join("secrets");
+    let token_dir = runtime_dir.with_extension("auth");
+    fs::create_dir_all(&runtime_dir).unwrap();
     let token_file = token_dir.join("github-token");
     let missing_docker_socket = path_roots.path().join("missing-docker.sock");
 
@@ -778,7 +780,7 @@ fn remove_without_no_confirm_fails_non_interactive_before_docker_and_state_clean
     fs::create_dir_all(&token_dir).unwrap();
     fs::write(state_dir.join("state.toml"), "version = 1\n").unwrap();
     fs::write(runtime_dir.join("socket"), "").unwrap();
-    fs::write(&token_file, "github-test-secret\n").unwrap();
+    write_test_github_token(&token_file, "github-test-secret\n");
 
     decune()
         .arg("remove")
@@ -1096,7 +1098,7 @@ fn remove_all_workspaces_previews_only_candidates_before_cancellation() {
         .must();
     let before = fs::read(&state).must();
     let token = temp
-        .write_file("runtime/decune/aaaaaaaaaaaa/secrets/github-token", "secret")
+        .write_file("runtime/decune/aaaaaaaaaaaa.auth/github-token", "secret")
         .must();
     let preview = cancel_remove(
         decune_process()

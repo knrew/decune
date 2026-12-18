@@ -3,11 +3,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result};
 
 use crate::{
-    config::{
-        resolved::{ResolvedConfig, ResolvedDotfileEntry},
-        types::DotfileConflict,
-        variables::VariableContext,
-    },
+    config::{resolved::ResolvedConfig, types::DotfileConflict, variables::VariableContext},
     docker::{
         client::DockerClient,
         exec::{ExecCommandSpec, exec_capture},
@@ -17,7 +13,10 @@ use crate::{
 
 use super::{
     DOTFILES_MOUNT_ROOT,
-    targets::{container_parent, dotfile_mount_target, expanded_dotfiles, remote_home_target},
+    targets::{
+        ExpandedDotfile, container_parent, dotfile_mount_target, expanded_dotfiles,
+        remote_home_target,
+    },
 };
 
 pub(crate) async fn setup_dotfiles(
@@ -26,20 +25,15 @@ pub(crate) async fn setup_dotfiles(
     config: &ResolvedConfig,
     remote_user: &ResolvedRemoteUser,
     variables: &VariableContext,
+    redactions: &[String],
 ) -> Result<()> {
-    if !config
-        .dotfiles
-        .iter()
-        .any(|entry| matches!(entry, ResolvedDotfileEntry::Enabled(_)))
-    {
+    let dotfiles = expanded_dotfiles(config, variables)?;
+    if dotfiles.is_empty() {
         return Ok(());
     }
 
     let remote_home = remote_user.home()?;
-    let script = dotfile_setup_script(config, remote_home, variables)?;
-    if script.is_empty() {
-        return Ok(());
-    }
+    let script = dotfile_setup_script(dotfiles, remote_home)?;
 
     fix_dotfiles_mount_root_ownership(client, container, remote_user).await;
 
@@ -51,7 +45,7 @@ pub(crate) async fn setup_dotfiles(
             user: Some(remote_user.user.clone()),
             working_dir: Some(remote_home.to_owned()),
             env: BTreeMap::default(),
-            redactions: Vec::new(),
+            redactions: redactions.to_vec(),
             tty: false,
         },
     )
@@ -85,12 +79,7 @@ async fn fix_dotfiles_mount_root_ownership(
     .await;
 }
 
-fn dotfile_setup_script(
-    config: &ResolvedConfig,
-    remote_home: &str,
-    variables: &VariableContext,
-) -> Result<String> {
-    let dotfiles = expanded_dotfiles(config, variables)?;
+fn dotfile_setup_script(dotfiles: Vec<ExpandedDotfile<'_>>, remote_home: &str) -> Result<String> {
     let mut script = String::new();
     if !dotfiles.is_empty() {
         script.push_str("set -e\n");
@@ -158,6 +147,14 @@ mod tests {
         variables::{VariableContext, VariableContextInput},
     };
 
+    fn setup_script(
+        config: &ResolvedConfig,
+        remote_home: &str,
+        variables: &VariableContext,
+    ) -> Result<String> {
+        dotfile_setup_script(expanded_dotfiles(config, variables)?, remote_home)
+    }
+
     fn variables(workspace_root: &Path) -> VariableContext {
         VariableContext::new(VariableContextInput {
             local_workspace_folder: workspace_root.to_path_buf(),
@@ -181,14 +178,13 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
 
         let script =
-            dotfile_setup_script(&config, "/home/vscode", &variables(Path::new("/workspace")))
-                .unwrap();
+            setup_script(&config, "/home/vscode", &variables(Path::new("/workspace"))).unwrap();
 
         assert!(script.contains("/opt/decune/dotfiles/.config/vscode/nvim"));
         assert!(script.contains("/home/vscode/.config/vscode/nvim"));
@@ -204,7 +200,7 @@ mod tests {
                     read_only: true,
                     resolve_symlink: true,
                     on_conflict: DotfileConflict::Fail,
-                    origin: ConfigPathOrigin::Global,
+                    origin: ConfigPathOrigin::Global.at("config.toml:1:1"),
                 }),
                 Enabled(ResolvedDotfile {
                     source: ".decune/project-gitconfig".to_owned(),
@@ -212,15 +208,14 @@ mod tests {
                     read_only: false,
                     resolve_symlink: true,
                     on_conflict: DotfileConflict::Backup,
-                    origin: ConfigPathOrigin::Project,
+                    origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
                 }),
             ],
             ..ResolvedConfig::default()
         };
 
         let script =
-            dotfile_setup_script(&config, "/home/vscode", &variables(Path::new("/workspace")))
-                .unwrap();
+            setup_script(&config, "/home/vscode", &variables(Path::new("/workspace"))).unwrap();
 
         assert_eq!(
             script
@@ -240,22 +235,21 @@ mod tests {
             read_only: true,
             resolve_symlink: true,
             on_conflict: DotfileConflict::Fail,
-            origin: ConfigPathOrigin::Global,
+            origin: ConfigPathOrigin::Global.at("config.toml:1:1"),
         });
         let config = ResolvedConfig {
             dotfiles: vec![
                 global_dotfile,
                 Disabled(ResolvedDotfileDisable {
                     target: ".config/vscode/gitconfig".to_owned(),
-                    origin: ConfigPathOrigin::Project,
+                    origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
                 }),
             ],
             ..ResolvedConfig::default()
         };
 
         let script =
-            dotfile_setup_script(&config, "/home/vscode", &variables(Path::new("/workspace")))
-                .unwrap();
+            setup_script(&config, "/home/vscode", &variables(Path::new("/workspace"))).unwrap();
 
         assert_eq!(script, "");
     }
@@ -269,14 +263,13 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
 
         let script =
-            dotfile_setup_script(&config, "/home/vscode", &variables(Path::new("/workspace")))
-                .unwrap();
+            setup_script(&config, "/home/vscode", &variables(Path::new("/workspace"))).unwrap();
 
         assert!(script.contains("readlink \"$dest\""));
         assert!(script.contains("/opt/decune/dotfiles/.config/nvim"));
@@ -296,7 +289,7 @@ mod tests {
                     read_only: true,
                     resolve_symlink: true,
                     on_conflict: DotfileConflict::Fail,
-                    origin: ConfigPathOrigin::Project,
+                    origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
                 }),
                 Enabled(ResolvedDotfile {
                     source: ".decune/gitconfig".to_owned(),
@@ -304,13 +297,13 @@ mod tests {
                     read_only: true,
                     resolve_symlink: true,
                     on_conflict: DotfileConflict::Fail,
-                    origin: ConfigPathOrigin::Project,
+                    origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
                 }),
             ],
             ..ResolvedConfig::default()
         };
 
-        let script = dotfile_setup_script(
+        let script = setup_script(
             &config,
             remote_home.path().to_str().unwrap(),
             &variables(Path::new("/workspace")),
@@ -333,13 +326,12 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
 
-        let script =
-            dotfile_setup_script(&config, "/", &variables(Path::new("/workspace"))).unwrap();
+        let script = setup_script(&config, "/", &variables(Path::new("/workspace"))).unwrap();
 
         assert!(script.contains("dest='/.gitconfig'"));
     }
@@ -353,14 +345,13 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::ReplaceSymlink,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
 
         let script =
-            dotfile_setup_script(&config, "/home/vscode", &variables(Path::new("/workspace")))
-                .unwrap();
+            setup_script(&config, "/home/vscode", &variables(Path::new("/workspace"))).unwrap();
 
         assert!(script.contains("if [ -L \"$dest\" ]; then"));
         assert!(script.contains("rm \"$dest\""));
@@ -378,14 +369,13 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Backup,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
 
         let script =
-            dotfile_setup_script(&config, "/home/vscode", &variables(Path::new("/workspace")))
-                .unwrap();
+            setup_script(&config, "/home/vscode", &variables(Path::new("/workspace"))).unwrap();
 
         assert!(script.contains(".decune-backup-$(date +%s)"));
         assert!(script.contains("mv \"$dest\" \"$backup\""));

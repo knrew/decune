@@ -5,13 +5,12 @@ use anyhow::{Context, Result, bail};
 use crate::{
     config::{
         layer::LayerDevcontainerCompose,
-        resolved::{ResolvedComposeCloneIsolation, ResolvedDevcontainerSource},
+        resolved::{HostPermissions, ResolvedConfig, ResolvedDevcontainerSource},
     },
     devcontainer::lifecycle::LifecycleRunPath,
     docker::{
         client::DockerClient,
         container::ContainerInspect,
-        dotfiles::materialize_dotfile_skeletons,
         image::{
             LocalImagePresence, PullPolicy, ensure_image, image_container_tool_platform,
             local_image_presence,
@@ -132,7 +131,7 @@ async fn try_reuse_running_compose_container_before_image_prepare(
     };
 
     let resolution = compose_fast_path_resolution(&input);
-    let plan = prepare_compose_image_metadata(
+    let plan = Box::pin(prepare_compose_image_metadata(
         client,
         workspace,
         input.options.config_path.as_deref(),
@@ -140,7 +139,7 @@ async fn try_reuse_running_compose_container_before_image_prepare(
         input.plan.clone(),
         Some(&existing_image.reference),
         resolution,
-    )
+    ))
     .await?;
     let finalized = Box::pin(finalize_up_plan_mounts(
         client,
@@ -559,6 +558,32 @@ pub(super) async fn start_compose_project(
 ) -> Result<Startup> {
     let client = DockerClient::connect_from_env();
     let context = prepare_compose_startup_context(&client, &workspace, &mut plan, &options).await?;
+    if !options.reuse.rebuild {
+        let primary = context.existing_compose_containers.first();
+        if let Some(primary) = primary {
+            super::validate_existing_credentials(&workspace, primary, plan.config.host)?;
+        }
+        if !primary.is_some_and(|container| container.running) {
+            super::credentials::ensure_runtime_idle(&workspace).await?;
+        }
+    }
+    let credential_mounts = super::credentials::credential_mount_plan(
+        plan.config.host,
+        workspace.paths().runtime_dir(),
+    )?;
+    let service = context.compose_primary_service.as_ref();
+    let primary = compose_plan_source(&plan, "Missing Compose project", "Missing Compose source")?;
+    for key in credential_mounts.container_env().keys() {
+        anyhow::ensure!(
+            !service.is_some_and(|service| service.environment.contains_key(key))
+                && !context
+                    .endpoint_plan
+                    .services
+                    .get(&primary.compose.service)
+                    .is_some_and(|env| env.contains_key(key)),
+            "Environment variable {key} is reserved for host credential forwarding"
+        );
+    }
     if !options.reuse.rebuild && context.primary_service_changed() {
         bail!(existing::CONFIG_CHANGED_ERROR);
     }
@@ -675,9 +700,9 @@ async fn prepare_compose_startup_context(
     let (name_rewrite_plan, subnet_plan, endpoint_plan) = run_compose_isolation_preflight(
         client,
         workspace,
-        &project_name,
+        compose_service_validation,
         &active_user_config.model,
-        &plan.config.compose.clone_isolation,
+        &plan.config,
         &compose_capabilities,
         options.reuse.rebuild,
     )
@@ -701,8 +726,15 @@ async fn prepare_compose_startup_context(
         list_compose_project_containers(client, workspace.id(), &project_name).await?;
     let existing_compose_containers =
         list_compose_primary_containers(client, workspace.id(), &project_name, &service).await?;
-    let published_port_planning_enabled = plan.config.compose.published_ports.automatic_relocation
-        || !published_port_mappings.is_empty();
+    let published_port_planning_enabled = !published_port_mappings.is_empty()
+        || (plan.config.compose.published_ports.automatic_relocation
+            && published_port_policy_input
+                .port_entries
+                .iter()
+                .any(|entry| {
+                    entry.eligibility
+                        == crate::runtime::compose_ports::ComposePortEligibility::EligibleFixedTcp
+                }));
     let (existing_project_published_ports, external_host_reservations) =
         list_compose_published_port_reservations(
             client,
@@ -788,9 +820,9 @@ async fn list_compose_published_port_reservations(
 async fn run_compose_isolation_preflight(
     client: &DockerClient,
     workspace: &Workspace,
-    project_name: &str,
+    validation: ComposeServiceValidation<'_>,
     model: &ComposeConfigModel,
-    clone_isolation: &ResolvedComposeCloneIsolation,
+    config: &ResolvedConfig,
     compose_capabilities: &ComposeCliCapabilities,
     rebuild: bool,
 ) -> Result<(
@@ -798,24 +830,25 @@ async fn run_compose_isolation_preflight(
     ComposeIsolationSubnetPlan,
     ComposeIsolationEndpointPlan,
 )> {
+    let project_name = validation.project_name;
+    let clone_isolation = &config.compose.clone_isolation;
     let scan = scan_compose_isolation(model, project_name);
-    if scan.is_empty() && (!clone_isolation.enabled || clone_isolation.endpoints.is_empty()) {
-        return Ok((
-            ComposeIsolationNameRewritePlan::default(),
-            ComposeIsolationSubnetPlan::default(),
-            ComposeIsolationEndpointPlan::default(),
-        ));
-    }
-
     let name_rewrite_plan =
         plan_compose_isolation_name_rewrites(&ComposeIsolationNameRewritePlanInput {
             model,
             scan: &scan,
             workspace_id: workspace.id(),
-            enabled: clone_isolation.enabled,
             rewrite_container_names: clone_isolation.names.rewrite_container_names,
             rewrite_resource_names: clone_isolation.names.rewrite_resource_names,
         });
+    validate_primary_mount_isolation(model, validation, &name_rewrite_plan, config.host)?;
+    if scan.is_empty() && clone_isolation.endpoints.is_empty() {
+        return Ok((
+            name_rewrite_plan,
+            ComposeIsolationSubnetPlan::default(),
+            ComposeIsolationEndpointPlan::default(),
+        ));
+    }
     if name_rewrite_plan.requires_reference_list_override_tag()
         && let Err(error) = compose_capabilities.ensure_compose_override_tag_for(
             "Compose clone isolation container-reference list rewrite",
@@ -846,9 +879,8 @@ async fn run_compose_isolation_preflight(
         scan: &name_effective_scan,
         daemon: &daemon,
         state: &persisted_subnets,
-        enabled: clone_isolation.enabled,
         relocation: clone_isolation.networks.relocation,
-        subnet_pool: clone_isolation.networks.subnet_pool.as_deref(),
+        subnet_pool: clone_isolation.networks.subnet_pool,
         subnet_prefix: clone_isolation.networks.subnet_prefix,
         rebuild,
     };
@@ -856,19 +888,15 @@ async fn run_compose_isolation_preflight(
     if !subnet_plan.allocations.is_empty() {
         compose_capabilities.ensure_compose_override_tag()?;
     }
-    let endpoint_declarations = if clone_isolation.enabled {
-        clone_isolation
-            .endpoints
-            .iter()
-            .map(|endpoint| ComposeIsolationEndpointDeclaration {
-                service: endpoint.service.clone(),
-                env: endpoint.env.clone(),
-                value: endpoint.value.clone(),
-            })
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
+    let endpoint_declarations = clone_isolation
+        .endpoints
+        .iter()
+        .map(|endpoint| ComposeIsolationEndpointDeclaration {
+            service: endpoint.service.clone(),
+            env: endpoint.env.clone(),
+            value: endpoint.value.clone(),
+        })
+        .collect::<Vec<_>>();
     let (endpoint_plan, endpoint_findings) = plan_compose_isolation_endpoints(
         model,
         &name_effective_scan,
@@ -1124,7 +1152,7 @@ async fn finalize_compose_start_plan(
     if lookup_image.is_none() && !context.primary_service_has_build {
         ensure_image(client, &plan.base_image, PullPolicy::Missing).await?;
     }
-    plan = prepare_compose_image_metadata(
+    plan = Box::pin(prepare_compose_image_metadata(
         client,
         workspace,
         options.config_path.as_deref(),
@@ -1136,7 +1164,7 @@ async fn finalize_compose_start_plan(
             options.build.update_features,
             options.config.skip_global_config,
         ),
-    )
+    ))
     .await?;
     let finalized = Box::pin(finalize_up_plan_mounts(
         client,
@@ -1168,7 +1196,7 @@ async fn finalize_compose_start_plan(
     }
     let published_port_plan = finalized.compose_published_port_plan;
     let published_port_override = finalized.compose_published_port_override;
-    handle_compose_published_port_relocations(context, &plan, &published_port_plan)?;
+    handle_compose_published_port_relocations(context, &published_port_plan)?;
     if !plan_requires_final_image_layer(&plan) {
         plan.image.clone_from(&plan.base_image);
     }
@@ -1210,12 +1238,11 @@ async fn finalize_compose_start_plan(
 
 fn handle_compose_published_port_relocations(
     context: &ComposeStartupContext,
-    plan: &UpPlan,
     published_port_plan: &ComposePublishedPortPlan,
 ) -> Result<()> {
     if compose_published_port_plan_has_relocations(published_port_plan) {
         context.compose_capabilities.ensure_compose_override_tag()?;
-        warn_on_compose_published_port_relocations(plan, published_port_plan);
+        warn_on_compose_published_port_relocations(published_port_plan);
     }
     Ok(())
 }
@@ -1336,6 +1363,10 @@ async fn start_finalized_compose_project(
     {
         prepare_finalized_compose_image(&client, &options, &plan).await?;
     }
+    if !run_options.should_reuse {
+        super::credentials::prepare_credentials_before_start(&client, &workspace, plan.config.host)
+            .await?;
+    }
     remove_stale_compose_isolation_networks(&client, &context.subnet_plan).await?;
     if compose_start_requires_generated_override(&run_options) {
         write_finalized_generated_compose_override(
@@ -1415,7 +1446,7 @@ async fn remove_stale_compose_isolation_networks(
 async fn start_new_compose_container(
     input: ComposeNewStartInput<'_>,
 ) -> Result<(UpOutcome, state::WorkspaceState)> {
-    materialize_dotfile_skeletons(&input.plan.dotfile_skeletons)?;
+    crate::up::mounts::materialize_mounts(input.plan)?;
     input
         .context
         .cli
@@ -1543,7 +1574,13 @@ async fn try_start_reusable_compose_container(
             Ok(Some((outcome, LifecycleRunPath::Running, state)))
         }
         ExistingContainerDecision::StartStopped { id, name } => {
-            materialize_dotfile_skeletons(&plan.dotfile_skeletons)?;
+            super::credentials::prepare_credentials_before_start(
+                client,
+                workspace,
+                plan.config.host,
+            )
+            .await?;
+            crate::up::mounts::materialize_mounts(plan)?;
             context
                 .cli
                 .up(
@@ -1598,6 +1635,52 @@ const fn compose_startup_diagnostics<'a>(
         planning_active: plan.config.compose.published_ports.automatic_relocation
             || !published_port_plan.entries.is_empty(),
     }
+}
+
+fn validate_primary_mount_isolation(
+    model: &ComposeConfigModel,
+    validation: ComposeServiceValidation<'_>,
+    rewrites: &ComposeIsolationNameRewritePlan,
+    host: HostPermissions,
+) -> Result<()> {
+    if !host.github_cli
+        && host.git_https == crate::config::types::GitHttpsMode::Off
+        && host.ssh_agent == crate::config::types::SshAgentMode::Off
+    {
+        return Ok(());
+    }
+    let primary = validation.primary_service;
+    let fixed_name = model
+        .service(primary)
+        .and_then(|service| service.container_name.as_deref());
+    let rewritten_name = rewrites
+        .services
+        .iter()
+        .find(|rewrite| rewrite.service == primary)
+        .map(|rewrite| rewrite.rewritten_name.as_str());
+    let generated_name = format!("{}-{primary}-1", validation.project_name);
+    for (name, service) in model.services().filter(|(name, _)| *name != primary) {
+        for source in &service.volumes_from {
+            let source = source
+                .strip_suffix(":ro")
+                .or_else(|| source.strip_suffix(":rw"))
+                .unwrap_or(source);
+            let inherits = source.strip_prefix("container:").map_or_else(
+                || source == primary,
+                |container| {
+                    Some(container) == fixed_name
+                        || Some(container) == rewritten_name
+                        || container == generated_name
+                },
+            );
+            if inherits {
+                bail!(
+                    "Compose service '{name}' cannot inherit the primary service '{primary}' via volumes_from while host credential forwarding is enabled"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn validate_compose_canonical_model(plan: &UpPlan) -> Result<()> {

@@ -12,3 +12,14 @@ PATH               = "${containerEnv:PATH}:/extra"
 [[hooks.after_post_start]]
 command = "test \"$DECUNE_REMOTE_ONLY\" = remote && printf '%s' \"$DECUNE_REMOTE_ONLY\" >/tmp/decune-hook-remote-env"
 where   = "container"
+
+[[hooks.after_post_start]]
+command = [
+  "/bin/sh",
+  "-c",
+  'printf "<%s>" "$@" > /tmp/decune-hook-args',
+  "hook",
+  "z",
+  "two words",
+  "a",
+]

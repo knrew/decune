@@ -6,19 +6,10 @@ use toml::Value;
 use crate::devcontainer::lifecycle::LayerLifecycleDefinition;
 
 use crate::config::{
-    path::ConfigPathOrigin,
-    schema::{
-        RawAutoPortsConfig, RawComposeCloneIsolationConfig, RawComposeCloneIsolationEndpointConfig,
-        RawComposeCloneIsolationNamesConfig, RawComposeCloneIsolationNetworksConfig,
-        RawComposeConfig, RawComposePublishedPortMappingConfig, RawComposePublishedPortsConfig,
-        RawContainerCliConfig, RawContainerConfig, RawCredentialsConfig, RawDecuneConfig,
-        RawDotfileConfig, RawFeatureConfig, RawGitCredentialsConfig, RawGithubCredentialsConfig,
-        RawHookConfig, RawHooksConfig, RawMountConfig, RawPortConfig, RawPortProtocol,
-    },
-    types::{
-        Command, DEFAULT_PORT_HOST_IP, DotfileConflict, GitHttpsMode, GithubCredentialsMode,
-        HookLocation, MountCreate, MountType, OnAutoForward, PortProtocol, SshAgentMode,
-    },
+    path::TargetOrigin,
+    resolved::HostPermissions,
+    schema::Setting,
+    types::{AutoForwardMode, Command, DotfileConflict, HookLocation, OnAutoForward, PortProtocol},
 };
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -33,96 +24,29 @@ pub(crate) struct ConfigMergeInput {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct ConfigLayer {
-    pub(crate) shell: Option<String>,
+    pub(crate) shell: Option<Setting<String>>,
     pub(crate) features: Vec<LayerFeature>,
     pub(crate) dotfiles: Vec<LayerDotfile>,
     pub(crate) mounts: Vec<LayerMount>,
-    pub(crate) ports: Vec<LayerPort>,
+    pub(crate) ports: Vec<LayerManualPort>,
     pub(crate) forward_ports: Vec<LayerForwardPort>,
     pub(crate) auto_ports: Option<LayerAutoPorts>,
     pub(crate) compose: LayerCompose,
-    pub(crate) container: LayerContainer,
+    pub(crate) container_cli: Option<bool>,
     pub(crate) devcontainer: Option<LayerDevcontainerMetadata>,
-    pub(crate) credentials: LayerCredentials,
+    pub(crate) host: Option<HostPermissions>,
     pub(crate) hooks: LayerHooks,
 }
 
 impl ConfigLayer {
-    #[cfg(test)]
-    pub(crate) fn from_raw_decune(raw: RawDecuneConfig) -> Self {
-        Self::from_raw_decune_with_origin(raw, ConfigPathOrigin::Project)
-    }
-
-    pub(crate) fn from_raw_decune_with_origin(
-        raw: RawDecuneConfig,
-        origin: ConfigPathOrigin,
-    ) -> Self {
-        let devcontainer = if raw.container_env.is_empty() && raw.remote_env.is_empty() {
-            None
-        } else {
-            Some(LayerDevcontainerMetadata {
-                container_env: raw.container_env,
-                remote_env: raw.remote_env,
-                ..LayerDevcontainerMetadata::default()
-            })
-        };
-
-        Self {
-            shell: raw.shell,
-            features: raw
-                .features
-                .into_iter()
-                .map(|(id, feature)| LayerFeature::from_raw(id, feature))
-                .collect(),
-            dotfiles: raw
-                .dotfiles
-                .into_iter()
-                .map(|dotfile| LayerDotfile::from_raw(dotfile, origin))
-                .collect(),
-            mounts: raw
-                .mounts
-                .into_iter()
-                .map(|mount| LayerMount::from_raw(mount, origin))
-                .collect(),
-            ports: raw
-                .ports
-                .entries
-                .into_iter()
-                .map(LayerPort::from_raw)
-                .collect(),
-            forward_ports: Vec::new(),
-            auto_ports: raw.ports.auto.map(LayerAutoPorts::from_raw),
-            compose: LayerCompose::from_raw(&raw.compose),
-            container: LayerContainer::from_raw(&raw.container),
-            devcontainer,
-            credentials: LayerCredentials::from_raw(raw.credentials),
-            hooks: LayerHooks::from_raw(raw.hooks),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct LayerContainer {
-    pub(crate) cli: LayerContainerCli,
-}
-
-impl LayerContainer {
-    const fn from_raw(raw: &RawContainerConfig) -> Self {
-        Self {
-            cli: LayerContainerCli::from_raw(&raw.cli),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct LayerContainerCli {
-    pub(crate) enabled: Option<bool>,
-}
-
-impl LayerContainerCli {
-    const fn from_raw(raw: &RawContainerCliConfig) -> Self {
-        Self {
-            enabled: raw.enabled,
+    pub(crate) fn compose_primary(&self) -> Option<&str> {
+        match self
+            .devcontainer
+            .as_ref()
+            .and_then(|metadata| metadata.source.as_ref())
+        {
+            Some(LayerDevcontainerSource::Compose(compose)) => Some(compose.service.as_str()),
+            _ => None,
         }
     }
 }
@@ -133,142 +57,33 @@ pub(crate) struct LayerCompose {
     pub(crate) clone_isolation: Box<LayerComposeCloneIsolation>,
 }
 
-impl LayerCompose {
-    fn from_raw(raw: &RawComposeConfig) -> Self {
-        Self {
-            published_ports: raw
-                .published_ports
-                .as_ref()
-                .map_or_default(LayerComposePublishedPorts::from_raw),
-            clone_isolation: Box::new(
-                raw.clone_isolation
-                    .as_ref()
-                    .map_or_default(LayerComposeCloneIsolation::from_raw),
-            ),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct LayerComposeCloneIsolation {
-    pub(crate) enabled: Option<bool>,
-    pub(crate) networks: LayerComposeCloneIsolationNetworks,
-    pub(crate) names: LayerComposeCloneIsolationNames,
-    pub(crate) endpoints: Vec<LayerComposeCloneIsolationEndpoint>,
-}
-
-impl LayerComposeCloneIsolation {
-    fn from_raw(raw: &RawComposeCloneIsolationConfig) -> Self {
-        Self {
-            enabled: raw.enabled,
-            networks: raw
-                .networks
-                .as_ref()
-                .map_or_default(LayerComposeCloneIsolationNetworks::from_raw),
-            names: raw
-                .names
-                .as_ref()
-                .map_or_default(LayerComposeCloneIsolationNames::from_raw),
-            endpoints: raw
-                .endpoints
-                .iter()
-                .map(LayerComposeCloneIsolationEndpoint::from_raw)
-                .collect(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct LayerComposeCloneIsolationNetworks {
-    pub(crate) relocation: Option<bool>,
-    pub(crate) subnet_pool: Option<String>,
+    pub(crate) subnet_pool: Option<crate::runtime::compose_isolation::Ipv4Cidr>,
     pub(crate) subnet_prefix: Option<u8>,
-}
-
-impl LayerComposeCloneIsolationNetworks {
-    fn from_raw(raw: &RawComposeCloneIsolationNetworksConfig) -> Self {
-        Self {
-            relocation: raw.relocation,
-            subnet_pool: raw.subnet_pool.clone(),
-            subnet_prefix: raw.subnet_prefix,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct LayerComposeCloneIsolationNames {
+    pub(crate) relocate_subnets: bool,
     pub(crate) rewrite_container_names: Option<bool>,
     pub(crate) rewrite_resource_names: Option<bool>,
-}
-
-impl LayerComposeCloneIsolationNames {
-    const fn from_raw(raw: &RawComposeCloneIsolationNamesConfig) -> Self {
-        Self {
-            rewrite_container_names: raw.rewrite_container_names,
-            rewrite_resource_names: raw.rewrite_resource_names,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LayerComposeCloneIsolationEndpoint {
-    pub(crate) service: String,
-    pub(crate) env: String,
-    pub(crate) value: String,
-}
-
-impl LayerComposeCloneIsolationEndpoint {
-    fn from_raw(raw: &RawComposeCloneIsolationEndpointConfig) -> Self {
-        Self {
-            service: raw.service.clone(),
-            env: raw.env.clone(),
-            value: raw.value.clone(),
-        }
-    }
+    pub(crate) endpoints: Vec<super::resolved::ResolvedComposeCloneIsolationEndpoint>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct LayerComposePublishedPorts {
     pub(crate) automatic_relocation: Option<bool>,
-    pub(crate) warn_on_relocation: Option<bool>,
     pub(crate) mappings: Vec<LayerComposePublishedPortMapping>,
-}
-
-impl LayerComposePublishedPorts {
-    fn from_raw(raw: &RawComposePublishedPortsConfig) -> Self {
-        Self {
-            automatic_relocation: raw.automatic_relocation,
-            warn_on_relocation: raw.warn_on_relocation,
-            mappings: raw
-                .mappings
-                .iter()
-                .map(LayerComposePublishedPortMapping::from_raw)
-                .collect(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LayerComposePublishedPortMapping {
-    pub(crate) enabled: bool,
     pub(crate) service: String,
     pub(crate) target: u16,
-    pub(crate) protocol: PortProtocol,
-    pub(crate) host: Option<u16>,
-    pub(crate) host_ip: Option<String>,
+    pub(crate) assignment: Option<LayerPublishedPortAssignment>,
 }
 
-impl LayerComposePublishedPortMapping {
-    fn from_raw(raw: &RawComposePublishedPortMappingConfig) -> Self {
-        Self {
-            enabled: raw.enabled.unwrap_or(true),
-            service: raw.service.clone(),
-            target: raw.target,
-            protocol: raw.protocol.unwrap_or(RawPortProtocol::Tcp).into(),
-            host: raw.host,
-            host_ip: raw.host_ip.clone(),
-        }
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LayerPublishedPortAssignment {
+    pub(crate) host: u16,
+    pub(crate) host_ip: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -290,16 +105,6 @@ impl LayerFeature {
             options: BTreeMap::new(),
         }
     }
-
-    fn from_raw(id: String, raw: RawFeatureConfig) -> Self {
-        let canonical_id = canonical_feature_id(&id);
-        Self {
-            id,
-            canonical_id,
-            enabled: raw.enabled.unwrap_or(true),
-            options: raw.options,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -309,52 +114,29 @@ pub(crate) struct LayerDotfile {
     pub(crate) read_only: bool,
     pub(crate) resolve_symlink: bool,
     pub(crate) on_conflict: DotfileConflict,
-    pub(crate) origin: ConfigPathOrigin,
-}
-
-impl LayerDotfile {
-    fn from_raw(raw: RawDotfileConfig, origin: ConfigPathOrigin) -> Self {
-        Self {
-            source: raw.source.filter(|_| raw.enabled.unwrap_or(true)),
-            target: raw.target,
-            read_only: raw.read_only.unwrap_or(true),
-            resolve_symlink: raw.resolve_symlink.unwrap_or(true),
-            on_conflict: raw.on_conflict.map_or_default(Into::into),
-            origin,
-        }
-    }
+    pub(crate) origin: TargetOrigin,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LayerMount {
-    pub(crate) enabled: bool,
-    pub(crate) source: Option<String>,
     pub(crate) target: String,
-    pub(crate) mount_type: Option<MountType>,
+    pub(crate) origin: TargetOrigin,
+    pub(crate) kind: Option<MountSource>,
     pub(crate) read_only: bool,
-    pub(crate) resolve_symlink: bool,
-    pub(crate) create: Option<MountCreate>,
-    pub(crate) origin: ConfigPathOrigin,
 }
 
-impl LayerMount {
-    fn from_raw(raw: RawMountConfig, origin: ConfigPathOrigin) -> Self {
-        Self {
-            enabled: raw.enabled.unwrap_or(true),
-            source: raw.source,
-            target: raw.target,
-            mount_type: raw.mount_type.map(Into::into),
-            read_only: raw.read_only.unwrap_or(false),
-            resolve_symlink: raw.resolve_symlink.unwrap_or(true),
-            create: raw.create.map(Into::into),
-            origin,
-        }
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MountSource {
+    Bind {
+        source: String,
+        create_dir: bool,
+        resolve_symlink: bool,
+    },
+    Volume(Option<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LayerPort {
-    pub(crate) enabled: bool,
     pub(crate) service: Option<String>,
     pub(crate) container: u16,
     pub(crate) host: Option<u16>,
@@ -364,21 +146,17 @@ pub(crate) struct LayerPort {
     pub(crate) label: Option<String>,
 }
 
-impl LayerPort {
-    fn from_raw(raw: RawPortConfig) -> Self {
-        Self {
-            enabled: raw.enabled.unwrap_or(true),
-            service: raw.service,
-            container: raw.container,
-            host: raw.host,
-            host_ip: raw
-                .host_ip
-                .unwrap_or_else(|| DEFAULT_PORT_HOST_IP.to_owned()),
-            protocol: raw.protocol.unwrap_or(RawPortProtocol::Tcp).into(),
-            require_local: raw.require_local.unwrap_or(false),
-            label: raw.label,
-        }
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LayerManualPort {
+    Add(LayerPort),
+    Remove(LayerPortIdentity),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct LayerPortIdentity {
+    pub(crate) service: Option<String>,
+    pub(crate) container: u16,
+    pub(crate) host_ip: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -389,23 +167,10 @@ pub(crate) struct LayerForwardPort {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct LayerAutoPorts {
-    pub(crate) enabled: Option<bool>,
+    pub(crate) mode: Option<AutoForwardMode>,
     pub(crate) min: Option<u16>,
     pub(crate) max: Option<u16>,
     pub(crate) ignore: Option<Vec<u16>>,
-    pub(crate) on_auto_forward: Option<OnAutoForward>,
-}
-
-impl LayerAutoPorts {
-    fn from_raw(raw: RawAutoPortsConfig) -> Self {
-        Self {
-            enabled: raw.enabled,
-            min: raw.min,
-            max: raw.max,
-            ignore: raw.ignore,
-            on_auto_forward: raw.on_auto_forward.map(Into::into),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -459,7 +224,8 @@ pub(crate) struct LayerDevcontainerCompose {
     pub(crate) run_services: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum LayerShutdownAction {
     None,
     StopContainer,
@@ -506,59 +272,6 @@ pub(crate) enum LayerRunArg {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct LayerCredentials {
-    pub(crate) git: LayerGitCredentials,
-    pub(crate) github: LayerGithubCredentials,
-}
-
-impl LayerCredentials {
-    fn from_raw(raw: RawCredentialsConfig) -> Self {
-        Self {
-            git: raw.git.map_or_default(LayerGitCredentials::from_raw),
-            github: raw.github.map_or_default(LayerGithubCredentials::from_raw),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct LayerGitCredentials {
-    pub(crate) enabled: Option<bool>,
-    pub(crate) copy_user: Option<bool>,
-    pub(crate) copy_global_config: Option<bool>,
-    pub(crate) https: Option<GitHttpsMode>,
-    pub(crate) ssh_agent: Option<SshAgentMode>,
-}
-
-impl LayerGitCredentials {
-    fn from_raw(raw: RawGitCredentialsConfig) -> Self {
-        Self {
-            enabled: raw.enabled,
-            copy_user: raw.copy_user,
-            copy_global_config: raw.copy_global_config,
-            https: raw.https.map(Into::into),
-            ssh_agent: raw.ssh_agent.map(Into::into),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct LayerGithubCredentials {
-    pub(crate) enabled: Option<bool>,
-    pub(crate) mode: Option<GithubCredentialsMode>,
-    pub(crate) install_feature_if_missing: Option<bool>,
-}
-
-impl LayerGithubCredentials {
-    fn from_raw(raw: RawGithubCredentialsConfig) -> Self {
-        Self {
-            enabled: raw.enabled,
-            mode: raw.mode.map(Into::into),
-            install_feature_if_missing: raw.install_feature_if_missing,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct LayerHooks {
     pub(crate) before_initialize: Vec<LayerHook>,
     pub(crate) after_initialize: Vec<LayerHook>,
@@ -575,71 +288,6 @@ pub(crate) struct LayerHooks {
 }
 
 impl LayerHooks {
-    fn from_raw(raw: RawHooksConfig) -> Self {
-        Self {
-            before_initialize: raw
-                .before_initialize
-                .into_iter()
-                .map(LayerHook::from_raw)
-                .collect(),
-            after_initialize: raw
-                .after_initialize
-                .into_iter()
-                .map(LayerHook::from_raw)
-                .collect(),
-            before_on_create: raw
-                .before_on_create
-                .into_iter()
-                .map(LayerHook::from_raw)
-                .collect(),
-            after_on_create: raw
-                .after_on_create
-                .into_iter()
-                .map(LayerHook::from_raw)
-                .collect(),
-            before_update_content: raw
-                .before_update_content
-                .into_iter()
-                .map(LayerHook::from_raw)
-                .collect(),
-            after_update_content: raw
-                .after_update_content
-                .into_iter()
-                .map(LayerHook::from_raw)
-                .collect(),
-            before_post_create: raw
-                .before_post_create
-                .into_iter()
-                .map(LayerHook::from_raw)
-                .collect(),
-            after_post_create: raw
-                .after_post_create
-                .into_iter()
-                .map(LayerHook::from_raw)
-                .collect(),
-            before_post_start: raw
-                .before_post_start
-                .into_iter()
-                .map(LayerHook::from_raw)
-                .collect(),
-            after_post_start: raw
-                .after_post_start
-                .into_iter()
-                .map(LayerHook::from_raw)
-                .collect(),
-            before_post_attach: raw
-                .before_post_attach
-                .into_iter()
-                .map(LayerHook::from_raw)
-                .collect(),
-            after_post_attach: raw
-                .after_post_attach
-                .into_iter()
-                .map(LayerHook::from_raw)
-                .collect(),
-        }
-    }
-
     pub(crate) fn append(&mut self, other: Self) {
         self.before_initialize.extend(other.before_initialize);
         self.after_initialize.extend(other.after_initialize);
@@ -657,33 +305,26 @@ impl LayerHooks {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct LayerHook {
     pub(crate) command: Command,
+    #[serde(rename = "where")]
     pub(crate) location: Option<HookLocation>,
     pub(crate) user: Option<String>,
-    pub(crate) shell: bool,
     pub(crate) workdir: Option<String>,
-}
-
-impl LayerHook {
-    fn from_raw(raw: RawHookConfig) -> Self {
-        let command = Command::from(raw.command);
-        let shell = raw.shell.unwrap_or(matches!(command, Command::Shell(_)));
-
-        Self {
-            command,
-            location: raw.location.map(Into::into),
-            user: raw.user,
-            shell,
-            workdir: raw.workdir,
-        }
-    }
 }
 
 pub(crate) fn canonical_feature_id(id: &str) -> String {
     if id.starts_with("./") {
-        return id.to_owned();
+        return format!(
+            "./{}",
+            std::path::Path::new(id)
+                .components()
+                .skip(1)
+                .collect::<std::path::PathBuf>()
+                .display()
+        );
     }
 
     let without_digest = id.split_once('@').map_or(id, |(base, _)| base);

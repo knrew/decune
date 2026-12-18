@@ -11,7 +11,6 @@ use crate::{
         build::build_hash_input,
         client::DockerClient,
         image::{LocalImagePresence, local_image_presence},
-        mounts::DockerMountSpec,
         ports::{HostPortReservation, resolve_forward_ports_with_host_reservations},
         resource::DockerResources,
         user::{
@@ -73,6 +72,7 @@ pub(super) async fn finalize_mounts_and_resources_for_plan(
         &mut plan,
         effective_users.remote_user.user.clone(),
         remote_home,
+        &options,
     )?;
     plan.forward_ports = match options.forwarding {
         ForwardingResolution::Resolve => {
@@ -90,7 +90,7 @@ pub(super) async fn finalize_mounts_and_resources_for_plan(
     let hash_input = finalized_config_hash_input(
         workspace,
         &plan,
-        &runtime_mounts.mount_plan.mounts,
+        &runtime_mounts.mount_plan,
         &options,
         startup_command,
         &compose_published_port_override,
@@ -130,6 +130,7 @@ pub(super) async fn finalize_mounts_and_resources_for_plan(
     }
     plan.workspace_folder = runtime_mounts.workspace_folder;
     plan.mounts = runtime_mounts.mount_plan.mounts;
+    plan.bind_source_dirs = runtime_mounts.mount_plan.bind_source_dirs;
     plan.dotfile_skeletons = runtime_mounts.mount_plan.dotfile_skeletons;
 
     Ok(FinalizeMountsAndResourcesResult {
@@ -195,12 +196,12 @@ fn finalized_runtime_mounts(
     plan: &mut UpPlan,
     remote_user_name: String,
     remote_user_home: Option<String>,
+    options: &FinalizeUpPlanMountsOptions<'_>,
 ) -> Result<FinalizedRuntimeMounts> {
     let workspace_location = resolve_workspace_location(
         workspace,
         &plan.config,
         WorkspaceLocationValidation::RuntimeResolved,
-        MountResolution::Resolve,
         |workspace_folder| {
             mount_variable_context(
                 workspace,
@@ -229,6 +230,9 @@ fn finalized_runtime_mounts(
         &mount_variables,
         MountResolution::Resolve,
         workspace.paths().state_dir(),
+        options
+            .compose_primary_service
+            .map_or(&[], |service| service.volumes.as_slice()),
     )?;
 
     Ok(FinalizedRuntimeMounts {
@@ -260,7 +264,7 @@ fn compose_published_port_reservation_host_ip(endpoint: &ComposePublishedPortEnd
 fn finalized_config_hash_input<'a>(
     workspace: &Workspace,
     plan: &'a UpPlan,
-    mounts: &[DockerMountSpec],
+    mount_plan: &WorkspaceMountPlan,
     options: &FinalizeUpPlanMountsOptions<'_>,
     startup_command: Option<StartupCommandHashInput>,
     compose_published_port_override: &ComposePublishedPortOverride,
@@ -293,13 +297,16 @@ fn finalized_config_hash_input<'a>(
             options.update_features,
         )?,
     };
-    hash_input.resolved_mounts = crate::up::mount_hash_inputs(mounts);
+    hash_input.resolved_mounts = crate::up::mount_hash_inputs(&mount_plan.mounts);
+    hash_input
+        .resolved_dotfiles
+        .clone_from(&mount_plan.dotfile_hash_inputs);
     hash_input.startup_command = startup_command;
     if let Some(compose_project) = &plan.compose_project {
         hash_input.compose_generated_override = compose_generated_override_hash_input(
             &compose_project.generated_override_path(),
             plan,
-            mounts,
+            &mount_plan.mounts,
             hash_input.startup_command.as_ref(),
             compose_published_port_override,
         );
@@ -418,6 +425,12 @@ pub(super) async fn resolve_users_and_home(
     } else {
         resolve_effective_users_from_image(client, image, input).await?
     };
+    if let Some(container) = options.existing_container
+        && let Some(saved) = existing::recorded_user(workspace, container)?
+        && saved.name == users.remote_user.user
+    {
+        return Ok((users, saved.home));
+    }
     let remote = resolve_remote_user_from_image(client, image, &users).await?;
     if remote.home.is_none()
         && is_numeric_user_identity(&users.remote_user.user)

@@ -2,22 +2,14 @@
 use_global_config = false
 version           = 1
 
-# Credential forwarding is enabled by default independently of global config loading.
-[credentials.git]
-enabled = false
+[compose]
+relocate_ports          = true
+rewrite_container_names = true
+rewrite_resource_names  = true
 
-[credentials.github]
-enabled = false
-
-[compose.clone_isolation]
-enabled = true
-
-[compose.clone_isolation.networks]
-relocation = true
+[compose.subnets]
 # Keep the pool disjoint from the original 10.223.0.0/24 subnet so stale endpoint detection always exercises relocation.
-subnet_pool = "10.0.0.0/9"
+pool = "10.0.0.0/9"
 
-[[compose.clone_isolation.endpoints]]
-env     = "AGENT_ENDPOINT"
-service = "app"
-value   = "http://${decune.network.appnet.gateway}:9000"
+[compose.subnets.endpoints.app]
+AGENT_ENDPOINT = "http://${decune.network.appnet.gateway}:9000"

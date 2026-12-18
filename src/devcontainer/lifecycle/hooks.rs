@@ -82,7 +82,7 @@ fn run_host_hook(workspace_root: &Path, stage: HookStage, hook: &ResolvedHook) -
         );
     }
 
-    let argv = hook_command_argv(&hook.command, hook.shell);
+    let argv = hook_command_argv(&hook.command);
     let workdir = host_hook_workdir(workspace_root, hook);
     run_host_process(stage.property_name(), &argv, &workdir)
 }
@@ -92,7 +92,7 @@ async fn run_container_hook(
     stage: HookStage,
     hook: &ResolvedHook,
 ) -> Result<()> {
-    let argv = hook_command_argv(&hook.command, hook.shell);
+    let argv = hook_command_argv(&hook.command);
     let user = hook_user(&context.remote_user, hook);
     let workdir = hook
         .workdir
@@ -139,7 +139,6 @@ mod tests {
             command: Command::Shell("true".to_owned()),
             location: None,
             user: None,
-            shell: true,
             workdir: None,
         };
         let relative_hook = ResolvedHook {

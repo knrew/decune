@@ -1929,6 +1929,8 @@ mod tests {
 
     fn workspace_state() -> WorkspaceState {
         WorkspaceState {
+            host: None,
+            ssh_agent_identity: None,
             version: 1,
             workspace: HOST_PATH.to_owned(),
             mode: WorkspaceModeSnapshot::Compose,

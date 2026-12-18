@@ -1,6 +1,4 @@
 version = 1
 
-[[mounts]]
-source = "decune-__ID__-config"
-target = "/config"
-type   = "volume"
+[mounts]
+"/config" = {volume = "decune-__ID__-config"}

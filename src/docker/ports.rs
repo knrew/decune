@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 
 use crate::config::{
     resolved::{ResolvedAutoPorts, ResolvedPort, ResolvedPortAttributes, ResolvedPublishPort},
-    types::{DEFAULT_PORT_HOST_IP, OnAutoForward, PortProtocol},
+    types::{AutoForwardMode, DEFAULT_PORT_HOST_IP, OnAutoForward, PortProtocol},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,7 +179,7 @@ where
     let other_ports_attributes = input.other_ports_attributes;
     let additional_host_reservations = input.additional_host_reservations;
 
-    if !auto_ports.enabled {
+    if auto_ports.mode == AutoForwardMode::Off {
         return Ok(Vec::new());
     }
 
@@ -202,7 +202,7 @@ where
     detected_ports.dedup();
     for container in detected_ports {
         if container < auto_ports.min
-            || container >= auto_ports.max
+            || container > auto_ports.max
             || ignored.contains(&container)
             || manual_containers.contains(&container)
             || published_tcp_containers.contains(&container)
@@ -215,13 +215,12 @@ where
             .or(other_ports_attributes);
         let on_auto_forward = attributes
             .and_then(|attributes| attributes.on_auto_forward)
-            .unwrap_or(auto_ports.on_auto_forward);
+            .unwrap_or_else(|| auto_ports.mode.default_action());
         if on_auto_forward == OnAutoForward::Ignore {
             continue;
         }
 
         let port = ResolvedPort {
-            enabled: true,
             service: None,
             container,
             host: Some(container),
@@ -559,11 +558,10 @@ mod tests {
     #[test]
     fn auto_forward_excludes_ignored_manual_published_and_attribute_ignored_ports() {
         let auto = ResolvedAutoPorts {
-            enabled: true,
+            mode: AutoForwardMode::Notify,
             min: 2000,
             max: 7000,
             ignore: vec![3001],
-            on_auto_forward: OnAutoForward::Notify,
         };
         let manual = vec![forward_port(3002, 3002)];
         let publish = vec![ResolvedPublishPort {
@@ -598,18 +596,63 @@ mod tests {
                 .into_iter()
                 .map(|port| port.port.container)
                 .collect::<Vec<_>>(),
-            vec![2000, 6999]
+            vec![2000, 6999, 7000]
         );
+    }
+
+    #[test]
+    fn auto_forward_modes_respect_the_inclusive_range_and_explicit_actions() {
+        let attributes = BTreeMap::from([(
+            u16::MAX.to_string(),
+            ResolvedPortAttributes {
+                on_auto_forward: Some(OnAutoForward::Silent),
+                ..Default::default()
+            },
+        )]);
+        for (mode, attributes, expected) in [
+            (
+                AutoForwardMode::Notify,
+                BTreeMap::new(),
+                Some(OnAutoForward::Notify),
+            ),
+            (AutoForwardMode::Ignore, BTreeMap::new(), None),
+            (
+                AutoForwardMode::Ignore,
+                attributes.clone(),
+                Some(OnAutoForward::Silent),
+            ),
+            (AutoForwardMode::Off, attributes, None),
+        ] {
+            let ports = resolve_auto_forward_ports_with(
+                [65534, 65535],
+                &[],
+                &[],
+                &ResolvedAutoPorts {
+                    mode,
+                    min: u16::MAX,
+                    max: u16::MAX,
+                    ignore: Vec::new(),
+                },
+                &attributes,
+                None,
+                |_, _| Ok(true),
+            )
+            .unwrap();
+            assert_eq!(ports.len(), usize::from(expected.is_some()));
+            if let [port] = ports.as_slice() {
+                assert_eq!(port.port.container, u16::MAX);
+                assert_eq!(Some(port.on_auto_forward), expected);
+            }
+        }
     }
 
     #[test]
     fn auto_forward_excludes_only_tcp_published_ports() {
         let auto = ResolvedAutoPorts {
-            enabled: true,
+            mode: AutoForwardMode::Notify,
             min: 1024,
             max: 32768,
             ignore: Vec::new(),
-            on_auto_forward: OnAutoForward::Notify,
         };
         let publish = vec![
             ResolvedPublishPort {
@@ -649,11 +692,10 @@ mod tests {
     #[test]
     fn auto_forward_uses_attributes_and_falls_back_host_ports() {
         let auto = ResolvedAutoPorts {
-            enabled: true,
+            mode: AutoForwardMode::Notify,
             min: 1024,
             max: 32768,
             ignore: Vec::new(),
-            on_auto_forward: OnAutoForward::Notify,
         };
         let attributes = BTreeMap::from([(
             "4321".to_owned(),
@@ -686,11 +728,10 @@ mod tests {
     #[test]
     fn auto_forward_avoids_additional_host_reservations() {
         let auto = ResolvedAutoPorts {
-            enabled: true,
+            mode: AutoForwardMode::Notify,
             min: 1024,
             max: 32768,
             ignore: Vec::new(),
-            on_auto_forward: OnAutoForward::Notify,
         };
         let reservations = vec![HostPortReservation {
             host_ip: DEFAULT_PORT_HOST_IP.to_owned(),
@@ -719,11 +760,10 @@ mod tests {
     #[test]
     fn auto_forward_uses_wildcard_collision_for_additional_reservations() {
         let auto = ResolvedAutoPorts {
-            enabled: true,
+            mode: AutoForwardMode::Notify,
             min: 1024,
             max: 32768,
             ignore: Vec::new(),
-            on_auto_forward: OnAutoForward::Notify,
         };
         let reservations = vec![HostPortReservation {
             host_ip: "0.0.0.0".to_owned(),
@@ -751,11 +791,10 @@ mod tests {
     #[test]
     fn auto_forward_respects_other_ports_ignore_default() {
         let auto = ResolvedAutoPorts {
-            enabled: true,
+            mode: AutoForwardMode::Notify,
             min: 1024,
             max: 32768,
             ignore: Vec::new(),
-            on_auto_forward: OnAutoForward::Notify,
         };
         let other = ResolvedPortAttributes {
             label: None,
@@ -821,7 +860,6 @@ mod tests {
         require_local: bool,
     ) -> LayerPort {
         LayerPort {
-            enabled: true,
             service: None,
             container,
             host,

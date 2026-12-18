@@ -53,10 +53,12 @@ fn exec_context_state(
         remote_user_shell: remote_user.shell.clone(),
         shell_override: plan
             .config
+            .session
             .shell
             .as_deref()
             .and_then(crate::text::non_empty_trimmed)
             .map(str::to_owned),
+        shutdown_action: Some(plan.config.devcontainer.shutdown_action),
         config_changed: false,
         workspace_folder: plan.workspace_folder.clone(),
         user_env_probe: effective_user_env_probe(plan.config.devcontainer.user_env_probe).into(),
@@ -100,7 +102,7 @@ mod tests {
     fn exec_context_records_the_shell_context_of_the_up() {
         let mut plan = test_up_plan_with_image_source("alpine:3.20");
         plan.workspace_folder = "/workspaces/app".to_owned();
-        plan.config.shell = Some(" /opt/bin/project-shell ".to_owned());
+        plan.config.session.shell = Some(" /opt/bin/project-shell ".to_owned());
         plan.config.devcontainer.user_env_probe = Some(ResolvedUserEnvProbe::LoginShell);
         plan.config.devcontainer.remote_env =
             BTreeMap::from([("HOME_BIN".to_owned(), "${remoteUserHome}/bin".to_owned())]);

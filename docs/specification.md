@@ -139,7 +139,7 @@ decune up [OPTIONS] [WORKSPACE]
 - Compose モードでは Compose プロジェクトを作成または起動し、primary service のコンテナのシェルに接続する。
 - reuse hash が一致して既存の開発コンテナを再利用できる場合、作成処理をスキップする。実行中ならそのまま使い、停止中なら起動する。再利用の判定のために decune が生成したイメージを再ビルドしない。
 - コンテナの作成に使ったイメージ ID を Docker が見つけられなくても、作成時のイメージタグがローカルに残っていれば、そのタグで再利用の判定に必要な情報を取得する。タグの移動でイメージの既定ユーザーが変わった場合、コンテナ ID、reuse hash、ユーザーが保存済みの記録と一致すれば、元の既定ユーザーとホームディレクトリを使う。
-- decune host daemon、port forwarding、Git HTTPS の `host-helper`、GitHub CLI の認証は `up` のプロセスが生きている間だけ動作する。SSH agent の転送はホストのソケットの bind mount なので、`up` のプロセスの終了後もコンテナの中から使える。
+- decune host daemon、port forwarding、Git HTTPS の認証は `up` のプロセスが生きている間だけ動作する。GitHub CLI の認証は同じコンテナで共有した最後の利用者が離れるまで保持する(12.3 節)。SSH agent の転送はホストのソケットの bind mount なので、`up` のプロセスの終了後もコンテナの中から使える。
 
 主なオプション:
 
@@ -169,7 +169,7 @@ decune up [OPTIONS] [WORKSPACE]
 
 automatic published port relocation のポリシーは、後続の Compose automatic published port relocation 処理(8.8 節)が参照する設定である。既定は無効である。`--no-auto-forward` は automatic port forwarding だけを無効化し、このポリシーは変更しない。
 
-`--detach` では `up` のプロセス終了時に decune host daemon も停止するため、manual/automatic forwarding と Git HTTPS の `host-helper` は維持されない。detached なコンテナで外部公開が必要なポートは、image/Dockerfile モードでは `appPort`、Compose モードでは Compose ファイルの `ports` を使う。`--detach` と CLI `-p` / `--port` の併用はエラーとする。設定由来の `forwardPorts` / `[[ports]]` は警告を出して無視する。
+`--detach` では `up` のプロセス終了時に decune host daemon も停止するため、manual/automatic forwarding 、Git HTTPS の認証、GitHub CLI の認証は維持されない。detached なコンテナで外部公開が必要なポートは、image/Dockerfile モードでは `appPort`、Compose モードでは Compose ファイルの `ports` を使う。`--detach` と CLI `-p` / `--port` の併用はエラーとする。設定由来の `forwardPorts` / `[[forward.manual]]` は警告を出して無視する。
 
 #### 設定変更を検出した場合
 
@@ -178,12 +178,13 @@ automatic published port relocation のポリシーは、後続の Compose autom
 - `--rebuild`、`--pull`、`--no-cache` の指定がない。CLI で `--port` や automatic published port relocation の有効化・無効化を指定していない。
 - このワークスペースで decune が管理する primary container が一つに定まり、Docker の状態が `running` である。Compose モードでは対象のプロジェクトとサービスが一致し、ネットワークの再作成を必要としない。
 - 状態ファイルのワークスペース、コンテナ ID、起動モード、Compose プロジェクト名、reuse hash が実行中の環境と一致する。作成時の lifecycle が完了し、同じコンテナの実行の文脈(3.10 節)がある。
+- 状態に記録した `host` の許可と今回の許可が一致し、SSH agent のソケットの有無と実体、認証用マウントの種類、参照元、配置先、アクセス権が一致する。許可が不明、変更済み、またはマウントが不一致なら、警告続行を拒否して `decune rebuild` を案内する。この照合では `gh` を呼ばず、ファイルを作成・変更しない。
 
 image/Dockerfile モードで Feature を使う場合、7.2 節の優先順位に従って `remoteUser` または `containerUser` から実効リモートユーザーの名前が変わったと判断できれば、既存のイメージに新しいユーザーが存在するかを調べる前に、上記の条件で再利用を判定する。
 
 image モードでは、作成時のイメージ ID とタグが両方とも失われていても、ローカルのベースイメージから設定変更を判定できれば、同じ条件で実行中のコンテナを使う。
 
-この場合、`up --detach` はそのまま成功する。attached の `up` は記録した実行の文脈でシェルに接続し、その終了コードを返す。前回の `shell` の指定が記録にあればそれを使い、なければ記録したログインシェルを先頭候補にする。
+この場合、`up --detach` はそのまま成功する。attached の `up` は記録した実行の文脈でシェルに接続し、その終了コードを返す。前回の `session.shell` の指定が記録にあればそれを使い、なければ記録したログインシェルを先頭候補にする。
 
 どちらも再利用判定の前にホストで実行する `initializeCommand` とそのフックを除き、lifecycle command とフックを実行しない。このセッションでは decune host daemon、認証情報の転送、port forwarding を開始せず、シェル終了時の `shutdownAction` も適用しない。実行中のコンテナのマウントや環境変数はそのまま残る。
 
@@ -261,7 +262,7 @@ detail:
 - detail はヘッダー (`Workspace`, `ID`, `Mode`) と、`Summary`、`Config`、問題がある場合の `Issues`、Compose モードの `Services`、`Runtime`、`Ports`、`Resources`、未完了の lifecycle がある場合の `Lifecycle`、必要な場合の `Action` を表示する。`Issues` は `code [severity]: message`、`Action` は対処を持つ全問題を `code: action` 形式で表示する。
 - lifecycle が正常完了している場合は、lifecycle の各段階の詳細を表示しない。
 - `Ports` 節は `decune ports` の単一ワークスペースの表と同じ形式を使う。active なポートがない場合は `No active ports for this workspace` を表示する。
-- 現在の reuse hash は、ワークスペースパスと設定が読める場合に read-only で計算し、状態または Docker ラベル由来の reuse hash と比較して `current` / `needs-rebuild` を判定する。`[[mounts]].create = "directory"` および Dev Container bind mount の `bind-create-src` は、存在しないホスト側パスを作成せず、既存の祖先ディレクトリを正規化して存在しない末尾を合成したパスでハッシュを計算する。計算できない場合は `unreadable` または `unknown` の問題として表示し、状態、ホスト側パス、Docker リソースは変更しない。
+- 現在の reuse hash は、ワークスペースパスと設定が読める場合に read-only で計算し、状態または Docker ラベル由来の reuse hash と比較して `current` / `needs-rebuild` を判定する。`[mounts]` の `create_dir = true` および Dev Container bind mount の `bind-create-src` は、存在しないホスト側パスを作成せず、既存の祖先ディレクトリを正規化して存在しない末尾を合成したパスでハッシュを計算する。計算できない場合は `unreadable` または `unknown` の問題として表示し、状態、ホスト側パス、Docker リソースは変更しない。
 - 出力には秘密情報の値、生のラベル、生の Compose モデル、コンテナの環境変数、ビルド引数、マウント元の過剰な列挙、reuse hash の値を出してはならない。
 - JSON 出力、`--ports`、`--resources` などの status のオプションは提供しない。
 
@@ -282,7 +283,7 @@ decune ports [--json] --all
 
 - decune が管理しているワークスペースについて、現在有効なホスト側ポートの利用状況を表示する。
 - 表示対象は、実行中の attached `up` のプロセスが維持している port forwarding と、Docker が現在 publish しているポートのバインディングである。
-- port forwarding は `forwardPorts`、decune `[[ports]]`、CLI `-p`、automatic forwarding を含む。
+- port forwarding は `forwardPorts`、decune `[[forward.manual]]`、CLI `-p`、automatic forwarding を含む。
 - Docker published port は image/Dockerfile モードの `appPort` と Compose サービスの `ports` を含む。
 - `--all` は decune が管理しているワークスペースを横断して表示する。`--all` と `WORKSPACE` は同時指定できない。
 - `ports` は read-only のコマンドとする。状態、ランタイムファイル、Docker リソースを修復、削除、更新しない。`last_used_at` も更新しない。
@@ -320,6 +321,7 @@ decune remove [--no-confirm] [--images] --all-workspaces
 decune rm     [--no-confirm] [--images] --all-workspaces
 ```
 
+- decune host daemon の利用中や引き継ぎ中、GitHub CLI 認証の共有中はランタイムの削除を拒否する。
 - image/Dockerfile モードでは、decune が管理するコンテナとボリューム、状態 / ランタイムデータを削除する。Compose のために保持するボリュームは除く。`--images` 指定時だけ生成イメージを削除する。
 - image/Dockerfile モードで新規作成した名前付きボリューム(10.2 節)は、所有元のワークスペースを削除するときに、使用中でも保持対象でもなければデータごと削除する。ほかのワークスペースで同じ名前を指定しても所有元は変わらない。
 - decune の管理ラベルに基づいてボリュームを削除する直前に、Docker に再度問い合わせる。匿名ボリュームは削除しない。`decune.managed=true` がない場合や、`decune.workspace_id` が候補を選んだときの所有元と一致しない場合も削除しない。`--all-workspaces` で新しい所有元も削除対象の場合や、`--no-confirm` で確認を省略した場合も同じとする。ボリュームがすでになければ処理を続ける。問い合わせに失敗した場合は、そのボリュームを削除せず、操作と対象を示してエラーにする。
@@ -413,7 +415,7 @@ container-side tools bundle はコンテナ内 CLI を artifact 名 `decune` と
 
 利用条件:
 
-- 実効的な `[container.cli].enabled` が true である(5.13 節)。
+- 実効的な `session.container_cli` が true である(5.13 節)。
 - 対象ワークスペースの attached `decune up` session がホストで動作している。detached session は対象外であり、detached な `up` の lifecycle command のために decune host daemon が動作している間もクエリは `container_cli_disabled` で拒否される。
 - コンテナ内 CLI は現在のワークスペースだけを対象とする。
 
@@ -483,7 +485,7 @@ decune exec [WORKSPACE] -- <COMMAND>...
 
 - attached と detached の `up` / `rebuild` は、ワークスペースを利用可能にした時点(`last_used_at` を更新する時点。attached ではシェル接続の前)で、`exec` が使う実行の文脈を状態に記録する(10.4 節)。記録の後にシェルの選択に失敗しても、シェルが 0 以外で終わっても、記録は残す。
 - 記録するのは、その `up` がシェル接続と lifecycle command の対象にした primary container の完全なコンテナ ID、実効リモートユーザー(UID/GID 同期の後の実行時の表現)と、passwd から解決したそのホームディレクトリとログインシェル、`workspaceFolder`、userEnvProbe、`[remote_env]` をマージした後の `remoteEnv` の展開前のテンプレート、secret-sensitive な `containerEnv` のキー名である。展開後の `remoteEnv` の値、secret-sensitive な `containerEnv` の値、userEnvProbe の結果は記録しない。
-- `up` は設定変更後のシェル接続用に decune config の `shell` の指定も記録する。`exec` はこの指定を使わない。
+- `up` は設定変更後のシェル接続用に decune config の `session.shell` の指定も記録する。`exec` はこの指定を使わない。
 - `up` が設定変更を警告して続行した場合(3.2 節)は、前の実行の文脈を保つ。`exec` もコマンドの実行前に、変更が未反映であることと `decune rebuild` の案内を stderr に出す。設定を元に戻した場合も、次に設定が一致する `up` または `rebuild` が実行の文脈を記録するまで警告する。
 - 通常の `up` / `rebuild` がコンテナを作り直すか再利用すると、記録はその `up` の値に置き換わる。同じコンテナを再利用する `up` / `rebuild` が lifecycle command で失敗した場合と、別の `up` の途中では、前の記録が使われる。コンテナを作り直した `up` / `rebuild` が成功しなかった場合は、記録が無いか、記録したコンテナが存在しないので、`exec` はエラーになる。
 
@@ -511,15 +513,15 @@ decune exec [WORKSPACE] -- <COMMAND>...
 
 副作用:
 
-- lifecycle command(`initializeCommand`、`onCreateCommand`、`updateContentCommand`、`postCreateCommand`、`postStartCommand`、`postAttachCommand`)と decune hook を実行しない。コマンドの終了後に `shutdownAction` を適用しない。
-- 状態(`last_used_at` を含む)、ランタイムディレクトリ、Docker リソース(コンテナ、イメージ、ボリューム、ネットワーク)、`.decune/features.lock.toml` を作成、変更、削除しない。
-- decune host daemon、port forwarding、credential forwarding を起動しない。OCI レジストリからの取得とイメージのビルドを行わない。Docker の操作は、対象のコンテナの inspect と、userEnvProbe とコマンドの `docker exec` だけであり、passwd の読み取りと Compose の CLI の呼び出しを行わない。
+- lifecycle command と decune hook を実行しない。`exec` 自体は `shutdownAction` を要求しない。
+- 状態(`last_used_at` を含む)と `.decune/features.lock.toml` を変更しない。decune host daemon、port forwarding、credential forwarding を起動しない。OCI レジストリからの取得とイメージのビルドを行わない。
+- 通常の Docker 操作は対象の inspect と userEnvProbe およびコマンドの実行に限る。GitHub CLI の許可を記録した環境では、同じコンテナの利用中の認証に参加する。利用者がいなければ残留物を消去する。最後の利用者はトークンと一時設定を消去し、attached `up` の停止処理が残っていれば実行する(7.4 節)。
 
 制約:
 
-- attached `decune up` session が無い間は、decune host daemon が動いていないので Git HTTPS の `host-helper` が応答せず、GitHub CLI のトークンファイルも中身が消されているので `gh` の認証を使えない。SSH agent は、ホストのソケットの bind mount なので使える(12.3 節)。
+- Git HTTPS の認証には attached `decune up` が必要である。`exec` は `gh` のトークンを取得しない。転送済みの SSH agent はソケットの bind mount がある間使える(12.3 節)。
 - `docker exec` はシグナルをコンテナ内のプロセスへ転送しない。TTY を割り当てない場合に Ctrl-C で decune を止めると、コンテナ内のプロセスが残ることがある。
-- `exec` の実行中に attached session が終わり、`shutdownAction` の `stopContainer` / `stopCompose` でコンテナが止まると、実行中のコマンドも終わる。exit code は `docker exec` が返す値になる。
+- GitHub CLI の認証を共有していない `exec` の実行中に attached session が終わり、`shutdownAction` の `stopContainer` / `stopCompose` でコンテナが止まると、実行中のコマンドも終わる。exit code は `docker exec` が返す値になる。
 
 ## 4. devcontainer.json
 
@@ -619,7 +621,7 @@ image/Dockerfile モードが受け付ける `runArgs` は以下のみ。
 
 値を取るオプションは `--foo=value` と `--foo value` の両方を受け付け、内部では `--foo`, `value` へ正規化する。`--init` と `--privileged` は値なしの真偽値オプションとしてのみ受け付ける。`--cap-add` と `--security-opt` は Dev Container の専用フィールドと同じ扱いでマージする。その他の許可オプションは Docker create に `option value` として渡す。
 
-上記以外は未対応のエラーとする。特に decune がコンテナの identity、環境変数、ユーザー / 作業ディレクトリ、マウント、published port、ラベル、entrypoint、lifecycle / 制御を管理するため、`--name`、`--env` / `-e`、`--env-file`、`--user` / `-u`、`--workdir` / `-w`、`--mount`、`--volume` / `-v`、`--tmpfs`、`--volumes-from`、`--publish` / `-p`、`--publish-all` / `-P`、`--expose`、`--entrypoint`、`--label`、`--label-file`、`--rm`、`--detach` / `-d`、`--restart` は予約オプションとして拒否する。published port は `appPort` または Compose サービスの `ports`、port forwarding は `forwardPorts` / decune `[[ports]]` / CLI `-p`、マウントは `mounts`、ユーザーは `containerUser`、作業ディレクトリは `workspaceFolder`、環境変数は `containerEnv` を使う。
+上記以外は未対応のエラーとする。特に decune がコンテナの identity、環境変数、ユーザー / 作業ディレクトリ、マウント、published port、ラベル、entrypoint、lifecycle / 制御を管理するため、`--name`、`--env` / `-e`、`--env-file`、`--user` / `-u`、`--workdir` / `-w`、`--mount`、`--volume` / `-v`、`--tmpfs`、`--volumes-from`、`--publish` / `-p`、`--publish-all` / `-P`、`--expose`、`--entrypoint`、`--label`、`--label-file`、`--rm`、`--detach` / `-d`、`--restart` は予約オプションとして拒否する。published port は `appPort` または Compose サービスの `ports`、port forwarding は `forwardPorts` / decune `[[forward.manual]]` / CLI `-p`、マウントは `mounts`、ユーザーは `containerUser`、作業ディレクトリは `workspaceFolder`、環境変数は `containerEnv` を使う。
 
 Compose モードでは `runArgs` を未対応のエラーとする。Compose サービスの `init`、`privileged`、`cap_add`、`security_opt`、`extra_hosts`、`dns`、`dns_search`、`devices`、`network_mode`、`ports`、`volumes`、`user`、`environment` などを Compose ファイルに書くか、Dev Container の cross-orchestrator プロパティを使う。
 
@@ -657,129 +659,104 @@ project decune config は Git 管理してよい。秘密情報を設定ファ�
 
 ### 5.3 マージルール
 
-- スカラー: 後勝ち。
-- `container.cli.enabled`: 真偽値のスカラーとして後勝ち。global の `false` は project の `true` で再有効化できる。
-- `init` / `privileged`: 真偽値のスカラーとして後勝ち。上位レイヤーの `false` は下位レイヤーの `true` を打ち消せる。
-- `capAdd` / `securityOpt`: セキュリティ系のリストとして重複排除した和集合。
-- マップ: キーごとにマージ。同一キーは後勝ち。
-- decune config の配列: 原則追記。ただし identity を持つ要素は置換。
-- Feature の identity: canonical Feature ID と具体的な参照。同一の具体的な参照はオプションをマージする。`enabled = false` は canonical Feature ID 単位で無効化する。
-- マウントの identity: `target`。
-- dotfiles の identity: `target`。
-- ポートの identity: `protocol + service + container + host_ip`。`service` 未指定は primary service を表す。
-- Compose published port mapping の identity: `service + protocol + target`。同一 identity は後のレイヤーが置換し、`enabled = false` は下位レイヤーの mapping を削除する。
-- decune hook の identity: identity なし。順序を保って追記。
+省略は継承。スカラーは項目単位、マップはキー単位で後勝ち。配置先のレコードは丸ごと置換し、省略した属性にはその種類の既定値を使う。下位の書き込み許可を引き継がない。集合を表す配列は全置換し、`[]` で空にする。順序付き hook と識別項目を持つ転送は後述の規則に従う。
+
+同じファイルで正規化後の識別項目が重複したらエラー。削除可能なマップで削除を表す値は `false` だけ。配列の削除レコードでは `remove = true` だけを許し、有効な宣言では `remove` を省く。削除指定は下位の宣言を合成結果から外すだけで、対象がなければ何もしない。ホストのファイル、Docker ボリューム、Compose ファイルの定義は削除しない。
 
 ### 5.4 設定例
 
+global decune config で Git のユーザー情報と HTTPS の照会を許可し、接続シェルと個人の開発環境を指定する。
+
 ```toml
 version = 1
-use_global_config = true
+
+[host]
+git_user = true
+git_https = "read-only"
+
+[session]
 shell = "/bin/zsh"
 
-[container_env]
-APP_ENV = "development"
-API_TOKEN = "${localEnv:DECUNE_API_TOKEN}"
+[dotfiles]
+".config/nvim" = { source = "~/.config/nvim" }
 
 [remote_env]
 EDITOR = "nvim"
+```
+
+project decune config で GitHub CLI と作業用のマウントを追加する。Feature のインストールは認証の許可と独立している。
+
+```toml
+version = 1
+
+[features]
+"ghcr.io/devcontainers/features/github-cli:1" = {}
+
+[container_env]
+APP_ENV = "development"
+
+[remote_env]
 PATH = "${containerEnv:PATH}:/workspace/bin"
 
-[features."ghcr.io/devcontainers/features/github-cli:1"]
-version = "latest"
+[mounts]
+"/cache" = { volume = "cache-${devcontainerId}" }
+"/data" = { bind = "./data", create_dir = true, access = "rw" }
 
-[[dotfiles]]
-source = "~/.config/nvim"
-target = ".config/nvim"
-read_only = true
-resolve_symlink = true
-on_conflict = "replace-symlink"
+[forward.auto]
+ignore = [5432]
 
-[[mounts]]
-source = "~/work"
-target = "/workspaces/work"
-type = "bind"
-read_only = false
-resolve_symlink = true
-create = false
-
-[[ports]]
+[[forward.manual]]
 container = 3000
-host = 3000
-host_ip = "127.0.0.1"
-protocol = "tcp"
-require_local = false
+host = 8080
 label = "web"
 
-[ports.auto]
-enabled = true
-min = 1024
-max = 32768
-ignore = [22, 2375, 2376]
-on_auto_forward = "notify"
+[[hooks.after_post_create]]
+command = ["./scripts/setup.sh", "two words"]
+```
 
-[compose.published_ports]
-automatic_relocation = false
-warn_on_relocation = false
+Compose の project decune config では、`app` の TCP 502 に対する公開先を固定し、ほかの固定 TCP ポートの競合を自動で解消できる。
 
-[[compose.published_ports.mappings]]
+```toml
+version = 1
+
+[compose]
+relocate_ports = true
+rewrite_container_names = true
+rewrite_resource_names = true
+
+[[compose.published_ports]]
 service = "app"
 target = 502
-protocol = "tcp"
 host = 1502
 host_ip = "127.0.0.1"
 
-[container.cli]
-enabled = true
+[compose.subnets]
+pool = "10.224.0.0/16"
 
-[credentials.git]
-enabled = true
-copy_user = true
-copy_global_config = false
-https = "host-helper"
-ssh_agent = "auto"
-
-[credentials.github]
-enabled = true
-mode = "gh-token-file"
-install_feature_if_missing = true
-
-[[hooks.before_post_create]]
-command = "scripts/before-post-create.sh"
-where = "container"
-user = "remote"
-shell = true
+[compose.subnets.endpoints.app]
+AGENT_ENDPOINT = "http://${decune.network.appnet.gateway}:9000"
 ```
 
 ### 5.5 トップレベル
 
-- `version`: 必須。`1` のみ。
-- `use_global_config`: 任意。既定 true。project decune config で false にすると global decune config を適用しない。
-- `shell`: 任意。`decune up` で接続するシェルのパスまたはコマンド名。
-- 未知のキーはエラー。
+ファイルがある場合はトップレベルの `version` を必須とし、整数の `1` だけを受け付ける。全ファイルを同じスキーマで検証する。ファイルが存在しなければ設定なし。空ファイル、未知のキー、未知の列挙値、許可されていない配置はエラー。診断は英語でファイル、キーの位置、期待した形式を示す。TOML エラーの位置情報を使い、値や原文の抜粋を含むエラー本文は転記しない。
+
+`use_global_config` は project 専用の真偽値で、既定値は `true`。project を先に読み、5.2 節の条件で global を開くか決める。イメージ、ビルド方法、Compose ファイル、primary service、標準 lifecycle は Dev Container 側で定義する。以下で限定したもの以外は両方のファイルに書ける。
 
 ### 5.6 `[features]`
 
-TOML のテーブルキーに Feature の参照を引用符で囲んで指定する。
+参照をキーとし、テーブル全体を Feature のオプションとして渡す。値は文字列または真偽値で、Feature の型と列挙制約に従う。`{}` は既定値を使う。`enabled` も Feature 自身のオプションである。削除は canonical ID に `false` を指定する。タグや digest を付けた削除はエラーとする。
 
-```toml
-[features."ghcr.io/devcontainers/features/go:1"]
-version = "1.23"
-enabled = true
-```
+OCI の canonical ID はタグと digest を除いた小文字の参照。具体的参照はこれにタグ（省略時 `latest`）または digest を加えたもの。Feature は同じ具体的参照ならオプション単位で後勝ち。異なるタグ・digest は別の参照。各レイヤーで canonical ID による削除を先に行い、次に追加する。例えば `"ghcr.io/devcontainers/features/go" = false` と `"ghcr.io/devcontainers/features/go:1" = { version = "1.23" }` で下位の別タグを置き換えられる。タグなしへ変更するときは追加側に `:latest` を明記する。local Feature は両レイヤーとも `devcontainer.json` のディレクトリを基準に `.` と重複区切りを正規化して照合する。同じ local 参照を一つのファイルで削除し再追加することはできない。インストール順、逸脱の拒否、lock は7.1 節に従う。
 
-- `enabled = false` で global decune config / イメージメタデータ / Feature メタデータ由来の Feature を project decune config から無効化できる。
-- `enabled` は decune の予約キーであり、Feature のオプションとしては渡さない。
-- それ以外のキーは Feature のオプションとして扱う。
-
-### 5.7 `[[dotfiles]]`
+### 5.7 `[dotfiles]`
 
 dotfiles はホスト側パスをリモートユーザーのホームディレクトリに直接 bind mount しない。`/opt/decune/dotfiles/<target>` にマウントし、コンテナのセットアップ時にホームディレクトリへ symlink を作る。`/opt/decune/dotfiles` と `/opt/decune/dotfile-backings` は decune の dotfiles 用内部パスとして予約する。
 
-- `source`: ホスト側パス。global decune config では `~` または絶対パス。project decune config の相対パスは workspace root 相対。
-- `target`: リモートユーザーのホームディレクトリからの相対パス。絶対パスは禁止。
-- `enabled`: 既定 true。false の場合は同一 `target` を無効化。
-- `read_only`: 既定 true。
+キーはホームディレクトリからの相対パスとする。絶対パスと `..` は拒否する。変数展開・正規化後の配置先で照合し、`false` で下位の定義を取り除く。
+
+- `source` は必須で、global では `~` または絶対パス、project では workspace root 相対のパスも許す。展開後に空ならエラー。
+- `access` は `"ro"` が既定で、書き込む場合は `"rw"` を指定する。
 - `resolve_symlink`: 既定 true。true の場合は `source` を正規化する。ファイルの場合は正規化済みの `source` を直接 bind mount する。
 - `on_conflict`: `fail`, `replace-symlink`, `backup`。既定 `fail`。
 
@@ -788,211 +765,95 @@ dotfiles はホスト側パスをリモートユーザーのホームディレ�
 - 配下に symlink がない場合は正規化済みの `source` を直接 bind mount する。
 - 配下に symlink があり、同一の backing root に完全一致する場合は、その backing root を直接 bind mount する。
 - 完全一致しない場合は状態ディレクトリにマウント用の skeleton を作成する。skeleton のルートは `/opt/decune/dotfiles/<target>` に bind mount する。`source` 由来のファイルは個別ファイルの bind mount ではなく、正規化済みの親ディレクトリを `/opt/decune/dotfile-backings/<n>` に bind mount し、skeleton 内に backing ファイルへの symlink を作る。`<n>` は dotfiles のマウント計画全体で一意に採番する。
-- 同じ正規化済み親ディレクトリと `read_only` を使う複数のエントリは backing のマウントを共有し、`read_only` が異なる場合は別の対象パスを割り当てる。symlink を含まない実ディレクトリは、ディレクトリの直接 bind mount として表現する。skeleton、backing ディレクトリのマウント、ディレクトリの直接マウントの書き込み可否は `read_only` に従う。
+- 同じ正規化済み親ディレクトリと `access` を使う複数のエントリは backing のマウントを共有し、`access` が異なる場合は別の対象パスを割り当てる。symlink を含まない実ディレクトリは、ディレクトリの直接 bind mount として表現する。skeleton、backing ディレクトリのマウント、ディレクトリの直接マウントの書き込み可否は `access` に従う。
 
 skeleton と backing マウントの観測可能な挙動:
 
 - backing は親ディレクトリ単位でマウントするため、同じ親ディレクトリの兄弟ファイルは `/opt/decune/dotfile-backings/<n>` 経由でコンテナから見える。
-- `read_only = false` の skeleton のみのパスにコンテナから新規作成されたファイル / ディレクトリは、元の `source` ではなく状態ディレクトリの skeleton に保存し、以後の skeleton 準備でも保持する。ただし decune が計画した skeleton 内の symlink がコンテナ内で通常ファイルなどに置換された場合、次回の skeleton 準備で計画どおりの symlink に戻す。
-- `read_only = true` の skeleton では、現在の dotfiles の構成に不要な stale エントリを削除するが、実行中の既存コンテナの再利用では skeleton を再生成しない。dotfiles の内容は状態ディレクトリにコピーしない。
+- `access = "rw"` の skeleton のみのパスにコンテナから新規作成されたファイル / ディレクトリは、元の `source` ではなく状態ディレクトリの skeleton に保存し、以後の skeleton 準備でも保持する。ただし decune が計画した skeleton 内の symlink がコンテナ内で通常ファイルなどに置換された場合、次回の skeleton 準備で計画どおりの symlink に戻す。
+- `access = "ro"` の skeleton では、現在の dotfiles の構成に不要な stale エントリを削除するが、実行中の既存コンテナの再利用では skeleton を再生成しない。dotfiles の内容は状態ディレクトリにコピーしない。
 - 通常ファイルのホスト側でのアトミックな置換と、解決済み symlink の対象ファイルのホスト側でのアトミックな置換は、起動中のコンテナから見える。`source` 側の symlink のパス自体がホスト側の rename で通常ファイルに置換される場合は、起動中のコンテナへ自動反映しない。反映にはコンテナの再作成が必要である。
 
 壊れた symlink、循環する symlink、特殊ファイル、マウント数の上限超過など、対応する bind mount の計画として表現できない場合はエラー。
 
 Compose モードでは primary service に dotfiles の bind mount とセットアップ用の lifecycle を適用する。
 
-### 5.8 `[[mounts]]`
+### 5.8 `[mounts]`
 
-任意の追加マウント。
+キーはコンテナ内の絶対パスとする。`bind` にホスト側パス、`volume` に名前、または `anonymous = true` のいずれか一つを指定する。`access` の既定は bind で `"ro"`、ボリュームで `"rw"`。配置先に `false` を指定すると下位の追加マウントを除く。
 
-- `type`: `bind`, `volume`, `tmpfs`。`bind` と `volume` に対応し、`tmpfs` はエラー。
-- `source`: `bind` では必須。`volume` ではボリューム名(Compose モードでは Compose ファイルのトップレベル `volumes` のキー)。
-- `target`: コンテナ内の絶対パス。`/opt/decune` と `/run/decune` の配下、およびワークスペースのマウント先と同一の `target` は禁止。特に `/opt/decune/dotfiles` と `/opt/decune/dotfile-backings` は dotfiles 用の内部パスとして予約する。
-- `enabled`: 既定 true。false の場合は同一 `target` を無効化。
-- `read_only`: 既定 false。
-- `resolve_symlink`: bind の `source` にのみ適用。既定 true。
-- `create`: `false`, `"directory"`。既定 false。ファイルの自動作成は行わない。
+- `access` は `"ro"` / `"rw"`。ホストのファイルへの書き込みは明示する。bind 専用の `create_dir` は既定 `false`、`resolve_symlink` は既定 `true`。作成できるのはディレクトリだけ。ホストのパスは global では `~` または絶対パス、project では workspace root 相対も許す。展開後に空の source はエラー。
+- 配置先は変数展開・正規化してから同じ種類の中で照合する。dotfiles の絶対パスと `..`、マウントの `/opt/decune`・`/run/decune` とその配下、ワークスペースのマウント先への上書き・削除は拒否する。Compose では正規化済みの primary service の `volumes` のうち workspace root を共有する bind の配置先を保護する。マウントはメタデータ、global、`devcontainer.json`、project の順に一度だけ合成する。project の `false` は同じ配置先の Dev Container の追加マウントも除く。勝った bind だけがディレクトリを作れる。
+- Compose の `volume` はトップレベル `volumes` のキー。既存の `external`、所有元、匿名ボリュームの取り扱いは維持する。Compose サービス自身の `volumes` は削除対象外。マウントの宣言を消す操作と `decune remove` は独立している。
 
-Compose モードでは primary service に decune-generated Compose override として追加する。名前付きボリュームは既定で Compose プロジェクトに属するボリュームとする(8.7 節)。
+### 5.9 `[[forward.manual]]`
 
-### 5.9 `[[ports]]`
+- `[[forward.manual]]` は必須の `container`、任意の `host`（同番号から探索）、`host_ip`（`127.0.0.1`）、`service`（primary）、`label`（なし）を持つ。ポートは整数 1〜65535。IP は IPv4 / IPv6 と `localhost` を受け付け、ワイルドカードは明示時だけ許す。`service` は Compose 専用。
+- 実際のサービス、コンテナ側ポート、正規化したホスト IP が同じなら置換する。primary の省略と明記、`localhost` と `127.0.0.1` はそれぞれ同一。`remove = true` は識別項目だけと併用でき、下位の手動転送を消す。自動検出も止めるなら `ignore` に入れる。競合時は CLI `-p`、project、`forwardPorts`、global の順、同じ優先度では宣言順で割り当てる。
+- TOML と CLI `-p` の手動転送は TCP 専用。要求したホスト側ポートから変更したときは要求値と実値を通知する。Dev Container の `requireLocalPort` は 9 章に従う。
 
-manual port forwarding 設定。Docker published port ではない(9 章)。
+### 5.10 `[forward.auto]`
 
-- `container`: コンテナ側のポート。必須。
-- `host`: ホスト側ポート。省略時は `container` と同じ番号を試し、占有済みなら空きポートを探索する。
-- `host_ip`: 既定 `127.0.0.1`。`0.0.0.0` は明示された場合のみ許可。
-- `protocol`: `tcp` のみ。省略時も TCP。`udp` は未対応のエラー。
-- `service`: Compose モードで対象サービスを指定する任意フィールド。未指定は primary service。image/Dockerfile モードでは指定不可。
-- `enabled`: 既定 true。
-- `require_local`: true の場合、要求したホスト側ポートと異なるポートにフォールバックしたら警告する。
-- `label`: 表示用。
+- `[forward.auto]` の `mode` は `"notify"`（既定）、`"silent"`、`"ignore"`、`"off"`。`off` と CLI `--no-auto-forward` は検出を止める。`ignore` は検出し、`portsAttributes` または `otherPortsAttributes` に明示された動作だけを適用できる。Dev Container の `openBrowser` は `notify` 相当に扱う。
+- 同テーブルの `min` と `max` は両端を含む整数で `1 ≤ min ≤ max ≤ 65535`。既定は 1024〜32767。ホストと agent は同じ範囲を使う。スキャン要求の上限は `max_inclusive` とする。`ignore` はポート番号の配列で既定 `[]`。手動転送済み、公開済み、除外済みのポートは属性より先に除外する。自動検出は primary の TCP のみ。`off` でも範囲と除外指定を検証する。
 
-### 5.10 `[ports.auto]`
+### 5.11 `[[compose.published_ports]]`
 
-automatic port forwarding の設定。挙動は 9.7 節。
+- `[compose]` の `relocate_ports`、`rewrite_container_names`、`rewrite_resource_names` は独立した真偽値で既定 `false`。順に固定 TCP ポート、明示した `container_name`、外部管理でないリソースの固定名を対象にする。`--automatic-published-port-relocation` とその否定形は最初の項目だけを上書きする。
+- `[[compose.published_ports]]` は既存の固定公開ポートに対する指定。`service` と `target` が識別項目。`host` は必須で `host_ip` 省略時は Compose の指定を引き継ぐ。ポートは 1〜65535、IP は IPv4 / IPv6。`remove = true` は識別項目だけと併用でき、下位の割り当てだけを消す。明示した割り当て、同じプロジェクトの既存バインディング、Compose の要求値の順に優先。明示した割り当てが競合したら自動変更せずエラーにする。
+- 明示的な割り当ては TCP に限る。自動変更時は要求値と実値を通知する。
+- image/Dockerfile モードでは `[compose]` と `service` 付き手動転送を、global なら実効値と hash から除き、project ならエラーにする。構文と型は読み込む全ファイルで検証する。Compose では `docker compose config --format json` を正とし、対象サービスの判定、外部リソースの保護、固定名の参照追随、事前検査と診断、`!override` のバージョン条件は8.7〜8.9 節に従う。
 
-- `enabled`: 既定 true。
-- `min`: 既定 1024。
-- `max`: 既定 32768。
-- `ignore`: automatic forwarding から除外するポート。
-- `on_auto_forward`: `notify`, `silent`, `ignore`, `openBrowser`。`openBrowser` は互換のため受理し、CLI では `notify` と同じ扱いにする。
+### 5.12 `[compose.subnets]`
 
-### 5.11 `[compose.published_ports]`
+- 固定 IPv4 サブネットの再割り当ては project に `[compose.subnets]` を置いて有効にする。`pool` は IPv4 CIDR。`prefix` 省略時は元の長さを維持する。指定時は pool のプレフィックス長以上、31 未満。`endpoints.<サービス>.<環境変数名>` に文字列テンプレートを置き、`${decune.network.<キー>.gateway}` と `${decune.network.<キー>.subnet}` だけを展開する。参照先と移動前のアドレスの残存を検証する。Compose ファイル内の `environment` を上書きできる。primary で合成後の `containerEnv` と同じ名前を指定するとエラーにする。
+- global の `[compose.subnets]` には端末で使える `pool` だけを書ける。これだけでは再割り当てを行わない。project では `pool` を省略して global の値を使える。両方にあれば project が勝つ。`prefix` と `endpoints` は project 専用。project で有効にしたときに合成後の pool がなければエラーにする。これで端末のアドレス範囲とリポジトリのサービス名を別々に管理できる。
 
-Docker Compose-based configuration の Compose サービス `ports` に対する automatic published port relocation のポリシーと explicit published port mapping。計画作成の挙動契約は 8.8 節。
+### 5.13 `[session]`
 
-```toml
-[compose.published_ports]
-automatic_relocation = false
-warn_on_relocation = false
+| キー | 型と既定 | 適用先 |
+| --- | --- | --- |
+| `session.shell` | 前後の空白を除いて空でない文字列。`false` で継承を解除。未指定時の候補はログインシェル、`/bin/bash`、`/bin/sh` の順 | 接続するシェル。指定時はその実行ファイルだけを試す。`exec` と `userEnvProbe` のシェルは変えない。 |
+| `session.container_cli` | 真偽値、`true` | attached session の `status` / `ports` の read-only クエリ。project が上書きできる利用設定。global の `false` は恒久的な拒否にならない。daemon 側で強制し、detached session では常に拒否する。 |
 
-[[compose.published_ports.mappings]]
-service = "app"
-target = 502
-protocol = "tcp"
-host = 1502
-host_ip = "127.0.0.1"
-```
+`session` と `forward` の変更だけなら、次の通常の `up` で反映する。異なるポリシーの daemon は共有しない。sidecar にマウントを追加する場合は作成計画の変更として扱う。
 
-- `automatic_relocation`: 既定 false。ただし `[compose.clone_isolation].enabled = true` かつ `automatic_relocation` 未指定の場合は既定 true。true の場合、対象となる fixed TCP published port の requested endpoint が使えなければ、ホスト側のポート番号を変更する relocation の候補を自動探索してよい。
-- `warn_on_relocation`: 既定 false。true の場合、後続の relocation 処理は requested endpoint と planned endpoint が異なる relocation について警告を出してよい。既存 Compose プロジェクトの published binding を変更するためにコンテナの再作成を伴う場合の警告は、この設定に関係なく常に出す。
-- `mappings`: fixed TCP published port の planned endpoint を明示する配列。`automatic_relocation = false` でも有効であり、automatic relocation の有効/無効とは独立する。
+### 5.14 `[host]`
 
-`[[compose.published_ports.mappings]]` のフィールドは次のとおり。
+`[host]` テーブルは **global 専用**。project ではトップレベルの `host = false` だけを許し、個人のシェルや dotfiles を残して下表の連携をすべて止められる。project の `host = true` や `[host]` はエラー。global がなければすべて無効。リポジトリ自身が `host = false` を消せるため、利用者がこの実行で確実に global を外すには `--no-global-config` を指定する。
 
-- `service`: 必須。Compose のサービス名。空文字列はエラー。
-- `target`: 必須。Compose のポートエントリのコンテナ側ポート。`1..=65535`。
-- `protocol`: 任意。既定 `tcp`。`tcp` のみ対応する。
-- `host`: 有効な mapping では必須。planned のホスト側ポート。`1..=65535`。
-- `host_ip`: 任意。IPv4 または IPv6 アドレス。省略時は、対応する Compose のポートエントリの requested のホスト IP を、ホスト IP 省略の場合を含めて継承する。
-- `enabled`: 任意。既定 true。false のエントリは `service + protocol + target` だけを identity として下位レイヤーの mapping を削除し、`host` / `host_ip` を指定してはならない。
+| キー | 値と既定 | 効果 |
+| --- | --- | --- |
+| `git_user` | 真偽値、`false` | ホストの `git config --global` で設定済みの `user.name` と `user.email` だけをリモートユーザーに設定する。 |
+| `git_https` | `"off"`（既定）、`"read-only"`、`"read-write"` | daemon が拒否、照会のみ、照会と保存・削除をそれぞれ強制する。照会のみの場合の store / erase はホストに渡さず空の成功応答を返す。 |
+| `ssh_agent` | `"off"`（既定）、`"auto"`、`"required"` | `auto` は利用可能な Unix ソケットだけを転送。`required` は利用できなければエラー。ソケットはマウントなのでセッション終了後もコンテナから使える。 |
+| `github_cli` | 真偽値、`false` | ホストの `gh` のトークンを primary container の `gh` に渡す。コンテナに `gh` がない、またはホストが未認証なら、理由を警告してこの連携を見送る。転送準備や後始末の I/O 失敗はエラーにする。 |
 
-同じ設定ファイル内に同一 identity の mapping が複数ある場合はエラーとする。global / project 等のレイヤー間では通常のマージ順序に従って後の mapping が前の mapping を置換する。mapping の追加・変更・削除は reuse hash に含み、既存プロジェクトへの反映には `decune rebuild` が必要になる場合がある。
+SSH 転送時の `SSH_AUTH_SOCK` と GitHub CLI 連携時の `GH_CONFIG_DIR` は primary で予約する。合成後の `containerEnv`、`remoteEnv`、明示した endpoint との重複は値を表示せず起動前に報告する。
 
-CLI `--automatic-published-port-relocation` / `--no-automatic-published-port-relocation` は、この実行で `automatic_relocation` を上書きする。`--no-auto-forward` はこのポリシーを変更しない。
+これらの設定は decune が提供する連携の範囲を決める。プロジェクトのホスト側コマンド、`${localEnv:…}`、bind mount からのアクセスを隔離する機能は提供しない。信頼していないワークスペースは起動前に内容を確認する。
 
-### 5.12 `[compose.clone_isolation]`
+### 5.15 GitHub CLI
 
-同じ Compose-based のワークスペースを複数のクローンから同時起動するためのオプトイン設定。挙動契約は 8.9 節。
-
-`enabled` は全体の有効化スイッチで、既定は false。false の場合、下位のテーブルや `endpoints` が指定されていても無効として扱い、その内容は検証しない。ただし `endpoints` が 1 個以上あれば、無効な宣言を黙って無視せず警告を表示する。
-
-```toml
-[compose.clone_isolation]
-enabled = false
-
-[compose.clone_isolation.networks]
-relocation = false
-subnet_pool = "10.200.0.0/16"
-# subnet_prefix = 24
-
-[compose.clone_isolation.names]
-rewrite_container_names = true
-rewrite_resource_names = true
-
-[[compose.clone_isolation.endpoints]]
-service = "app"
-env = "HOST_AGENT_ENDPOINT"
-value = "grpc://${decune.network.fixed_net.gateway}:50051"
-```
-
-- `enabled`: 既定 false。false の場合、clone isolation による書き換えをすべて無効にする。true で `[compose.published_ports].automatic_relocation` が未指定の場合、その既定値を true に切り替える。global / project / CLI のいずれかで `automatic_relocation = false` が明示されていれば、明示値を優先する。
-- `networks.relocation`: 既定 false。true の場合、固定サブネットをワークスペースごとに relocation する対象とする。
-- `networks.subnet_pool`: `networks.relocation = true` のとき必須。relocation 先を割り当てる IPv4 CIDR のプール。`enabled = true` のとき、指定値が IPv4 CIDR でなければエラー。
-- `networks.subnet_prefix`: 任意。省略時は元のサブネットのプレフィックス長を維持する。指定する場合は `subnet_pool` のプレフィックス以上かつ 31 未満でなければならない。
-- `names.rewrite_container_names`: 既定 true。明示的なサービスの `container_name` をワークスペース固有名へ書き換える対象とする。
-- `names.rewrite_resource_names`: 既定 true。トップレベルの `name` を持つ `networks` / `volumes` / `configs` / `secrets` をワークスペース固有名へ書き換える対象とする。
-- `endpoints`: 0 個以上。`service` は環境変数を設定する Compose サービス、`env` は環境変数名、`value` は値のテンプレート。同一 `service` + `env` の重複宣言はエラー。
-
-### 5.13 `[container.cli]`
-
-```toml
-[container.cli]
-enabled = true
-```
-
-- `enabled` はコンテナ内の read-only の decune container CLI query(3.9 節)を許可するプロジェクト側の設定で、既定は true とする。
-- global / project 間では通常の真偽値スカラーと同じ後勝ちでマージし、global の `false` は project の `true` で再有効化できる。`use_global_config = false` または `--no-global-config` では global 値を読み込まない。
-- 実効値が false の場合は decune host daemon がクエリを拒否する。強制の正は daemon の拒否であり、artifact の削除や symlink の有無ではない(12.5 節、12.6 節)。
-- この設定は、信頼していないリポジトリから解除できないセキュリティ上のオプトアウトではない。リポジトリから解除できない拒否ポリシーが必要な場合は、認証情報を含むホスト側専用のポリシー層を別途設計する。
-- `container.cli.enabled` は reuse hash に含めない。この値だけの変更ではコンテナまたは Compose プロジェクトの再作成を要求しない。
-- クエリが返す Docker evidence はサーバー側で短時間キャッシュされ、読み込み完了時点から最大 2 秒程度 stale になり得る。状態と forwarding status はキャッシュしない。
-
-### 5.14 `[credentials.git]`
-
-```toml
-[credentials.git]
-enabled = true
-copy_user = true
-copy_global_config = false
-https = "host-helper"
-ssh_agent = "auto"
-```
-
-- `enabled`: 既定 true。
-- `copy_user`: ホストの `git config --global` の `user.name` / `user.email` をコンテナのリモートユーザーに設定する。既定 true。
-- `copy_global_config`: `~/.gitconfig` 全体をコンテナにコピーする。既定 false。
-- `https`: `off`, `host-helper`, `host-helper-read-only`。既定 `host-helper`。
-- `ssh_agent`: `off`, `auto`, `required`。既定 `auto`。
-
-`host-helper` はコンテナ内に `git-credential-decune` を配置し、decune host daemon 経由でホストの `git credential fill/approve/reject` を呼ぶ。このヘルパーはコンテナの OS/arch 用の artifact であり、ホストの `decune` バイナリをそのまま bind mount しない。
-
-`host-helper-read-only` は同じヘルパーの配置 / マウントを使うが、コンテナからの認証情報の読み出しだけを許可する。Git credential の `get` はホストの `git credential fill` に転送し、`store` / `erase` はホストの `approve` / `reject` に渡さず、成功として空の出力を返す。信頼していないリポジトリではホストの credential store への書き込みを避けるため、`host-helper-read-only` または `off` を推奨する。`host-helper-read-only` は SSH agent forwarding を変更しないため、SSH agent が不要な場合は `ssh_agent = "off"` も設定する。
-
-`https = "off"` または `enabled = false` の場合、decune host daemon は Git credential 要求をホストの Git credential helper に渡してはならない。
-
-### 5.15 `[credentials.github]`
-
-```toml
-[credentials.github]
-enabled = true
-mode = "gh-token-file"
-install_feature_if_missing = true
-```
-
-- `enabled`: 既定 true。
-- `mode`: `off`, `gh-token-file`。既定 `gh-token-file`。
-- `install_feature_if_missing`: ホストのトークンが取得でき、コンテナに `gh` がない場合に `ghcr.io/devcontainers/features/github-cli:1` を追加する。既定 true。
-
-`gh-token-file` はホストの `gh auth token` を実行し、ランタイムディレクトリにモード 0600 のトークンファイルを作る。コンテナには `/run/decune/secrets/github-token` として read-only でファイルをマウントする。`GH_CONFIG_DIR=/run/decune/gh` は書き込み可能な一時ディレクトリとして分離する。
-
-トークンの値は argv、イメージレイヤー、Docker/Compose のラベル、コンテナの環境変数、状態、reuse hash、decune-generated Compose override のファイルに入れない。ただしコンテナ内プロセスはトークンファイルに到達できるため、信頼していないリポジトリでは `[credentials.github].enabled = false` を推奨する。
+`host.github_cli` は認証だけを制御する。ホストのログイン状態は Feature の導入や lock に影響しない。`gh auth setup-git` は暗黙に実行しない。無効時はトークンを照会しない。準備・共有・消去は 12.3 節に従う。
 
 ### 5.16 `[[hooks.*]]`
 
-`[[hooks.*]]` は、lifecycle stage の前後に実行する decune hook を定義する。実行順序は 7.3 節。
-
-利用可能なフック名:
-
-- `before_initialize`
-- `after_initialize`
-- `before_on_create`
-- `after_on_create`
-- `before_update_content`
-- `after_update_content`
-- `before_post_create`
-- `after_post_create`
-- `before_post_start`
-- `after_post_start`
-- `before_post_attach`
-- `after_post_attach`
-
-フックのエントリ:
+`[[hooks.<タイミング>]]` で lifecycle stage の前後に実行するコマンドを指定する。`before_` または `after_` に `initialize`、`on_create`、`update_content`、`post_create`、`post_start`、`post_attach` のいずれかを続ける。同じタイミングでは global、project の順に、各ファイルの記述順で実行する。
 
 ```toml
+version = 1
+
 [[hooks.before_post_create]]
 command = "scripts/setup.sh"
-where = "container"
-user = "remote"
-shell = true
+
+[[hooks.after_post_create]]
+command = ["printf", "%s", "two words"]
 ```
 
-- `command`: 文字列または文字列の配列。配列は 1 要素以上。
-- `where`: `host`, `container`。`initialize` 系はホストのみ。
-- `user`: `remote`, `root`, `<name>`。コンテナ側フックのみ。既定 `remote`。
-- `shell`: true なら `/bin/sh -lc` で実行。文字列のコマンドの既定は true、配列のコマンドの既定は false。
-- `workdir`: 省略時、ホスト側フックは workspace root、コンテナ側フックは `workspaceFolder`。
+- `command` は必須。空でない文字列は `/bin/sh -lc` の引数、先頭が空でない文字列配列はそのまま argv とする。空配列と `shell` はエラー。
+- `where` は `initialize` で `"host"` のみ、ほかでは `"container"` が既定で `"host"` も指定できる。`user` はコンテナ専用で既定 `"remote"`、ほかに `"root"` またはユーザー名を許す。`workdir` はホストで workspace root、コンテナで `workspaceFolder` が既定。ホストの相対パスは workspace root 起点、コンテナでは絶対パスを指定する。
+- 位置とユーザーの矛盾は最初の hook を実行する前に拒否する。失敗時の中断、作成済み stage の二重実行防止、`--detach` での attach 省略は 7.3 節に従う。
 
 ### 5.17 `[container_env]` / `[remote_env]`
 
@@ -1169,6 +1030,10 @@ Dev Container の既定値に合わせる。
 - `stopContainer`: primary container だけ停止する。
 - `stopCompose`: Compose モードでは Compose プロジェクト全体を停止する。image/Dockerfile モードでは `stopContainer` と同じ。
 
+同じ GitHub CLI の認証を共有する利用者が残っている場合は停止を保留する。最後の利用者が `exec` や警告続行中のシェルであっても、認証情報の消去後に記録済みのコンテナ ID を照合し、attached `up` の `shutdownAction` を実行する。保留中の `stopCompose` はプロジェクト内の各コンテナに設定された停止猶予を使う。
+
+最後の利用者が異常終了した場合、次の `exec` または警告続行での接続時に、同じコンテナに対する保留中の停止処理を完了する。この場合はコマンドやシェルを起動せず、`decune up` を案内して失敗する。通常の `up` で利用者のいない環境を再開する場合は、残留認証を消去して新しい利用期間を開始する。
+
 明示的な `decune down` / `decune remove` は利用者の操作として扱い、`shutdownAction` によって無効化されない。
 
 ## 8. Docker Compose モード
@@ -1185,7 +1050,7 @@ decune は以下の Dev Container プロパティを decune-generated Compose ov
 | `appPort` | 未対応のエラー | Docker published port 設定を Compose サービスの `ports` に書く |
 | `runArgs` | 未対応のエラー | `init`、`privileged`、`cap_add`、`security_opt`、`extra_hosts`、`dns`、`dns_search`、`devices`、`network_mode` など Compose サービスのフィールドに書く |
 
-Docker published port 設定は Compose ファイルに委譲する。Compose モードで外部公開が必要なポートは Compose サービスの `ports` を使い、decune の port forwarding は `forwardPorts`、decune `[[ports]]`、CLI `-p` を使う。
+Docker published port 設定は Compose ファイルに委譲する。Compose モードで外部公開が必要なポートは Compose サービスの `ports` を使い、decune の port forwarding は `forwardPorts`、decune `[[forward.manual]]`、CLI `-p` を使う。
 
 Compose モードでも decune は、対応している cross-orchestrator プロパティと実行時機能を primary service または primary service のコンテナに適用する。対象は `containerEnv`、`remoteEnv`、`containerUser`、`remoteUser`、`init`、`privileged`、`capAdd`、`securityOpt`、`mounts`、dotfiles のマウント、認証情報 / 実行時のマウント、lifecycle command、リモートシェル、automatic forwarding である。`remoteEnv` は primary service のコンテナで実行する lifecycle command、decune hook、リモートシェル、`exec` のコマンドに適用する。
 
@@ -1270,13 +1135,13 @@ Compose モードで decune 固有機能を適用するため、状態 / ラン�
 - clone isolation の name rewrite が有効な場合、対象サービスの `container_name` とトップレベルリソースの `name` をワークスペース固有名へ書き換え、元のコンテナ名をネットワークエイリアスとして追加し、対象コンテナ名へのサービス内参照を追随させる。
 - 秘密情報の値を override のファイルに書かない。GitHub のトークンはホストのランタイムファイルを bind mount し、トークンの値自体はファイル内容にのみ存在する。
 
-Dev Container の `mounts`(イメージメタデータと Feature メタデータ由来の定義を含む)と decune config の `[[mounts]]` による名前付きボリュームは、`source` をキーとして decune-generated Compose override のトップレベル `volumes` に宣言する。clone isolation の name rewrite 対象(8.9.5 節)を除き、この宣言には `name` や `driver` などの属性を付けない(空のマップとする)。そのため、利用者の Compose ファイルに同じキーの宣言がある場合は、その `name`、`external`、`driver` / `driver_opts` などの設定が維持される。利用者の Compose ファイルに同じキーの宣言がない場合(または `name` / `external` が未指定の場合)、ボリューム名は既定で `<project-name>_<source>` となる(`<project-name>` は Compose プロジェクト名。8.3 節)。`external: true` でないボリュームは Compose プロジェクトに属し、`decune remove` 時の削除と external なボリュームの保持は 3.7 節に従う。
+Dev Container の `mounts`(イメージメタデータと Feature メタデータ由来の定義を含む)と decune config の `[mounts]` による名前付きボリュームは、Dev Container の `source` または decune config の `volume` をキーとして decune-generated Compose override のトップレベル `volumes` に宣言する。clone isolation の name rewrite 対象(8.9.5 節)を除き、この宣言には `name` や `driver` などの属性を付けない(空のマップとする)。そのため、利用者の Compose ファイルに同じキーの宣言がある場合は、その `name`、`external`、`driver` / `driver_opts` などの設定が維持される。利用者の Compose ファイルに同じキーの宣言がない場合(または `name` / `external` が未指定の場合)、ボリューム名は既定で `<project-name>_<source>` となる(`<project-name>` は Compose プロジェクト名。8.3 節)。`external: true` でないボリュームは Compose プロジェクトに属し、`decune remove` 時の削除と external なボリュームの保持は 3.7 節に従う。
 
 decune-generated Compose override のファイルは、利用者の `dockerComposeFile` より後に `-f` で渡す。計画作成時の検証、primary service / コンテナの解決、reuse hash に含める canonical Compose model は、利用者の `dockerComposeFile` だけを `docker compose config --format json` で正規化したモデルとする。decune-generated Compose override 自体は Compose YAML として decune が生成し、ハッシュには最終の canonical model ではなく decune-generated Compose override semantic hash input として別に含める。
 
 ### 8.8 published port mapping と relocation
 
-`[compose.published_ports]`(5.11 節)の mapping と automatic relocation の対象は fixed TCP published port に限る。計画作成は以下の契約に従う。
+`[[compose.published_ports]]` の mapping と `compose.relocate_ports` による automatic relocation(5.11 節) の対象は fixed TCP published port に限る。計画作成は以下の契約に従う。
 
 mapping の解決:
 
@@ -1287,7 +1152,7 @@ mapping の解決:
 
 reservation とプローブ:
 
-- イメージメタデータや Feature メタデータをマージした後の最終的な `forwardPorts` / `[[ports]]` / CLI `-p` の forwarding reservation を考慮し、同じホスト側エンドポイントを Compose published port と decune の port forwarding の両方へ割り当ててはならない。
+- イメージメタデータや Feature メタデータをマージした後の最終的な `forwardPorts` / `[[forward.manual]]` / CLI `-p` の forwarding reservation を考慮し、同じホスト側エンドポイントを Compose published port と decune の port forwarding の両方へ割り当ててはならない。
 - mapping または automatic relocation が active な実行では、接続先 Docker デーモンの実行中コンテナを列挙し、`NetworkSettings.Ports` にある実際の TCP published binding を外部の reservation として扱う。現在の Compose プロジェクトのラベルを持つコンテナはここから除外し、同一プロジェクト内のバインディングは既存バインディングの規則で別途扱う。`docker ps` と inspect の間にコンテナが消えた場合は残った inspect 結果で継続し、それ以外の列挙 / inspect のエラーは文脈付きのエラーとして失敗にする。
 - 外部の reservation は requested endpoint と relocation の候補の両方に適用する。IPv4 のワイルドカード `0.0.0.0` は IPv4 アドレスと、IPv6 のワイルドカード `::` は IPv6 アドレスと同じホスト側ポートで衝突し、IPv4 と IPv6 のファミリは分離する。この判定は decune の forwarding reservation と同じ helper contract を使う。
 - availability probe は decune のプロセスからの TCP bind プローブで行う。プローブが `AddrInUse` で失敗したホスト側ポートは使用中と扱う。プローブが `PermissionDenied` で失敗したホスト側ポートは、特権ポートなど decune のプロセスの権限では空き・占有を判別できない unprobeable なポートとして扱い、使用中とも利用可能とも予期しないエラーとも区別する。`PermissionDenied` 以外の予期しないプローブのエラーは従来どおり縮退せずエラーにする。
@@ -1298,7 +1163,7 @@ reservation とプローブ:
 - 既存のバインディングが使えない場合、要求されたホスト側ポートを試す。要求されたホスト側ポートが unprobeable な場合は、reservation と衝突していない限り要求されたホスト側ポートを維持して実際の bind の成否を Docker デーモンに委ねる。reservation には最終的な forwarding reservation、同じ計画内で割り当て済みの Compose published port、同一 Compose プロジェクトの実行中コンテナ由来の既存 published binding を含める。停止中のコンテナ由来のバインディングは予約にはしない。
 - 要求されたホスト側ポートが使用中または reservation と衝突する場合は、ホスト IP の指定方法を維持したまま要求されたホスト側ポート + 1 から昇順に relocation の候補を探索する。relocation の候補が unprobeable な場合は採用せず、次の候補へ進む。OS 割り当てポートへのフォールバックは行わず、65535 まで候補がない場合はエラーにする。
 - Docker の実際のバインディングの reservation で検出できないプロセスが、unprobeable な要求されたホスト側ポートまたは既存バインディングを使用していた場合、Docker/Compose 起動時の published port 衝突の診断になる。
-- 既存コンテナの実際の published binding と新しい計画の planned endpoint が異なり、コンテナを再作成しなければ起動できない場合、decune は published port relocation による再作成であることを警告し、`docker compose up --force-recreate` 相当で自動再作成して起動を継続する。この警告は `warn_on_relocation` と独立に常に出す。
+- 既存コンテナの実際の published binding と新しい計画の planned endpoint が異なり、コンテナを再作成しなければ起動できない場合、decune は published port relocation による再作成であることを警告し、`docker compose up --force-recreate` 相当で自動再作成して起動を継続する。自動で公開先を変更した場合には、要求値と実値も通知する。
 - relocation 済みのバインディングは、塞いでいた要因が消えて要求されたホスト側ポートが再び利用可能になっても維持する。要求されたホスト側ポートへ戻すのは再作成時のみである。
 - mapping または relocation により実際にホスト側ポートかホスト IP を変更する場合、decune-generated Compose override は Compose の `!override` タグでサービスの `ports` を置換する。このため Docker Compose v2.24.4 以上が必要で、バージョンを判定できない、または古い Compose ではエラーにする(2.2 節)。
 - UDP、ポート範囲、コンテナ側のみのポートエントリ、`expose`、`network_mode: host` のサービスにあるポートのマッピングは relocation の対象外であり、存在するだけでは警告しない。
@@ -1323,7 +1188,7 @@ Compose-based configuration の複数クローンを同一 Docker デーモン�
 | No automatic rewrite | external resource、IPv6、static service address、undeclared endpoint |
 
 - 常にワークスペース単位となるリソースは、`safe_workspace_slug` と `workspace_id`、またはワークスペース固有の Compose プロジェクト名によりクローンごとに分離する。
-- オプトインの書き換えは `[compose.clone_isolation].enabled = true` を全体の有効化スイッチとし、published port と固定名をワークスペース固有値へ、network relocation と clone isolation endpoint 宣言を明示した対象を relocation 後の値へ書き換える。
+- `compose.relocate_ports`、`compose.rewrite_container_names`、`compose.rewrite_resource_names` は独立して指定する。固定 IPv4 サブネットは project の `[compose.subnets]` で再割り当てを有効にする。
 - 自動で書き換えないリソースのうち、external なリソースは利用者の共有契約を維持する。relocation 対象ネットワークの IPv6 / 固定アドレスは、対処方法が分かる診断で停止する。relocation 後も環境変数に残る旧エンドポイントのアドレスは起動前に診断するが、宣言なしに値を推測して書き換えない。
 - clone isolation は external なリソースのクローン別複製や共有設定を自動化しない。
 
@@ -1332,7 +1197,7 @@ Compose-based configuration の複数クローンを同一 Docker デーモン�
 Compose モードの `up` / `rebuild` は、利用者の Compose ファイルだけから得た canonical Compose model を使い、`docker compose up -d` の前に clone isolation preflight を常時実行する。
 
 - `runServices` が指定されている場合、走査対象は primary service と `runServices`、Docker Compose がそれらの依存関係として展開したサービス、およびそのサービス群が使用するトップレベルリソースに限定し、起動対象ではないサービスと未使用のリソースは走査しない。`runServices` が指定されていない場合は Compose プロジェクト全体を走査する。
-- preflight 自体は利用者の Compose ファイルを変更しない。`[compose.clone_isolation]` の name rewrite、network relocation、endpoint の書き換えが有効な対象は decune-generated Compose override で書き換え、衝突の照合にも書き換え後の値を使う。オプトインが無い対象は検出のみを行う。
+- preflight 自体は利用者の Compose ファイルを変更しない。`[compose]` の name rewrite、network relocation、endpoint の書き換えが有効な対象は decune-generated Compose override で書き換え、衝突の照合にも書き換え後の値を使う。オプトインが無い対象は検出のみを行う。
 
 対象:
 
@@ -1351,9 +1216,9 @@ Compose モードの `up` / `rebuild` は、利用者の Compose ファイルだ
 
 #### 8.9.3 network relocation
 
-`enabled = true` かつ `networks.relocation = true` の固定 IPv4 サブネットの relocation は次の契約に従う。
+project の `[compose.subnets]` による固定 IPv4 サブネットの relocation は次の契約に従う。
 
-- スロット数は `2^(subnet_prefix - pool_prefix)` とする。`subnet_prefix` 省略時は元のサブネットのプレフィックス長を使う。
+- スロット数は `2^(prefix - pool_prefix)` とする。`prefix` 省略時は元のサブネットのプレフィックス長を使う。
 - 初期スロットは SHA-256 の入力 `decune-clone-isolation-subnet-v1:<workspace_id>:<compose-network-key>` の先頭 8 バイトをビッグエンディアンの整数として読み、スロット数で剰余を取って決める。そこから線形探索し、自プロジェクト以外の同じ IPAM のアドレス空間にあるデーモンのネットワークのサブネット、または同一計画で割り当て済みのサブネットと重複するスロットを飛ばす。空きがなければ `compose_clone_isolation_pool_exhausted` でエラーにする。
 - 別プロセスの relocation preflight とネットワーク作成はアトミックではない。同じ初期スロットを選ぶ複数の `decune up` を同時に実行すると、相互のネットワークがデーモンのスナップショットにまだ現れず、後続の Docker ネットワーク作成がサブネット重複で失敗する場合がある。その場合は、先に成功した起動のネットワーク作成後に失敗した `decune up` を再実行し、最新のデーモンのスナップショットから再計画する。
 - 元の IPAM 設定にゲートウェイがある場合、元のサブネット内のホストのオフセットを新しいサブネットでも保存する。オフセットが新しいプレフィックスに収まらなければ `compose_clone_isolation_invalid` でエラーにする。元のゲートウェイがなく、対応する clone isolation endpoint 宣言から `.gateway` が参照されている場合は planned のサブネットの先頭ホストアドレスを明示ゲートウェイとして生成する。それ以外ではゲートウェイを生成しない。
@@ -1372,23 +1237,23 @@ stale なエンドポイントの検出:
 
 #### 8.9.4 clone isolation endpoint 宣言
 
-`endpoints.value` では `${decune.network.<compose-network-key>.gateway}` と `${decune.network.<compose-network-key>.subnet}` の 2 形式を clone isolation 専用のプレースホルダーとして予約する。これは一般の decune config の変数展開(6 章)とは別に扱う。
+`compose.subnets.endpoints.<service>.<env>` では `${decune.network.<compose-network-key>.gateway}` と `${decune.network.<compose-network-key>.subnet}` の 2 形式を clone isolation 専用のプレースホルダーとして予約する。これは一般の decune config の変数展開(6 章)とは別に扱う。
 
 - endpoint の書き換えの preflight は、サービスと Compose のネットワークキーの存在、および参照先ネットワークが固定 IPv4 サブネットの relocation の対象であることを検証し、プレースホルダーを planned のゲートウェイまたは CIDR 表記の planned のサブネットへ文字列置換する。
-- 未知または未終端の decune プレースホルダー、存在しないサービス / ネットワーク、relocation 対象でないネットワークへの参照は `compose_clone_isolation_invalid` でエラーにする。`enabled = true` でも `networks.relocation = false` のままプレースホルダーを参照した場合は、network relocation を有効にする設定のヒントを付けて同じ診断でエラーにする。
+- 未知または未終端の decune プレースホルダー、存在しないサービス / ネットワーク、relocation 対象でないネットワークへの参照は `compose_clone_isolation_invalid` でエラーにする。
 - decune のプレースホルダー以外の `$` はそのままの文字列としてコンテナの環境変数へ渡し、Compose のホスト環境変数の展開は適用しない。
 - 展開後の値は decune-generated Compose override の `services.<service>.environment.<env>` にマップ形式で書き込み、Compose の後勝ちのマップのマージにより利用者の Compose ファイルの値を置き換える。`!override` タグは使わない。
 - 元の IPAM 設定にゲートウェイがなく `.gateway` プレースホルダーが参照された場合に限り、planned のサブネットの先頭ホストアドレスを明示ゲートウェイとしてネットワークの IPAM の上書きに追加し、その値を展開する。
 
 #### 8.9.5 name rewrite
 
-`enabled = true` の name rewrite は decune-generated Compose override に次の規則で出力する。
+有効にした name rewrite は decune-generated Compose override に次の規則で出力する。
 
-- `names.rewrite_container_names = true` のとき、サービスの明示的な `container_name: <name>` を `<name>-<workspace_id>` にする。`workspace_id` は正規化済みワークスペースパスから算出する 12 桁の小文字 16 進である。
+- `compose.rewrite_container_names = true` のとき、サービスの明示的な `container_name: <name>` を `<name>-<workspace_id>` にする。`workspace_id` は正規化済みワークスペースパスから算出する 12 桁の小文字 16 進である。
 - 書き換え対象サービスが接続するすべての Compose ネットワークに元の `container_name` をネットワークエイリアスとして追加する。利用者の Compose ファイルがサービスのネットワークを短縮リスト形式で指定していても、decune-generated Compose override のマップ形式と Docker Compose のマージによりエイリアスを追加する。
 - active な canonical Compose model 内で、書き換え対象サービスの元の `container_name` を正確に参照する `services.*.network_mode` / `ipc` / `pid` の `container:<name>`、`volumes_from` の `container:<name>[:ro|rw]`、`external_links` の `<name>[:alias]` は、参照先だけを `<name>-<workspace_id>` へ追随させる。アクセスモードとリンクのエイリアスは維持する。サービス名を参照するエントリと、書き換え対象ではない外部コンテナへのエントリは変更しない。
 - `volumes_from` / `external_links` は decune-generated Compose override の `!override` リストで完全置換し、書き換え対象外のエントリも元の順序と値を維持して再出力する。このリストの書き換えが実際に必要な場合だけ Docker Compose v2.24.4 以上を要求し、バージョンを判定できない、または古い Compose は Docker リソースを変更する前に `compose_clone_isolation_unsupported` で停止する。`network_mode` / `ipc` / `pid` のスカラー書き換えだけならこの追加のバージョン条件を課さない(2.2 節)。
-- `names.rewrite_resource_names = true` のとき、トップレベルの `networks` / `volumes` / `configs` / `secrets` の明示的な `name: <name>` を `<name>-<workspace_id>` にする。
+- `compose.rewrite_resource_names = true` のとき、トップレベルの `networks` / `volumes` / `configs` / `secrets` の明示的な `name: <name>` を `<name>-<workspace_id>` にする。
 - `external: true` のトップレベルリソースは共有契約を維持し、書き換えない。
 
 利用者側の追随:
@@ -1408,11 +1273,11 @@ clone isolation の diagnostic code の定義一覧は 13.2 節。
 
 ### 9.1 forwarding と published port の区別
 
-`forwardPorts`、decune `[[ports]]`、CLI `-p` は port forwarding であり Docker published port ではない。ホスト側の待ち受けアドレスの既定は `127.0.0.1`。コンテナ内で `127.0.0.1:<container port>` にだけ待ち受けているプロセスにも届くよう、コンテナ側の `decune-forward-agent` 経由で中継する。
+`forwardPorts`、decune `[[forward.manual]]`、CLI `-p` は port forwarding であり Docker published port ではない。ホスト側の待ち受けアドレスの既定は `127.0.0.1`。コンテナ内で `127.0.0.1:<container port>` にだけ待ち受けているプロセスにも届くよう、コンテナ側の `decune-forward-agent` 経由で中継する。
 
 ### 9.2 TCP-only
 
-port forwarding と decune が生成する published port のメタデータは TCP のみとする。CLI `-p`、decune `[[ports]]`、Dev Container `forwardPorts`、Dev Container `appPort` はプロトコルサフィックスなしを TCP として扱い、`/tcp` は明示的な TCP 指定として受け付ける。`/udp` は未対応のエラーとする。decune は UDP の転送と、Dev Container `appPort` からの UDP published port のメタデータ生成に対応しない。
+port forwarding と decune が生成する published port のメタデータは TCP のみとする。CLI `-p`、decune `[[forward.manual]]`、Dev Container `forwardPorts`、Dev Container `appPort` はプロトコルサフィックスなしを TCP として扱い、`/tcp` は明示的な TCP 指定として受け付ける。`/udp` は未対応のエラーとする。decune は UDP の転送と、Dev Container `appPort` からの UDP published port のメタデータ生成に対応しない。
 
 `decune ports` は Docker の container inspect から読み取ったバインディングを表示するため、Docker published port に UDP のバインディングが含まれる場合は、そのバインディングも現在有効なホスト側ポートとして表示する。
 
@@ -1431,11 +1296,11 @@ CLI `-p` と Dev Container `appPort` のホスト IP は IPv4 / ホスト名 / �
 manual forwarding の優先順位:
 
 1. CLI `-p`
-2. project decune config の `[[ports]]`
+2. project decune config の `[[forward.manual]]`
 3. devcontainer `forwardPorts`
-4. global decune config の `[[ports]]`
+4. global decune config の `[[forward.manual]]`
 
-ホスト側ポートが占有済みの場合、昇順で空きポートを探索し、上限に達した場合は OS 割り当てのポートへフォールバックする。`require_local = true` なら要求したホスト側ポートと実際の転送ポートが異なる場合に警告し、false なら警告なしでフォールバックする。空き確認後に別のプロセスがポートを取得した場合も、待ち受けの bind 時に再度フォールバックする。
+ホスト側ポートが占有済みの場合、昇順で空きポートを探索し、上限に達した場合は OS 割り当てのポートへフォールバックする。TOML と CLI `-p` では要求値と実値の差を通知する。Dev Container 由来の転送は `requireLocalPort` が true の場合に通知する。空き確認後に別のプロセスがポートを取得した場合も、待ち受けの bind 時に再度フォールバックする。
 
 forwarding のホスト側ポートの予約は IP ファミリの境界を尊重する。IPv4 のワイルドカード `0.0.0.0` は IPv4 アドレスとだけ衝突し、IPv6 のループバック / 具体アドレスとは同一ホスト側ポートを共有できる組み合わせとして扱う。同様に IPv6 のワイルドカード `::` は IPv6 アドレスとだけ衝突する。
 
@@ -1445,17 +1310,17 @@ forwarding のホスト側ポートの予約は IP ファミリの境界を尊�
 - `forwardPorts` の文字列 `"3000"`: primary service のポート。
 - `forwardPorts` の文字列 `"db:5432"`: Compose サービス `db` のポート。
 - `portsAttributes` のキー `"db:5432"`: Compose サービス `db` のポート属性。
-- `[[ports]].service = "db"`: Compose サービス `db` のポート。
+- `[[forward.manual]].service = "db"`: Compose サービス `db` のポート。
 
-`forwardPorts` の `"service:port"` 形式と `[[ports]].service` は Compose モード専用である。image/Dockerfile モードではサービス名で対象コンテナを解決できないため未対応のエラーとする。
+`forwardPorts` の `"service:port"` 形式と `[[forward.manual]].service` は Compose 専用である。image/Dockerfile モードでは global のサービス指定を無視し、project と Dev Container のサービス指定はエラーにする。
 
 sidecar service の forwarding は、そのサービスのコンテナ ID を解決し、必要な container-side tool を実行時にインストールして port forward agent を起動する。対象サービスには forwarding 用の実行時マウントと decune の identity ラベルだけを decune-generated Compose override で追加し、認証情報、dotfiles、GitHub のトークン、SSH agent は自動注入しない。サービスのレプリカが 2 以上ならエラーとする。
 
 ### 9.7 automatic forwarding
 
-automatic forwarding は TCP で待ち受けているソケットのみを対象にする。コンテナ側の agent が `/proc/net/tcp` と `/proc/net/tcp6` を読み、TCP の LISTEN ポートを検出する。UDP のソケットは検出・転送しない。既定のスキャン間隔は 2 秒、初回遅延は 3 秒。
+automatic forwarding は TCP で待ち受けているソケットのみを対象にする。コンテナ側の agent が `/proc/net/tcp` と `/proc/net/tcp6` を読み、TCP の LISTEN ポートを検出する。UDP のソケットは検出・転送しない。既定のスキャン間隔は 2 秒、初回遅延は 3 秒。 `forward.auto.min` から `forward.auto.max` までの両端を含む範囲を調べる。
 
-manual forwarding 済みのポート、Docker published port として扱われるポート、除外リスト、`portsAttributes.onAutoForward = "ignore"` は除外する。Compose モードの automatic forwarding は primary service のみを対象にする。sidecar service は明示的な `forwardPorts` または `[[ports]].service` で指定する。
+manual forwarding 済みのポート、Docker published port として扱われるポート、除外リスト、`portsAttributes.onAutoForward = "ignore"` は除外する。Compose モードの automatic forwarding は primary service のみを対象にする。sidecar service は明示的な `forwardPorts` または `[[forward.manual]].service` で指定する。
 
 ### 9.8 現在有効なポートの確認
 
@@ -1503,16 +1368,19 @@ Compose モードでは上記のラベルを primary service に追加する。�
 
 既存のコンテナ / プロジェクトの再利用は `decune.managed=true` と `decune.workspace_id` が一致するものに限る。他のツールのコンテナは拾わない。
 
-image/Dockerfile モードで開発コンテナを作成するとき、Docker が新規作成する名前付きボリュームには、コンテナと同じ `decune.managed=true`、`decune.workspace_id`、`decune.workspace` を付ける。`decune.workspace` は正規化したワークスペースルートとする。対象は `devcontainer.json` の `workspaceMount` と `mounts`、decune config の `[[mounts]]`、Feature の `mounts`、イメージの `devcontainer.metadata` に含まれる `mounts` である。
+image/Dockerfile モードで開発コンテナを作成するとき、Docker が新規作成する名前付きボリュームには、コンテナと同じ `decune.managed=true`、`decune.workspace_id`、`decune.workspace` を付ける。`decune.workspace` は正規化したワークスペースルートとする。対象は `devcontainer.json` の `workspaceMount` と `mounts`、decune config の `[mounts]`、Feature の `mounts`、イメージの `devcontainer.metadata` に含まれる `mounts` である。
 
 既存のボリュームのラベルは変更しない。匿名ボリュームには管理ラベルを付けない。利用者のマウント指定に `volume-label` があればエラーにする。管理対象にせず共有するには、最初の `up` より前に `docker volume create <名前>` でボリュームを作成し、その名前を `source` に指定する。Compose モードの名前付きボリュームは 8.7 節に従う。
 
 ### 10.3 reuse hash
 
-reuse hash に含める入力:
+reuse hash の識別子は設定ファイルの `version` と独立している。既定値の明示、マップの記述順、置換や削除で消えた宣言は区別しない。hook は実行順を含める。
+
+次の入力を含める。
 
 - 解決済みのメタデータ / 設定、Feature lock、関係する CLI オプション。
-- Dockerfile の内容、`build.options`、有効な ignore ファイル、ビルドコンテキストの digest。
+- 実効マウント、dotfiles、hook、`container_env`、`remote_env` のテンプレート、`host` の許可、Compose の明示的な割り当て、固定名の変更方針、サブネット設定、endpoint のテンプレート。
+- Dockerfile の内容、`build.options`、有効な ignore ファイル、ビルドコンテキストの digest。`.decune/config.toml` がビルドコンテキストに含まれる場合は、このファイルの内容も digest に含める。
 - entrypoint の計画、Linux ホストの UID/GID 同期の入力。
 - Compose モードでは、利用者の Compose ファイルから得たサニタイズ済みの canonical Compose model、Compose ファイルの digest、decune-generated Compose override semantic hash input。
 
@@ -1520,7 +1388,7 @@ reuse hash に含めない入力:
 
 - image/Dockerfile モードで名前付きボリュームに自動付与する管理ラベル。
 - manual/automatic forwarding の現在値。
-- `container.cli.enabled`。
+- `session.shell`、`session.container_cli`、`compose.relocate_ports`。実際の公開先の変更は 8.8 節に従う。
 - Compose published port relocation により生成されるサービス `ports` の上書き。
 - clone isolation の network relocation により生成されるサブネット / ゲートウェイ。
 - credential のトークンの値、SSH agent のソケットパス、GitHub のトークンファイルのパス。
@@ -1549,6 +1417,7 @@ clone isolation の relocation の結果値:
 状態ファイルは `$XDG_STATE_HOME/decune/<workspace_id>/state.toml` に保存する。状態ファイルは decune の内部形式であり、以下の互換性契約だけを公開挙動とする。
 
 - 書き込みはアトミックに行う。
+- 実効的な `host` の許可と、転送した SSH agent ソケットの識別情報を記録する。トークンやソケットパスは記録しない。許可の記録が欠けている場合は不明と扱う。`exec` は記録済みの実行の文脈を使い、`down` と `remove` も利用できる。
 - Docker/Compose のラベルと状態が矛盾する場合、コンテナ / プロジェクトの identity と reuse hash は実行時のラベルを正とする。
 - lifecycle の完了マーカーと `devcontainer.json` のパスは状態に記録し、作成時 lifecycle の二重実行の防止や `up --config` 後の Compose プロジェクトの lifecycle 復元に使う。
 - 状態には起動時のモードを `image` / `dockerfile` / `compose` のスナップショットとして記録する。新規のコンテナと再利用したコンテナのどちらでも、その起動で解決したモードへ同期する。モードのフィールドがない既存の version 1 の状態は `unknown` として読み、状態の version は `1` を維持する。解決済みの設定全体や設定内容をモードのスナップショットのために保存しない。
@@ -1610,7 +1479,7 @@ container-side tools:
 - `decune exec` も、userEnvProbe を実行するたびに、remoteUser の `userEnvProbe` 対象のシェル起動ファイルを実行し得る。
 - Dev Container のメタデータと Compose ファイルは、bind mount、`privileged`、`capAdd`、`securityOpt`、published port、SSH agent forwarding、Git/GitHub credential forwarding によりホストや秘密情報への強い到達性をコンテナへ与え得る。
 - GitHub token forwarding を有効にすると、コンテナ内プロセスはトークンファイルにアクセスできる。
-- 信頼していないリポジトリでは `.devcontainer/`、Compose ファイル、local Feature を確認し、必要に応じて `[credentials.git].https = "host-helper-read-only"`、`[credentials.git].ssh_agent = "off"`、`[credentials.git].enabled = false`、`[credentials.github].enabled = false` を設定する。
+- 起動前に `.devcontainer/`、Compose ファイル、local Feature、ホストで動くコマンドと bind mount を確認する。`--no-global-config` でホスト連携の許可を除外できる。設定を編集しても起動済みの環境や他セッションの権限は失効しない。
 
 ### 12.2 外部コマンド実行と redaction
 
@@ -1624,11 +1493,15 @@ container-side tools:
 
 ### 12.3 credential forwarding と到達性
 
+コンテナの起動や再作成の前に、同じワークスペースの decune host daemon が動作中なら処理を中止する。起動時に共有するランタイムディレクトリから、残留したトークンを取り除く。実行中のコンテナへの再接続では、同じポリシーの daemon だけを共有できる。
+
+Compose で Git HTTPS、SSH agent、GitHub CLI のいずれかの転送を設定している場合は、active な canonical Compose model で primary service から他のサービスへの `volumes_from` を検出した時点でエラーにする。途中に別のサービスがあっても、最初の継承を拒否する。
+
 Git HTTPS:
 
-- `[credentials.git].https = "host-helper"` の場合、コンテナ内に `git-credential-decune` を配置し、Git credential helper として設定する。このヘルパーは decune host daemon にバージョン付きの JSON request を送り、ホストの `git credential fill/approve/reject` を実行する。
-- `[credentials.git].https = "host-helper-read-only"` の場合もコンテナ側ヘルパーのプロトコルは同じである。decune host daemon がポリシーを適用し、`get` は `fill` として実行する一方、`store` / `erase` はホストの credential store に伝播せず、成功として何もしない。
-- `https = "off"` または `enabled = false` の場合、decune host daemon は Git credential 要求をホストの Git credential helper に渡してはならない。
+- `host.git_https = "read-write"` の場合、コンテナ内に `git-credential-decune` を配置し、Git credential helper として設定する。このヘルパーは decune host daemon にバージョン付きの JSON request を送り、ホストの `git credential fill/approve/reject` を実行する。
+- `host.git_https = "read-only"` の場合もコンテナ側ヘルパーのプロトコルは同じである。decune host daemon がポリシーを適用し、`get` は `fill` として実行する一方、`store` / `erase` はホストの credential store に伝播せず、成功として何もしない。
+- `host.git_https = "off"` の場合、decune host daemon は Git credential 要求をホストの Git credential helper に渡してはならない。
 
 SSH agent:
 
@@ -1637,24 +1510,24 @@ SSH agent:
 
 GitHub CLI:
 
-- ホストの `gh auth token` が成功した場合、トークンをランタイムディレクトリにモード 0600 のファイルとして作り、コンテナには `/run/decune/secrets/github-token` として read-only でマウントする。`GH_CONFIG_DIR=/run/decune/gh` は書き込み可能な一時ディレクトリとする。トークンファイルは `up` 終了時に内容を消去し、`down` / `remove` で削除する。
+- `host.github_cli = true` なら、空の 0600 ファイルを `/run/decune/secrets/github-token` に読み取り専用でマウントし、`GH_CONFIG_DIR=/run/decune/gh` は書き込み可能な一時領域にする。コンテナに `gh` があることを確認してからホストの `gh auth token` で取得し、同じファイルに書く。`--detach` でも起動時の lifecycle 中は使える。転送中のトークンは lifecycle の失敗時の出力抜粋や `userEnvProbe` の診断で伏せる。
+- 同じワークスペース、コンテナ ID、許可のセッションで利用期間を共有する。参加と離脱を排他し、最初の利用時に準備する。他セッションの利用中は上書きも消去もしない。失敗時も含め、最後の離脱時にトークンを空にし、停止前に認証済みの一時設定を消去する。異常終了後は利用者がいないことを確認してから残留物を消去して再利用する。
 - Compose モードでは GitHub のトークンファイルのマウントは primary service にのみ追加する。
 
 ### 12.4 decune host daemon
 
-decune host daemon は `decune up` の子タスクとして起動し、`up` 終了時に停止する。常駐のシステムデーモンではない。
+decune host daemon は `decune up` の子タスクとして起動し、`up` 終了時に停止する。常駐のシステムデーモンではない。daemon の引き継ぎ中と接続の処理中も、同じランタイムを使うコンテナの再作成を拒否する。拒否した `rebuild` は接続中のセッションが使うツールを変更しない。
 
 責務:
 
 - Git credential helper の request の処理。
-- GitHub のトークンファイルの一時管理。
 - port forwarding の実行時のソケット基盤。
 - attached session の現在のワークスペースに限定した decune container CLI query の処理。
 
 protocol:
 
 - container-side tool と decune host daemon の JSON プロトコルバージョンは `1` とする。request の `version` と `type` はトップレベルの envelope で検証し、`credential` と `cliQuery` を request type として予約する。
-- `cliQuery` は `version`、`type`、`command`、`format` だけを持つ厳格なスキーマとし、未知のフィールドは拒否する。`status` + `text`、`ports` + `text`、`ports` + `json` だけを実行し、`status` + `json` とその他の未対応の format は `unsupported_format`、未知のコマンドは `unsupported_command` とする。実効的な `container.cli.enabled` が false の場合、有効なクエリは `container_cli_disabled` とする。予約済みの `portForward` request は `not_implemented` のまま維持する。
+- `cliQuery` は `version`、`type`、`command`、`format` だけを持つ厳格なスキーマとし、未知のフィールドは拒否する。`status` + `text`、`ports` + `text`、`ports` + `json` だけを実行し、`status` + `json` とその他の未対応の format は `unsupported_format`、未知のコマンドは `unsupported_command` とする。実効的な `session.container_cli` が false の場合、有効なクエリは `container_cli_disabled` とする。予約済みの `portForward` request は `not_implemented` のまま維持する。
 - request body、接続数、同時クエリ数、クエリ処理時間には固定上限を設け、超過はそれぞれ `request_too_large`、接続待機、`cli_query_busy`、`cli_query_timeout` として扱う(13.3 節)。
 
 ソケットと権限:
@@ -1664,7 +1537,7 @@ protocol:
 
 daemon の再利用とバージョン:
 
-- attached session の decune host daemon は実効的な `container.cli.enabled` と daemon query context を起動時に固定し、detached session の decune host daemon は実効設定値にかかわらずクエリポリシーを `Disabled` に固定する。
+- attached session の decune host daemon は実効的な `session.container_cli` と daemon query context を起動時に固定し、detached session の decune host daemon は実効設定値にかかわらずクエリポリシーを `Disabled` に固定する。
 - クエリポリシーまたは daemon query context が異なる active な daemon は暗黙に共有せず、対象ワークスペースのすべての active な `decune up` session を終了してから再実行するようエラーにする。したがってクエリが有効な attached session と detached session は同時に daemon を共有しない。再利用した daemon を監視するセッションは、所有者の終了後も同じポリシーと同じ daemon query context で daemon を再起動する。プロトコルバージョン、peer UID/GID、Git HTTPS のモード、ソケットの inode 等の既存の再利用条件も維持する。
 - プロトコルバージョンは `1` のままとし、capability の一覧、ビルドの SHA、daemon のリビジョンは追加しない。decune v0 段階では新旧の daemon とクライアントが混在する構成の互換性を保証しない。アップグレード時は対象ワークスペースのすべての active な `decune up` を終了してから、新しいバージョンで起動し直す。再利用判定で active な daemon のメタデータを現在のバージョンとして読めない場合、またはプロトコルバージョンが一致しない場合も暗黙に共有せず、バージョン不一致の可能性を示してすべての active な `decune up` の終了を促すエラーにする。
 
@@ -1692,7 +1565,7 @@ daemon の再利用とバージョン:
 
 artifact の配置:
 
-- 実効的な `container.cli.enabled` が true の `up` は、コンテナの作成 / 再利用判定に使う primary のランタイム領域の準備時に、プラットフォームが一致する現在のホストの artifact を検証して `/run/decune/decune` のホスト側の実体へアトミックに置換する。
+- 実効的な `session.container_cli` が true の `up` は、コンテナの作成 / 再利用判定に使う primary のランタイム領域の準備時に、プラットフォームが一致する現在のホストの artifact を検証して `/run/decune/decune` のホスト側の実体へアトミックに置換する。
 - artifact は `up` のセッション終了時と `down` では削除せず、次回の `up`、再作成、バージョン変更時に現在のホストの artifact へ置換する。実効設定が false の `up` は stale な artifact を削除する。
 - 有効時の配置と無効時の削除は、対象が通常ファイルまたは symlink の場合だけ置換・削除し、symlink のリンク先は辿らない。ディレクトリその他のエントリはランタイム領域の破損としてエラーにする。
 - ワークスペースの `remove` と stale なデータの削除は、既存のランタイムディレクトリの削除により artifact も削除する。
@@ -1736,7 +1609,7 @@ artifact の配置:
 - `compose_published_port_invalid`: 不正なホスト IP、不正な形式の表記、予期しない availability probe のエラーなど、単純な衝突ではない不正な published port の状態。
 - `compose_published_port_collision`: fixed TCP published port の requested endpoint が使用できない。
 - `compose_published_port_automatic_relocation_failed`: automatic relocation の候補を割り当てられない。
-- `compose_published_port_bind_race`: 計画作成の後に別のプロセスが planned endpoint を取得した可能性がある。
+- `compose_published_port_bind_race`: 計画作成の後に別のプロセスが planned endpoint を取得した可能性がある。起動に失敗して許可未記録のコンテナが残ったときは、`decune rebuild` で再試行する。
 - `compose_published_port_mapping_invalid`: mapping のサービス / identity が canonical Compose model の fixed TCP published port に一意に対応しない。
 - `compose_published_port_mapping_conflict`: explicit published port mapping が要求するエンドポイントが reservation または availability probe と衝突した。automatic relocation へはフォールバックしない。
 
@@ -1748,7 +1621,7 @@ artifact の配置:
 - `compose_fixed_name_conflict`: preflight で、固定 `container_name` またはトップレベルリソースの固定 `name` が同種の既存 Docker リソースと衝突した。
 - `compose_clone_isolation_invalid`: clone isolation の設定または対象ネットワークの状態が不正である。エンドポイントのプレースホルダーの不正参照、ゲートウェイ / `ip_range` / `aux_addresses` のオフセットの非収容、接続コンテナがある既存ネットワークと計画の不一致を含む。
 - `compose_clone_isolation_unsupported`: decune が安全に書き換えできない構成である。IPv6 / 固定のサービスアドレス、解釈できない IPAM の設定フィールド、`!override` を要するリスト書き換えに対する古い Compose のバージョンを含む。
-- `compose_clone_isolation_pool_exhausted`: `subnet_pool` 内に割り当て可能な空きスロットがない。
+- `compose_clone_isolation_pool_exhausted`: `compose.subnets.pool` 内に割り当て可能な空きスロットがない。
 - `compose_clone_isolation_endpoint_unsafe`: network relocation 後のサービスの環境変数に、元のサブネット / 元のゲートウェイのアドレスが残っている。
 
 ### 13.3 decune host daemon error code
@@ -1763,7 +1636,7 @@ decune host daemon error code は小文字の snake_case とする。wire 上の
 - `credential_failed`: ホスト側の Git credential 処理が失敗した。
 - `unsupported_command`: `cliQuery` の `command` が対応外である。
 - `unsupported_format`: `cliQuery` の `command` + `format` の組み合わせが対応外である。
-- `container_cli_disabled`: 実効的な `container.cli.enabled` が false、または detached session の daemon にクエリが届いた。
+- `container_cli_disabled`: 実効的な `session.container_cli` が false、または detached session の daemon にクエリが届いた。
 - `cli_query_failed`: クエリの collector / render / serialization で致命的な失敗が起きた。
 - `cli_query_busy`: 同時に処理できる `cliQuery` の上限に達している。
 - `cli_query_timeout`: クエリが処理期限を超えた。

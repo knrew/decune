@@ -26,7 +26,6 @@ pub(crate) struct ComposeIsolationNameRewritePlanInput<'a> {
     pub(crate) model: &'a ComposeConfigModel,
     pub(crate) scan: &'a ComposeIsolationScan,
     pub(crate) workspace_id: &'a str,
-    pub(crate) enabled: bool,
     pub(crate) rewrite_container_names: bool,
     pub(crate) rewrite_resource_names: bool,
 }
@@ -34,10 +33,6 @@ pub(crate) struct ComposeIsolationNameRewritePlanInput<'a> {
 pub(crate) fn plan_compose_isolation_name_rewrites(
     input: &ComposeIsolationNameRewritePlanInput<'_>,
 ) -> ComposeIsolationNameRewritePlan {
-    if !input.enabled {
-        return ComposeIsolationNameRewritePlan::default();
-    }
-
     let mut plan = ComposeIsolationNameRewritePlan::default();
     for fixed in &input.scan.fixed_names {
         let rewritten_name = format!("{}-{}", fixed.name, input.workspace_id);
@@ -227,9 +222,8 @@ pub(crate) struct ComposeIsolationSubnetPlanInput<'a> {
     pub(crate) scan: &'a ComposeIsolationScan,
     pub(crate) daemon: &'a ComposeIsolationDaemonSnapshot,
     pub(crate) state: &'a [ComposeIsolationPersistedSubnet],
-    pub(crate) enabled: bool,
     pub(crate) relocation: bool,
-    pub(crate) subnet_pool: Option<&'a str>,
+    pub(crate) subnet_pool: Option<Ipv4Cidr>,
     pub(crate) subnet_prefix: Option<u8>,
     pub(crate) rebuild: bool,
 }
@@ -242,18 +236,13 @@ struct ValidatedRelocationRequest<'a> {
 pub(crate) fn plan_compose_isolation_subnets(
     input: &ComposeIsolationSubnetPlanInput<'_>,
 ) -> Result<ComposeIsolationSubnetPlan> {
-    if !input.enabled || !input.relocation || input.scan.networks.is_empty() {
+    if !input.relocation || input.scan.networks.is_empty() {
         return Ok(ComposeIsolationSubnetPlan::default());
     }
     let validated_requests = validate_relocation_requests(input)?;
-    let pool_text = input.subnet_pool.ok_or_else(|| {
+    let pool = input.subnet_pool.ok_or_else(|| {
         anyhow!(
-            "{COMPOSE_CLONE_ISOLATION_INVALID}: compose.clone_isolation.networks.subnet_pool is required when network relocation is enabled"
-        )
-    })?;
-    let pool = Ipv4Cidr::parse(pool_text).ok_or_else(|| {
-        anyhow!(
-            "{COMPOSE_CLONE_ISOLATION_INVALID}: clone isolation subnet pool is not a valid IPv4 CIDR: {pool_text}"
+            "{COMPOSE_CLONE_ISOLATION_INVALID}: compose.subnets.pool is required when network relocation is enabled"
         )
     })?;
     let mut plan = ComposeIsolationSubnetPlan::default();
@@ -544,7 +533,7 @@ fn relocate_ip_range(
     let offset = requested_range.network() - requested_cidr.network();
     let Some(planned_address) = planned.address_at_offset(offset) else {
         bail!(
-            "{COMPOSE_CLONE_ISOLATION_INVALID}: Compose network `{}` IPAM field `ip_range` does not fit the planned subnet; choose a subnet_prefix that preserves the requested range offset",
+            "{COMPOSE_CLONE_ISOLATION_INVALID}: Compose network `{}` IPAM field `ip_range` does not fit the planned subnet; choose a compose.subnets.prefix that preserves the requested range offset",
             requested.network
         );
     };
@@ -555,7 +544,7 @@ fn relocate_ip_range(
     .filter(|range| range.network() == u32::from(planned_address) && planned.contains(*range))
     .ok_or_else(|| {
         anyhow!(
-            "{COMPOSE_CLONE_ISOLATION_INVALID}: Compose network `{}` IPAM field `ip_range` does not fit the planned subnet; choose a subnet_prefix that preserves the requested range offset",
+            "{COMPOSE_CLONE_ISOLATION_INVALID}: Compose network `{}` IPAM field `ip_range` does not fit the planned subnet; choose a compose.subnets.prefix that preserves the requested range offset",
             requested.network
         )
     })?;
@@ -595,7 +584,7 @@ fn relocate_aux_addresses(
             let offset = u32::from(address) - requested_cidr.network();
             let planned_address = planned.address_at_offset(offset).ok_or_else(|| {
                 anyhow!(
-                    "{COMPOSE_CLONE_ISOLATION_INVALID}: Compose network `{}` IPAM field `aux_addresses` does not fit the planned subnet; choose a subnet_prefix that preserves every requested address offset",
+                    "{COMPOSE_CLONE_ISOLATION_INVALID}: Compose network `{}` IPAM field `aux_addresses` does not fit the planned subnet; choose a compose.subnets.prefix that preserves every requested address offset",
                     requested.network
                 )
             })?;
@@ -833,9 +822,8 @@ mod tests {
             scan: &scan,
             daemon: &daemon,
             state: &[],
-            enabled: true,
             relocation: true,
-            subnet_pool: Some("10.200.0.0/16"),
+            subnet_pool: Ipv4Cidr::parse("10.200.0.0/16"),
             subnet_prefix: Some(24),
             rebuild: false,
         })
@@ -971,9 +959,8 @@ mod tests {
             scan: &scan,
             daemon: &daemon,
             state: &[],
-            enabled: true,
             relocation: true,
-            subnet_pool: Some("10.200.0.0/16"),
+            subnet_pool: Ipv4Cidr::parse("10.200.0.0/16"),
             subnet_prefix: Some(24),
             rebuild: false,
         })
@@ -993,9 +980,8 @@ mod tests {
             scan: &scan,
             daemon: &daemon,
             state: &[],
-            enabled: true,
             relocation: true,
-            subnet_pool: Some("10.200.0.0/16"),
+            subnet_pool: Ipv4Cidr::parse("10.200.0.0/16"),
             subnet_prefix: Some(24),
             rebuild: false,
         })
@@ -1027,9 +1013,8 @@ mod tests {
             scan: &scan,
             daemon: &ComposeIsolationDaemonSnapshot::default(),
             state: &[],
-            enabled: true,
             relocation: true,
-            subnet_pool: Some("10.200.0.0/16"),
+            subnet_pool: Ipv4Cidr::parse("10.200.0.0/16"),
             subnet_prefix: Some(24),
             rebuild: false,
         })
@@ -1140,9 +1125,8 @@ mod tests {
             scan: &scan,
             daemon: &ComposeIsolationDaemonSnapshot::default(),
             state: &[],
-            enabled: true,
             relocation: true,
-            subnet_pool: Some("10.200.0.0/16"),
+            subnet_pool: Ipv4Cidr::parse("10.200.0.0/16"),
             subnet_prefix: Some(24),
             rebuild: false,
         })
@@ -1177,9 +1161,8 @@ mod tests {
             scan: &scan,
             daemon: &daemon,
             state: &[],
-            enabled: true,
             relocation: true,
-            subnet_pool: Some("10.200.0.0/29"),
+            subnet_pool: Ipv4Cidr::parse("10.200.0.0/29"),
             subnet_prefix: Some(30),
             rebuild: false,
         })
@@ -1218,9 +1201,8 @@ mod tests {
             scan: &scan,
             daemon: &daemon,
             state: &state,
-            enabled: true,
             relocation: true,
-            subnet_pool: Some("10.200.0.0/16"),
+            subnet_pool: Ipv4Cidr::parse("10.200.0.0/16"),
             subnet_prefix: Some(24),
             rebuild: false,
         })
@@ -1234,9 +1216,8 @@ mod tests {
             scan: &scan,
             daemon: &ComposeIsolationDaemonSnapshot::default(),
             state: &state,
-            enabled: true,
             relocation: true,
-            subnet_pool: Some("10.200.0.0/16"),
+            subnet_pool: Ipv4Cidr::parse("10.200.0.0/16"),
             subnet_prefix: Some(24),
             rebuild: false,
         })
@@ -1265,9 +1246,8 @@ mod tests {
                 scan: &scan,
                 daemon: &ComposeIsolationDaemonSnapshot::default(),
                 state: &state,
-                enabled: true,
                 relocation: true,
-                subnet_pool: Some("10.200.0.0/16"),
+                subnet_pool: Ipv4Cidr::parse("10.200.0.0/16"),
                 subnet_prefix: Some(24),
                 rebuild,
             })
@@ -1294,9 +1274,8 @@ mod tests {
             scan: &scan,
             daemon: &ComposeIsolationDaemonSnapshot::default(),
             state: &[],
-            enabled: true,
             relocation: true,
-            subnet_pool: Some("10.200.1.0/24"),
+            subnet_pool: Ipv4Cidr::parse("10.200.1.0/24"),
             subnet_prefix: Some(24),
             rebuild: false,
         })
@@ -1324,9 +1303,8 @@ mod tests {
             scan: &scan,
             daemon: &ComposeIsolationDaemonSnapshot::default(),
             state: &[],
-            enabled: true,
             relocation: true,
-            subnet_pool: Some("10.200.0.0/16"),
+            subnet_pool: Ipv4Cidr::parse("10.200.0.0/16"),
             subnet_prefix: Some(24),
             rebuild: false,
         })
@@ -1351,9 +1329,8 @@ mod tests {
             scan: &scan,
             daemon: &ComposeIsolationDaemonSnapshot::default(),
             state: &[],
-            enabled: true,
             relocation: true,
-            subnet_pool: Some("10.200.0.0/16"),
+            subnet_pool: Ipv4Cidr::parse("10.200.0.0/16"),
             subnet_prefix: Some(24),
             rebuild: false,
         })
@@ -1384,9 +1361,8 @@ mod tests {
             scan: &scan,
             daemon: &ComposeIsolationDaemonSnapshot::default(),
             state: &[],
-            enabled: true,
             relocation: true,
-            subnet_pool: Some("10.200.0.0/16"),
+            subnet_pool: Ipv4Cidr::parse("10.200.0.0/16"),
             subnet_prefix: Some(24),
             rebuild: false,
         })
@@ -1426,9 +1402,8 @@ mod tests {
                 scan: &scan,
                 daemon: &ComposeIsolationDaemonSnapshot::default(),
                 state: &[],
-                enabled: true,
                 relocation: true,
-                subnet_pool: Some("10.200.0.0/16"),
+                subnet_pool: Ipv4Cidr::parse("10.200.0.0/16"),
                 subnet_prefix: Some(24),
                 rebuild: false,
             })
@@ -1469,9 +1444,8 @@ mod tests {
             scan: &scan,
             daemon,
             state: &[],
-            enabled: true,
             relocation: true,
-            subnet_pool: Some("10.200.0.0/16"),
+            subnet_pool: Ipv4Cidr::parse("10.200.0.0/16"),
             subnet_prefix: Some(24),
             rebuild: false,
         };
@@ -1523,9 +1497,8 @@ mod tests {
             scan: &scan,
             daemon: &daemon,
             state: &[],
-            enabled: true,
             relocation: true,
-            subnet_pool: Some("10.200.0.0/16"),
+            subnet_pool: Ipv4Cidr::parse("10.200.0.0/16"),
             subnet_prefix: Some(24),
             rebuild: false,
         };
@@ -1569,9 +1542,8 @@ mod tests {
             scan: &scan,
             daemon,
             state: &[],
-            enabled: true,
             relocation: true,
-            subnet_pool: Some("10.200.0.0/16"),
+            subnet_pool: Ipv4Cidr::parse("10.200.0.0/16"),
             subnet_prefix: Some(24),
             rebuild: false,
         };
@@ -1633,9 +1605,8 @@ mod tests {
             scan: &scan,
             daemon: &daemon,
             state: &[],
-            enabled: true,
             relocation: true,
-            subnet_pool: Some("10.200.0.0/16"),
+            subnet_pool: Ipv4Cidr::parse("10.200.0.0/16"),
             subnet_prefix: Some(24),
             rebuild: true,
         };
@@ -1679,7 +1650,6 @@ mod tests {
             model: &model,
             scan: &scan,
             workspace_id: "abc123def456",
-            enabled: true,
             rewrite_container_names: true,
             rewrite_resource_names: true,
         });
@@ -1758,7 +1728,6 @@ mod tests {
             model: &model,
             scan: &scan,
             workspace_id: "abc123def456",
-            enabled: true,
             rewrite_container_names: true,
             rewrite_resource_names: true,
         });
@@ -1824,7 +1793,6 @@ mod tests {
             model: &model,
             scan: &scan,
             workspace_id: "abc123def456",
-            enabled: true,
             rewrite_container_names: true,
             rewrite_resource_names: true,
         });
@@ -1834,7 +1802,7 @@ mod tests {
     }
 
     #[test]
-    fn name_rewrite_plan_is_empty_without_clone_isolation_opt_in() {
+    fn name_rewrite_plan_is_empty_with_both_policies_disabled() {
         let model: ComposeConfigModel = serde_json::from_value(serde_json::json!({
             "services": {
                 "app": {"image": "alpine:3.20", "container_name": "fixed-app"}
@@ -1848,9 +1816,8 @@ mod tests {
             model: &model,
             scan: &scan,
             workspace_id: "abc123def456",
-            enabled: false,
-            rewrite_container_names: true,
-            rewrite_resource_names: true,
+            rewrite_container_names: false,
+            rewrite_resource_names: false,
         });
 
         assert_eq!(plan.services, Vec::new());
@@ -1874,7 +1841,7 @@ mod tests {
                 model: &model,
                 scan: &scan,
                 workspace_id: "abc123def456",
-                enabled: true,
+
                 rewrite_container_names,
                 rewrite_resource_names,
             })

@@ -447,7 +447,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
@@ -492,7 +492,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
@@ -531,7 +531,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
@@ -565,7 +565,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };

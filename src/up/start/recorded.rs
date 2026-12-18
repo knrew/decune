@@ -18,6 +18,7 @@ use crate::{
         attach::run_shell,
         exec_target::UpExecTarget,
         existing::{CONFIG_CHANGED_ERROR, config_changed},
+        finish_joined_session, finish_up, join_github_session,
     },
     workspace::Workspace,
 };
@@ -30,30 +31,45 @@ pub(in crate::up) struct RecordedUp {
     context: ExecContextState,
     container: ContainerInspect,
     pub(in crate::up) outcome: UpOutcome,
+    pub(in crate::up) github_cli: bool,
 }
 
 impl RecordedUp {
-    pub(in crate::up) async fn attach(self) -> Result<i64> {
-        let environment = recorded_exec_environment(
-            &self.client,
-            &self.workspace,
-            &self.context,
-            &self.container,
-        )
-        .await?;
-        run_shell(
-            &self.client,
-            &UpExecTarget {
-                id: self.context.container_id,
-                display_name: self.outcome.container_name,
-            },
-            self.context.shell_override.as_deref(),
-            self.context.remote_user_shell.as_deref(),
-            self.context.remote_user,
-            self.context.workspace_folder,
-            environment,
-        )
-        .await
+    pub(in crate::up) async fn attach(self, workspace_lock: std::fs::File) -> Result<i64> {
+        let container_id = self.context.container_id.clone();
+        let github = if self.github_cli {
+            join_github_session(&self.client, &self.workspace, &container_id).await?
+        } else {
+            None
+        };
+        drop(workspace_lock);
+        let result = async {
+            let environment = recorded_exec_environment(
+                &self.client,
+                &self.workspace,
+                &self.context,
+                &self.container,
+                github.as_ref(),
+            )
+            .await?;
+            run_shell(
+                &self.client,
+                &UpExecTarget {
+                    id: self.context.container_id,
+                    display_name: self.outcome.container_name,
+                },
+                self.context.shell_override.as_deref(),
+                self.context.remote_user_shell.as_deref(),
+                self.context.remote_user,
+                self.context.workspace_folder,
+                environment,
+            )
+            .await
+        }
+        .await;
+        let cleanup =
+            finish_joined_session(&self.client, &self.workspace, &container_id, github).await;
+        finish_up(result, cleanup).map(|(code, ())| code)
     }
 }
 
@@ -78,6 +94,7 @@ pub(super) async fn recorded_startup(
             && published_ports.automatic_relocation.is_none(),
         CONFIG_CHANGED_ERROR
     );
+    super::validate_existing_credentials(workspace, primary, plan.config.host)?;
     let state_dir = workspace.paths().state_dir();
     let mut saved = state::load_state_file(state_dir)
         .context(CONFIG_CHANGED_ERROR)?
@@ -110,6 +127,7 @@ pub(super) async fn recorded_startup(
             container_name: primary.name.clone(),
             reused: true,
         },
+        github_cli: plan.config.host.github_cli,
     }))))
 }
 

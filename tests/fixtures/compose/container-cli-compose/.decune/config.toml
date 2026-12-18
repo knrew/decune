@@ -1,26 +1,21 @@
-shell   = "/bin/sh"
-version = 1
+use_global_config = false
+version           = 1
 
-[[ports]]
+[session]
+container_cli = true
+shell         = "/bin/sh"
+
+[[forward.manual]]
 container = 4321
 host      = "__PRIMARY_HOST_PORT__"
 label     = "primary"
 service   = "app"
 
-[[ports]]
+[[forward.manual]]
 container = 5432
 host      = "__SIDECAR_HOST_PORT__"
 label     = "worker"
 service   = "worker"
 
-[ports.auto]
-enabled = false
-
-[container.cli]
-enabled = true
-
-[credentials.git]
-enabled = false
-
-[credentials.github]
-enabled = false
+[forward.auto]
+mode = "off"

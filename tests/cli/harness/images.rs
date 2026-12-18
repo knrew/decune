@@ -56,10 +56,6 @@ printf '%s\n' \
   '  cat > "$GH_CONFIG_DIR/token"' \
   '  exit 0' \
   'fi' \
-  'if [ "$1" = auth ] && [ "$2" = setup-git ]; then' \
-  '  test "${GH_CONFIG_DIR:-}" = /run/decune/gh' \
-  '  exit 0' \
-  'fi' \
   'echo "unexpected fake gh command: $*" >&2' \
   'exit 91' \
   >/usr/local/bin/gh

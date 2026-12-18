@@ -142,7 +142,7 @@ pub struct ForwardAgentRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ForwardAgentScanRequest {
     pub min: u16,
-    pub max: u16,
+    pub max_inclusive: u16,
     pub ignore: Vec<u16>,
 }
 
@@ -154,6 +154,22 @@ pub struct ForwardAgentScanResponse {
 #[cfg(test)]
 mod tests {
     use super::{CliQueryRequest, HostDaemonError, HostDaemonResponse, REQUEST_TYPE_CLI_QUERY};
+
+    #[test]
+    fn forward_agent_scan_uses_an_inclusive_upper_bound_on_the_wire() {
+        let scan = super::ForwardAgentScanRequest {
+            min: u16::MAX,
+            max_inclusive: u16::MAX,
+            ignore: Vec::new(),
+        };
+        let request = serde_json::to_value(&scan).unwrap();
+        assert_eq!(
+            request,
+            serde_json::json!({"min": 65535, "max_inclusive": 65535, "ignore": []})
+        );
+        let parsed: super::ForwardAgentScanRequest = serde_json::from_value(request).unwrap();
+        assert_eq!(parsed.max_inclusive, u16::MAX);
+    }
 
     #[test]
     fn success_response_round_trips_with_warnings() {

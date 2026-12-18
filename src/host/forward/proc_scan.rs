@@ -32,7 +32,7 @@ fn detect_listen_ports_from_proc_paths(
         tcp6.as_str(),
         tcp6_dual_stack,
         scan.min,
-        scan.max,
+        scan.max_inclusive,
         &scan.ignore,
     )
 }
@@ -75,7 +75,7 @@ fn listen_ports_from_proc_contents(
     ipv6_tcp_table: &str,
     tcp6_dual_stack: bool,
     min: u16,
-    max: u16,
+    max_inclusive: u16,
     ignore: &[u16],
 ) -> Result<Vec<u16>> {
     let ignored = ignore.iter().copied().collect::<BTreeSet<_>>();
@@ -85,7 +85,7 @@ fn listen_ports_from_proc_contents(
         let Some(port) = parse_proc_net_tcp_listen_port(line)? else {
             continue;
         };
-        if port >= min && port < max && !ignored.contains(&port) {
+        if port >= min && port <= max_inclusive && !ignored.contains(&port) {
             ports.insert(port);
         }
     }
@@ -93,7 +93,7 @@ fn listen_ports_from_proc_contents(
         let Some(port) = parse_proc_net_tcp6_listen_port(line, tcp6_dual_stack)? else {
             continue;
         };
-        if port >= min && port < max && !ignored.contains(&port) {
+        if port >= min && port <= max_inclusive && !ignored.contains(&port) {
             ports.insert(port);
         }
     }
@@ -196,6 +196,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scan_includes_65535_and_excludes_65534() {
+        let tcp = "sl local_address remote_address st\n0: 0100007F:FFFE 00000000:0000 0A\n1: 0100007F:FFFF 00000000:0000 0A\n";
+        let ports =
+            listen_ports_from_proc_contents(tcp, "", false, u16::MAX, u16::MAX, &[]).unwrap();
+        assert_eq!(ports, [u16::MAX]);
+    }
+
+    #[test]
     fn proc_net_tcp_parser_detects_listen_ports_from_tcp_and_tcp6() {
         let tcp = "\
   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
@@ -228,7 +236,7 @@ mod tests {
         .unwrap();
         let scan = ForwardAgentScanRequest {
             min: 4321,
-            max: 4322,
+            max_inclusive: 4322,
             ignore: Vec::new(),
         };
 

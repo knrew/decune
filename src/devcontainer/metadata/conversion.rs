@@ -323,7 +323,6 @@ mod tests {
             config.ports.entries,
             vec![
                 LayerPort {
-                    enabled: true,
                     service: None,
                     container: 3000,
                     host: None,
@@ -333,7 +332,6 @@ mod tests {
                     label: Some("web".to_owned()),
                 },
                 LayerPort {
-                    enabled: true,
                     service: None,
                     container: 5432,
                     host: None,
@@ -373,7 +371,6 @@ mod tests {
             config.ports.entries,
             vec![
                 LayerPort {
-                    enabled: true,
                     service: None,
                     container: 3000,
                     host: None,
@@ -383,7 +380,6 @@ mod tests {
                     label: None,
                 },
                 LayerPort {
-                    enabled: true,
                     service: None,
                     container: 3001,
                     host: None,
@@ -393,7 +389,6 @@ mod tests {
                     label: None,
                 },
                 LayerPort {
-                    enabled: true,
                     service: Some("db".to_owned()),
                     container: 5432,
                     host: None,
@@ -437,7 +432,6 @@ mod tests {
         assert_eq!(
             config.ports.entries,
             vec![LayerPort {
-                enabled: true,
                 service: None,
                 container: 3000,
                 host: None,
@@ -467,7 +461,6 @@ mod tests {
         assert_eq!(
             config.ports.entries[0],
             LayerPort {
-                enabled: true,
                 service: None,
                 container: 3000,
                 host: None,

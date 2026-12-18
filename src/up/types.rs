@@ -22,13 +22,12 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MountResolution {
     Resolve,
-    ReadOnly,
     DeferConfigMounts,
 }
 
 impl MountResolution {
     pub(crate) const fn resolves_config_mounts(self) -> bool {
-        matches!(self, Self::Resolve | Self::ReadOnly)
+        matches!(self, Self::Resolve)
     }
 }
 
@@ -120,8 +119,10 @@ pub(crate) struct UpPlan {
     pub(crate) uid_gid_sync_plan: UidGidSyncPlan,
     pub(crate) workspace_folder: String,
     pub(crate) mounts: Vec<DockerMountSpec>,
+    pub(crate) bind_source_dirs: Vec<String>,
     pub(crate) dotfile_skeletons: Vec<DotfileSkeletonPlan>,
     pub(crate) forward_ports: Vec<ResolvedForwardPort>,
+    pub(crate) ssh_agent_identity: Option<String>,
     pub(crate) ignored_detached_forwarding: bool,
 }
 

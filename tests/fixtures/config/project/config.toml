@@ -1,0 +1,25 @@
+version = 1
+
+[features]
+"ghcr.io/devcontainers/features/github-cli:1" = {}
+
+[container_env]
+APP_ENV = "development"
+
+[remote_env]
+PATH = "${containerEnv:PATH}:/workspace/bin"
+
+[mounts]
+"/cache" = {volume = "cache-${devcontainerId}"}
+"/data"  = {access = "rw", bind = "./data", create_dir = true}
+
+[forward.auto]
+ignore = [5432]
+
+[[forward.manual]]
+container = 3000
+host      = 8080
+label     = "web"
+
+[[hooks.after_post_create]]
+command = ["./scripts/setup.sh", "two words"]

@@ -76,11 +76,17 @@ pub(crate) fn decide_existing_container(
     }
 }
 
-pub(super) fn container_matches_credential_mounts(
+pub(crate) fn container_matches_credential_mounts(
     container: &UpContainerSummary,
     required: &[DockerMountSpec],
 ) -> bool {
-    let existing = container.mounts.as_deref().unwrap_or_default();
+    credential_mounts_match(container.mounts.as_deref().unwrap_or_default(), required)
+}
+
+pub(crate) fn credential_mounts_match(
+    existing: &[UpMountSummary],
+    required: &[DockerMountSpec],
+) -> bool {
     required.iter().all(|mount| {
         existing
             .iter()
@@ -272,7 +278,7 @@ pub(crate) fn existing_container_config_hash(container: &UpContainerSummary) -> 
 mod tests {
     use super::*;
     use crate::{
-        config::{resolved::ResolvedCredentials, types::MountType},
+        config::{resolved::HostPermissions, types::MountType},
         docker::container::{ContainerMount, ContainerState},
         host::credentials::{CredentialForwarding, SshAgentSocket},
         up::test_support::{mount_summary_with_type, mount_summary_with_type_and_read_only},
@@ -311,12 +317,19 @@ mod tests {
 
     fn runtime_mounts(socket: Option<&str>, github: bool) -> Vec<DockerMountSpec> {
         let socket = socket.map_or(SshAgentSocket::Missing, |path| {
-            SshAgentSocket::Available(path.into())
+            SshAgentSocket::Available(path.into(), "identity".to_owned())
         });
-        CredentialForwarding::resolve(&ResolvedCredentials::default(), socket)
-            .unwrap()
-            .mount_plan(std::path::Path::new("/tmp"), github)
-            .mounts()
+        CredentialForwarding::resolve(
+            HostPermissions {
+                ssh_agent: crate::config::types::SshAgentMode::Auto,
+                github_cli: github,
+                ..Default::default()
+            },
+            socket,
+        )
+        .unwrap()
+        .mount_plan(std::path::Path::new("/tmp"))
+        .mounts()
     }
 
     fn runtime_container() -> UpContainerSummary {
@@ -404,7 +417,7 @@ mod tests {
         let mut container = runtime_container();
         let required = runtime_mounts(None, true);
         let token = mount_summary_with_type_and_read_only(
-            Some("/tmp/secrets/github-token"),
+            Some("/tmp.auth/github-token"),
             GITHUB_CLI_TOKEN_TARGET,
             MountType::Bind,
             true,
@@ -483,7 +496,7 @@ mod tests {
                 ContainerMount {
                     typ: Some("bind".to_owned()),
                     name: None,
-                    source: Some("/tmp/secrets/github-token".to_owned()),
+                    source: Some("/tmp.auth/github-token".to_owned()),
                     destination: Some(GITHUB_CLI_TOKEN_TARGET.to_owned()),
                     rw: Some(false),
                 },

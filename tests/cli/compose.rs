@@ -376,8 +376,9 @@ fn compose_clone_isolation_opt_in_rewrites_fixed_names_in_generated_override() {
             r"
             version = 1
 
-            [compose.clone_isolation]
-            enabled = true
+            [compose]
+            rewrite_container_names = true
+            rewrite_resource_names = true
             ",
         )
         .unwrap();
@@ -472,8 +473,9 @@ fn compose_clone_isolation_without_opt_in_does_not_rewrite_fixed_names() {
             r"
             version = 1
 
-            [compose.clone_isolation]
-            enabled = false
+            [compose]
+            rewrite_container_names = false
+            rewrite_resource_names = false
             ",
         )
         .unwrap();
@@ -541,8 +543,9 @@ fn compose_clone_isolation_list_reference_rewrite_requires_compose_v2_24_4() {
             r"
             version = 1
 
-            [compose.clone_isolation]
-            enabled = true
+            [compose]
+            rewrite_container_names = true
+            rewrite_resource_names = true
             ",
         )
         .unwrap();
@@ -597,19 +600,10 @@ fn compose_clone_isolation_relocates_fixed_subnet_after_occupied_initial_slot() 
             r#"
             version = 1
 
-            [compose.clone_isolation]
-            enabled = true
+            [compose.subnets]
+            pool = "10.200.0.0/24"
+            prefix = 25
 
-            [compose.clone_isolation.networks]
-            relocation = true
-            subnet_pool = "10.200.0.0/24"
-            subnet_prefix = 25
-
-            [credentials.git]
-            enabled = false
-
-            [credentials.github]
-            enabled = false
             "#,
         )
         .unwrap();
@@ -676,13 +670,9 @@ fn compose_clone_isolation_rejects_unknown_ipam_fields_before_compose_up() {
             r#"
             version = 1
 
-            [compose.clone_isolation]
-            enabled = true
-
-            [compose.clone_isolation.networks]
-            relocation = true
-            subnet_pool = "10.200.0.0/24"
-            subnet_prefix = 25
+            [compose.subnets]
+            pool = "10.200.0.0/24"
+            prefix = 25
             "#,
         )
         .unwrap();
@@ -735,13 +725,9 @@ fn compose_clone_isolation_rejects_subnetless_ipam_config_before_compose_up() {
             r#"
             version = 1
 
-            [compose.clone_isolation]
-            enabled = true
-
-            [compose.clone_isolation.networks]
-            relocation = true
-            subnet_pool = "10.200.0.0/24"
-            subnet_prefix = 25
+            [compose.subnets]
+            pool = "10.200.0.0/24"
+            prefix = 25
             "#,
         )
         .unwrap();
@@ -794,13 +780,9 @@ fn compose_clone_isolation_rejects_undeclared_stale_endpoint_before_compose_up()
             r#"
             version = 1
 
-            [compose.clone_isolation]
-            enabled = true
-
-            [compose.clone_isolation.networks]
-            relocation = true
-            subnet_pool = "10.200.0.0/24"
-            subnet_prefix = 25
+            [compose.subnets]
+            pool = "10.200.0.0/24"
+            prefix = 25
             "#,
         )
         .unwrap();
@@ -857,18 +839,13 @@ fn compose_clone_isolation_rejects_stale_address_left_by_multi_network_endpoint(
             r#"
             version = 1
 
-            [compose.clone_isolation]
-            enabled = true
+            [compose.subnets]
+            pool = "10.200.0.0/16"
+            prefix = 25
 
-            [compose.clone_isolation.networks]
-            relocation = true
-            subnet_pool = "10.200.0.0/16"
-            subnet_prefix = 25
+            [compose.subnets.endpoints.app]
 
-            [[compose.clone_isolation.endpoints]]
-            service = "app"
-            env = "HOST_AGENT_ENDPOINT"
-            value = "grpc://${decune.network.grpc.gateway}:50051/failover/10.100.0.1"
+            HOST_AGENT_ENDPOINT = "grpc://${decune.network.grpc.gateway}:50051/failover/10.100.0.1"
             "#,
         )
         .unwrap();
@@ -919,24 +896,14 @@ fn compose_clone_isolation_renders_declared_endpoint_in_generated_override() {
             r#"
             version = 1
 
-            [compose.clone_isolation]
-            enabled = true
+            [compose.subnets]
+            pool = "10.200.0.0/24"
+            prefix = 25
 
-            [compose.clone_isolation.networks]
-            relocation = true
-            subnet_pool = "10.200.0.0/24"
-            subnet_prefix = 25
+            [compose.subnets.endpoints.app]
 
-            [[compose.clone_isolation.endpoints]]
-            service = "app"
-            env = "HOST_AGENT_ENDPOINT"
-            value = "grpc://${decune.network.grpc.gateway}:50051"
+            HOST_AGENT_ENDPOINT = "grpc://${decune.network.grpc.gateway}:50051"
 
-            [credentials.git]
-            enabled = false
-
-            [credentials.github]
-            enabled = false
             "#,
         )
         .unwrap();
@@ -973,7 +940,7 @@ fn compose_clone_isolation_renders_declared_endpoint_in_generated_override() {
 }
 
 #[test]
-fn compose_clone_isolation_endpoint_reports_disabled_network_relocation() {
+fn compose_subnet_endpoint_requires_pool() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
@@ -996,16 +963,9 @@ fn compose_clone_isolation_endpoint_reports_disabled_network_relocation() {
             r#"
             version = 1
 
-            [compose.clone_isolation]
-            enabled = true
+            [compose.subnets.endpoints.app]
 
-            [compose.clone_isolation.networks]
-            relocation = false
-
-            [[compose.clone_isolation.endpoints]]
-            service = "app"
-            env = "HOST_AGENT_ENDPOINT"
-            value = "grpc://${decune.network.grpc.gateway}:50051"
+            HOST_AGENT_ENDPOINT = "grpc://${decune.network.grpc.gateway}:50051"
             "#,
         )
         .unwrap();
@@ -1025,20 +985,17 @@ fn compose_clone_isolation_endpoint_reports_disabled_network_relocation() {
         .stdout(predicate::str::is_empty())
         .stderr(
             predicate::str::contains("compose_clone_isolation_invalid")
-                .and(predicate::str::contains("network relocation is disabled"))
-                .and(predicate::str::contains(
-                    "compose.clone_isolation.networks.relocation = true",
-                )),
+                .and(predicate::str::contains("compose.subnets requires a pool")),
         );
 }
 
 #[test]
-fn disabled_compose_clone_isolation_warns_for_endpoint_and_does_not_override_fixed_subnet() {
+fn compose_global_pool_alone_does_not_override_fixed_subnet() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     let state_home = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
-    workspace.create_dir(".decune").unwrap();
+    host_tools.create_dir("decune").unwrap();
     workspace
         .write_file(
             ".devcontainer/devcontainer.json",
@@ -1051,30 +1008,14 @@ fn disabled_compose_clone_isolation_warns_for_endpoint_and_does_not_override_fix
             "services:\n  app:\n    image: alpine:3.20\n",
         )
         .unwrap();
-    workspace
+    host_tools
         .write_file(
-            ".decune/config.toml",
+            "decune/config.toml",
             r#"
             version = 1
 
-            [compose.clone_isolation]
-            enabled = false
-
-            [compose.clone_isolation.networks]
-            relocation = true
-            subnet_pool = "10.200.0.0/24"
-            subnet_prefix = 25
-
-            [[compose.clone_isolation.endpoints]]
-            service = "app"
-            env = "HOST_AGENT_ENDPOINT"
-            value = "grpc://${decune.network.grpc.gateway}:50051"
-
-            [credentials.git]
-            enabled = false
-
-            [credentials.github]
-            enabled = false
+            [compose.subnets]
+            pool = "10.200.0.0/24"
             "#,
         )
         .unwrap();
@@ -1088,15 +1029,14 @@ fn disabled_compose_clone_isolation_warns_for_endpoint_and_does_not_override_fix
     decune_with_fake_container_tools(&host_tools)
         .env("PATH", &fake_path)
         .env("XDG_STATE_HOME", state_home.path())
+        .env("XDG_CONFIG_HOME", host_tools.path())
         .env("XDG_RUNTIME_DIR", host_tools.path())
         .env("DECUNE_FAKE_SUBNET_RELOCATION", "1")
         .args(["up", "--detach"])
         .arg(&workspace_root)
         .assert()
         .success()
-        .stderr(predicate::str::contains(
-            "compose.clone_isolation.endpoints is ignored because compose.clone_isolation.enabled is false",
-        ));
+        .stderr(predicate::str::contains("Started dev container"));
 
     let generated = fs::read_to_string(
         state_home
@@ -1199,7 +1139,7 @@ fn compose_reports_all_fixed_resource_name_conflicts_before_compose_up() {
 }
 
 #[test]
-fn compose_without_clone_sensitive_config_does_not_list_networks() {
+fn compose_without_clone_sensitive_resources_skips_isolation_lookups() {
     let workspace = support::TempWorkspace::new().unwrap();
     let host_tools = support::TempWorkspace::new().unwrap();
     workspace.create_dir(".devcontainer").unwrap();
@@ -1225,6 +1165,11 @@ fn compose_without_clone_sensitive_config_does_not_list_networks() {
             ",
         )
         .unwrap();
+    workspace.create_dir(".decune").unwrap();
+    workspace.write_file(
+        ".decune/config.toml",
+        "version = 1\n[compose]\nrelocate_ports = true\nrewrite_container_names = true\nrewrite_resource_names = true\n[compose.subnets]\npool = '10.224.0.0/16'\n",
+    ).unwrap();
     let fake_path = fake_docker_path(
         &host_tools,
         "cli/compose/compose-up-without-clone-sensitive-config-does-not-list-networks.sh",
@@ -1243,6 +1188,11 @@ fn compose_without_clone_sensitive_config_does_not_list_networks() {
         .stderr(predicate::str::contains("Started dev container"));
 
     let commands = fs::read_to_string(command_log).unwrap();
+    assert!(
+        !commands
+            .lines()
+            .any(|command| command == "ps --format {{.ID}}")
+    );
     // One config validates the preliminary plan and one prepares startup context. The latter
     // must not be repeated when the lifecycle targets the whole Compose project.
     assert_eq!(
@@ -1922,6 +1872,7 @@ fn compose_exec_lifecycle_shell_attach_returns_shell_exit_and_defaults_to_stop_c
             ".decune/config.toml",
             r#"
             version = 1
+            [session]
             shell = "/usr/local/bin/decune-shell"
             "#,
         )
@@ -2029,12 +1980,11 @@ fn compose_dotfiles_attached_up_prepares_lifecycle_once_before_post_attach() {
             ".decune/config.toml",
             r#"
             version = 1
+            [session]
             shell = "/usr/local/bin/decune-shell"
 
-            [[dotfiles]]
-            source = "dotfiles/gitconfig"
-            target = ".gitconfig"
-            on_conflict = "backup"
+            [dotfiles]
+            ".gitconfig" = { source = "dotfiles/gitconfig", on_conflict = "backup" }
             "#,
         )
         .unwrap();
@@ -2116,18 +2066,9 @@ fn compose_dotfile_skeleton_override_uses_unique_backing_directory_mounts() {
             version = 1
             use_global_config = false
 
-            [credentials.github]
-            enabled = false
-
-            [[dotfiles]]
-            source = "dotfiles-src/tool-a"
-            target = ".config/tool-a"
-            read_only = true
-
-            [[dotfiles]]
-            source = "dotfiles-src/tool-b"
-            target = ".config/tool-b"
-            read_only = true
+            [dotfiles]
+            ".config/tool-a" = { source = "dotfiles-src/tool-a" }
+            ".config/tool-b" = { source = "dotfiles-src/tool-b" }
             "#,
         )
         .unwrap();
@@ -2207,23 +2148,7 @@ fn compose_credentials_runs_git_https_helper_setup_in_primary_container() {
             "#,
         )
         .unwrap();
-    workspace
-        .write_file(
-            ".decune/config.toml",
-            r#"
-            version = 1
-
-            [credentials.git]
-            enabled = true
-            copy_user = false
-            https = "host-helper"
-            ssh_agent = "off"
-
-            [credentials.github]
-            enabled = false
-            "#,
-        )
-        .unwrap();
+    write_global_host_config(r#"git_https = "read-write""#);
     let command_log = host_tools.path().join("commands.log");
     let fake_path = fake_docker_path(
         &host_tools,
@@ -2287,6 +2212,7 @@ fn compose_stop_container_shutdown_succeeds_when_primary_is_already_stopped() {
             ".decune/config.toml",
             r#"
             version = 1
+            [session]
             shell = "/usr/local/bin/decune-shell"
             "#,
         )
@@ -2357,6 +2283,7 @@ fn compose_lifecycle_detach_skips_post_attach_shell_attach_and_shutdown() {
             ".decune/config.toml",
             r#"
             version = 1
+            [session]
             shell = "/usr/local/bin/decune-shell"
             "#,
         )

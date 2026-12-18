@@ -231,7 +231,7 @@ mod tests {
         let response = handle_host_daemon_request(
             br#"{"version":1,"type":"credential","action":"get","input":"protocol=https\nhost=github.com\n\n"}"#,
             &executor,
-            GitHttpsMode::HostHelper,
+            GitHttpsMode::ReadWrite,
             &ContainerCliQueryRuntime::Disabled,
         );
 
@@ -259,7 +259,7 @@ mod tests {
         let response = handle_host_daemon_request(
             br#"{"version":1,"type":"credential","action":"store","input":"protocol=https\nhost=github.com\nusername=octo\npassword=SECRET\n\n"}"#,
             &executor,
-            GitHttpsMode::HostHelper,
+            GitHttpsMode::ReadWrite,
             &ContainerCliQueryRuntime::Disabled,
         );
 
@@ -285,7 +285,7 @@ mod tests {
         let response = handle_host_daemon_request(
             br#"{"version":1,"type":"credential","action":"get","input":"password=SECRET\n\n"}"#,
             &executor,
-            GitHttpsMode::HostHelper,
+            GitHttpsMode::ReadWrite,
             &ContainerCliQueryRuntime::Disabled,
         );
         let response = serde_json::to_value(response_from_dispatch(response)).unwrap();
@@ -341,7 +341,7 @@ mod tests {
             .unwrap();
 
             let dispatch =
-                handle_host_daemon_request(&request, &executor, GitHttpsMode::HostHelper, &runtime);
+                handle_host_daemon_request(&request, &executor, GitHttpsMode::ReadWrite, &runtime);
 
             match dispatch {
                 HostDaemonRequestDispatch::CliQuery { query, .. } => assert_eq!(query, expected),
@@ -371,7 +371,7 @@ mod tests {
             let response = handle_host_daemon_request(
                 &request,
                 &executor,
-                GitHttpsMode::HostHelper,
+                GitHttpsMode::ReadWrite,
                 &ContainerCliQueryRuntime::Disabled,
             );
             let response = serde_json::to_value(response_from_dispatch(response)).unwrap();
@@ -394,7 +394,7 @@ mod tests {
         let response = handle_host_daemon_request(
             br#"{"version":1,"type":"cliQuery","command":"inspect","format":"text"}"#,
             &executor,
-            GitHttpsMode::HostHelper,
+            GitHttpsMode::ReadWrite,
             &runtime,
         );
         let response = serde_json::to_value(response_from_dispatch(response)).unwrap();
@@ -418,7 +418,7 @@ mod tests {
             .unwrap();
 
             let response =
-                handle_host_daemon_request(&request, &executor, GitHttpsMode::HostHelper, &runtime);
+                handle_host_daemon_request(&request, &executor, GitHttpsMode::ReadWrite, &runtime);
             let response = serde_json::to_value(response_from_dispatch(response)).unwrap();
 
             assert_eq!(response["error"]["code"], "unsupported_format");
@@ -446,7 +446,7 @@ mod tests {
             let request = serde_json::to_vec(&request).unwrap();
 
             let response =
-                handle_host_daemon_request(&request, &executor, GitHttpsMode::HostHelper, &runtime);
+                handle_host_daemon_request(&request, &executor, GitHttpsMode::ReadWrite, &runtime);
             let response = serde_json::to_value(response_from_dispatch(response)).unwrap();
 
             assert_eq!(response["error"]["code"], "invalid_request");
@@ -463,7 +463,7 @@ mod tests {
         let response = handle_host_daemon_request(
             br#"{"version":1,"type":"cliQuery","command":"status"}"#,
             &executor,
-            GitHttpsMode::HostHelper,
+            GitHttpsMode::ReadWrite,
             &runtime,
         );
         let response = serde_json::to_value(response_from_dispatch(response)).unwrap();

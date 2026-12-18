@@ -176,6 +176,8 @@ pub(crate) struct ComposeConfigService {
     #[serde(default)]
     pub(crate) environment: BTreeMap<String, JsonValue>,
     #[serde(default)]
+    pub(crate) volumes: Vec<JsonValue>,
+    #[serde(default)]
     pub(crate) volumes_from: Vec<String>,
     #[serde(default)]
     pub(crate) external_links: Vec<String>,

@@ -10,7 +10,10 @@ use clap::{Args, CommandFactory, Parser, Subcommand, error::ErrorKind};
 
 use crate::clean::{CleanOptions, CleanOutputOptions, CleanSafetyOptions, CleanScopeOptions};
 use crate::config::{
-    layer::{ConfigLayer, LayerAutoPorts, LayerCompose, LayerComposePublishedPorts, LayerPort},
+    layer::{
+        ConfigLayer, LayerAutoPorts, LayerCompose, LayerComposePublishedPorts, LayerManualPort,
+        LayerPort,
+    },
     ports::{PortSpecSegments, split_port_spec},
     types::{DEFAULT_PORT_HOST_IP, PortProtocol},
 };
@@ -80,7 +83,7 @@ struct UpArgs {
     build: UpBuildArgs,
     #[command(flatten)]
     forwarding: UpForwardingArgs,
-    /// Add a manual port forwarding rule.
+    /// Add a TCP forward with priority over forward.manual. Incompatible with --detach.
     #[arg(short = 'p', long = "port", value_name = "SPEC")]
     ports: Vec<ManualPort>,
     /// Workspace directory.
@@ -93,14 +96,14 @@ struct CliConfigArgs {
     /// Devcontainer metadata file.
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
-    /// Do not apply the global decune config.
+    /// Skip the global config, including all host integration permissions.
     #[arg(long)]
     no_global_config: bool,
 }
 
 #[derive(Debug, Args)]
 struct UpStartupArgs {
-    /// Start the container without attaching a shell.
+    /// Start without a shell. Port forwarding, Git HTTPS and GitHub authentication end on exit.
     #[arg(long)]
     detach: bool,
     /// Recreate an existing container while preserving managed volumes.
@@ -133,13 +136,13 @@ struct RebuildBuildArgs {
 
 #[derive(Debug, Args)]
 struct UpForwardingArgs {
-    /// Disable automatic port forwarding.
+    /// Disable automatic TCP port detection, overriding forward.auto.mode.
     #[arg(long)]
     no_auto_forward: bool,
-    /// Enable Compose automatic published port relocation for this run.
+    /// Enable automatic relocation of conflicting Compose ports (`compose.relocate_ports`).
     #[arg(long, conflicts_with = "no_automatic_published_port_relocation")]
     automatic_published_port_relocation: bool,
-    /// Disable Compose automatic published port relocation for this run.
+    /// Disable automatic relocation of conflicting Compose ports (`compose.relocate_ports`).
     #[arg(long, conflicts_with = "automatic_published_port_relocation")]
     no_automatic_published_port_relocation: bool,
 }
@@ -152,10 +155,10 @@ struct RebuildArgs {
     build: RebuildBuildArgs,
     #[command(flatten)]
     forwarding: UpForwardingArgs,
-    /// Start the container without attaching a shell.
+    /// Start without a shell. Port forwarding, Git HTTPS and GitHub authentication end on exit.
     #[arg(long)]
     detach: bool,
-    /// Add a manual port forwarding rule.
+    /// Add a TCP forward with priority over forward.manual. Incompatible with --detach.
     #[arg(short = 'p', long = "port", value_name = "SPEC")]
     ports: Vec<ManualPort>,
     /// Workspace directory.
@@ -552,7 +555,7 @@ fn cli_config_layer(ports: Vec<ManualPort>, options: CliConfigLayerOptions) -> C
     ConfigLayer {
         ports: ports.into_iter().map(ManualPort::into_layer_port).collect(),
         auto_ports: options.no_auto_forward.then(|| LayerAutoPorts {
-            enabled: Some(false),
+            mode: Some(crate::config::types::AutoForwardMode::Off),
             ..LayerAutoPorts::default()
         }),
         compose: LayerCompose {
@@ -618,17 +621,16 @@ fn parse_manual_port(value: &str) -> std::result::Result<ManualPort, String> {
 }
 
 impl ManualPort {
-    fn into_layer_port(self) -> LayerPort {
-        LayerPort {
-            enabled: true,
+    fn into_layer_port(self) -> LayerManualPort {
+        LayerManualPort::Add(LayerPort {
             service: None,
             container: self.container,
             host: self.host,
             host_ip: self.host_ip,
             protocol: self.protocol,
-            require_local: false,
+            require_local: true,
             label: None,
-        }
+        })
     }
 }
 
@@ -931,7 +933,10 @@ mod tests {
 
         let cli_layer = cli_config_layer(args.ports.clone(), args.forwarding.into());
 
-        assert_eq!(cli_layer.auto_ports.unwrap().enabled, Some(false));
+        assert_eq!(
+            cli_layer.auto_ports.unwrap().mode,
+            Some(crate::config::types::AutoForwardMode::Off)
+        );
         assert_eq!(
             cli_layer.compose.published_ports.automatic_relocation,
             Some(true)
@@ -1088,7 +1093,10 @@ mod tests {
 
         let options = rebuild_up_options_from_args(args).unwrap();
 
-        assert_eq!(options.cli_layer.auto_ports.unwrap().enabled, Some(false));
+        assert_eq!(
+            options.cli_layer.auto_ports.unwrap().mode,
+            Some(crate::config::types::AutoForwardMode::Off)
+        );
     }
 
     #[test]
@@ -1131,7 +1139,10 @@ mod tests {
 
         let layer = cli_config_layer(Vec::new(), args.forwarding.into());
 
-        assert_eq!(layer.auto_ports.unwrap().enabled, Some(false));
+        assert_eq!(
+            layer.auto_ports.unwrap().mode,
+            Some(crate::config::types::AutoForwardMode::Off)
+        );
         assert_eq!(
             layer.compose.published_ports.automatic_relocation,
             Some(true)
@@ -1158,7 +1169,10 @@ mod tests {
 
         let options = rebuild_up_options_from_args(args).unwrap();
 
-        assert_eq!(options.cli_layer.auto_ports.unwrap().enabled, Some(false));
+        assert_eq!(
+            options.cli_layer.auto_ports.unwrap().mode,
+            Some(crate::config::types::AutoForwardMode::Off)
+        );
     }
 
     #[test]

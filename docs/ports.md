@@ -6,7 +6,7 @@
 
 コンテナのポートをホスト側で使えるようにする経路は 2 つあります。
 
-- port forwarding: `forwardPorts`、decune `[[ports]]`、CLI `-p` による decune の機能です。Docker published port ではありません。既定ではホスト側の `127.0.0.1` で待ち受け、コンテナ側の port forward agent 経由でコンテナのポートへ転送します。コンテナ内で localhost にだけ待ち受けているプロセスにも届きます。
+- port forwarding: `forwardPorts`、decune `[[forward.manual]]`、CLI `-p` による decune の機能です。Docker published port ではありません。既定ではホスト側の `127.0.0.1` で待ち受け、コンテナ側の port forward agent 経由でコンテナのポートへ転送します。コンテナ内で localhost にだけ待ち受けているプロセスにも届きます。
 - published port: Docker が publish するホスト側のバインディングです。image-based / Dockerfile-based configuration では Dev Container `appPort`、Docker Compose-based configuration では Compose サービスの `ports` で指定します。
 
 使い分けの目安:
@@ -21,11 +21,13 @@ decune の port forwarding と、`appPort` から decune が生成する publish
 port forwarding は次の 3 か所で指定できます。
 
 - `devcontainer.json` の `forwardPorts`(例: `[5173]`)
-- decune config の `[[ports]]`(スキーマは [specification.md 5.9 節](specification.md#59-ports))
+- decune config の `[[forward.manual]]`(スキーマは [specification.md 5.9 節](specification.md#59-forwardmanual))
 - CLI の `decune up -p <SPEC>`(例: `-p 3000`、`-p 8080:3000`、`-p 127.0.0.1:8080:3000`。全形式は [specification.md 3.2 節](specification.md#32-up))
 
 ```toml
-[[ports]]
+version = 1
+
+[[forward.manual]]
 container = 3000
 host = 3000
 host_ip = "127.0.0.1"
@@ -34,19 +36,25 @@ label = "web"
 
 - `host` を省略するとコンテナのポートと同じ番号を試し、使用中なら空きポートへフォールバックします。フォールバックを警告で知りたい場合は `require_local = true` を設定します。実際に使われたエンドポイントは `decune ports` で確認できます。
 - 同じポートを複数の場所で指定した場合の優先順位とフォールバックの契約は [specification.md 9.5 節](specification.md#95-manual-forwarding-の優先順位とフォールバック)を参照してください。
-- Docker Compose-based configuration で primary service(`service` で指定した Compose サービス)以外へ転送する場合は、`forwardPorts` の `"service:port"` 形式(例: `"db:5432"`)または `[[ports]].service` を明示します。対象の sidecar service には転送用の artifact だけが配置されます([specification.md 9.6 節](specification.md#96-compose-モードの-service-解決と-sidecar-forwarding))。
+- Docker Compose-based configuration で primary service(`service` で指定した Compose サービス)以外へ転送する場合は、`forwardPorts` の `"service:port"` 形式(例: `"db:5432"`)または `[[forward.manual]].service` を明示します。対象の sidecar service には転送用の artifact だけが配置されます([specification.md 9.6 節](specification.md#96-compose-モードの-service-解決と-sidecar-forwarding))。
+
+手動転送の変更は次の通常の `up` で反映されます。`remove = true` で手動転送を外したポートも自動検出の対象です。検出も止める場合は `ignore` に追加します。
 
 ## automatic port forwarding
 
 decune は既定で、primary container 内で TCP で待ち受けているポートを検出して自動的に転送します。
 
-- 無効化するには `decune up --no-auto-forward` を使うか、`[ports.auto].enabled = false` を設定します。
-- 検出範囲(`min` / `max`)、除外ポート(`ignore`)、検出時の通知(`on_auto_forward`)は `[ports.auto]` で調整します。スキーマは [specification.md 5.10 節](specification.md#510-portsauto)、検出の挙動は [9.7 節](specification.md#97-automatic-forwarding)を参照してください。
+- 無効化するには `decune up --no-auto-forward` を使うか、`forward.auto.mode = "off"` を設定します。
+- 両端を含む検出範囲(`min` / `max`)、除外ポート(`ignore`)、検出時の通知(`mode`)は `[forward.auto]` で調整します。スキーマは [specification.md 5.10 節](specification.md#510-forwardauto)、検出の挙動は [9.7 節](specification.md#97-automatic-forwarding)を参照してください。
 
 ```toml
-[ports.auto]
+version = 1
+
+[forward.auto]
 ignore = [5432]
-on_auto_forward = "silent"
+mode = "silent"
+min = 1024
+max = 32767
 ```
 
 ## published port の指定
@@ -61,7 +69,7 @@ Docker published port は Compose サービスの `ports` に書きます。Dock
 
 ## `--detach` とポート
 
-`decune up --detach` では `up` 終了時に decune host daemon も停止するため、manual / automatic port forwarding は維持されません。`--detach` と CLI `-p` の併用はエラーになり、設定由来の `forwardPorts` / `[[ports]]` は警告を出して無視されます。detached なコンテナで公開が必要なポートは published port(`appPort` または Compose サービスの `ports`)を使ってください([specification.md 3.2 節](specification.md#32-up))。
+`decune up --detach` では `up` 終了時に decune host daemon も停止するため、manual / automatic port forwarding は維持されません。`--detach` と CLI `-p` の併用はエラーになり、設定由来の `forwardPorts` / `[[forward.manual]]` は警告を出して無視されます。detached なコンテナで公開が必要なポートは published port(`appPort` または Compose サービスの `ports`)を使ってください([specification.md 3.2 節](specification.md#32-up))。
 
 relocation(後述)されたエンドポイントも Docker/Compose の published binding のままであり、decune の転送ではありません。そのため `--detach` で起動した後も維持されます。
 
@@ -77,32 +85,35 @@ relocation(後述)されたエンドポイントも Docker/Compose の published
 ### automatic relocation の有効化
 
 ```toml
-[compose.published_ports]
-automatic_relocation = true
+version = 1
+
+[compose]
+relocate_ports = true
 ```
 
 - この実行だけ切り替えるには `decune up --automatic-published-port-relocation` / `--no-automatic-published-port-relocation` を使います。
-- `[compose.clone_isolation].enabled = true` の場合、`automatic_relocation` 未指定時の既定は true になります([clone-isolation.md](clone-isolation.md))。
+- 固定名やサブネットの書き換えとは独立に設定できます。
 - `--no-auto-forward` は automatic port forwarding だけを無効化し、このポリシーには影響しません。
 - いったん relocation された published port は、元のポートを塞いでいたプロセスが終了しても `decune up` では維持されます。要求したポートへ戻すには `decune rebuild` を実行してください。
-- relocation を警告で知りたい場合は `warn_on_relocation = true` を設定します。既定では警告を出しませんが、既存 Compose プロジェクトの published binding 変更でコンテナの再作成が必要になる場合の警告は、この設定に関係なく常に表示されます。
+- 自動変更で別のホスト側ポートに移ると、要求値と実際の値が表示されます。
 
 設定キーの定義は [specification.md 5.11 節](specification.md#511-composepublished_ports)を参照してください。
 
 ### explicit published port mapping
 
-特定の fixed TCP published port を常に同じホスト側エンドポイントへ割り当てる場合は `[[compose.published_ports.mappings]]` を使います。
+特定の fixed TCP published port を常に同じホスト側エンドポイントへ割り当てる場合は `[[compose.published_ports]]` を使います。
 
 ```toml
-[[compose.published_ports.mappings]]
+version = 1
+
+[[compose.published_ports]]
 service = "app"
 target = 502
-protocol = "tcp" # 省略時も tcp
 host = 1502
 host_ip = "127.0.0.1" # 省略時は Compose ports のホスト IP を継承
 ```
 
-- mapping は `service + protocol + target` で対象のポートエントリを選び、そのホスト側エンドポイントを `host` / `host_ip` で明示します。
+- mapping は `service + target` で対象のポートエントリを選び、そのホスト側エンドポイントを `host` / `host_ip` で明示します。
 - mapping のエンドポイントが使用中でも、automatic relocation へはフォールバックせずエラーになります。
 - mapping の追加・変更・削除を既存プロジェクトへ反映するには `decune rebuild` を実行してください。`host_ip` だけの変更もエンドポイントの変更としてコンテナを再作成します。
 - 複数の mapping のエンドポイントを相互に入れ替える場合は、`decune down` で既存のバインディングを解放してから `decune rebuild` を実行してください。
@@ -130,7 +141,7 @@ Compose published port の diagnostic code への対処は次のとおりです�
 
 - `compose_published_port_collision`: requested endpoint が使用中です。使用中のプロセス、コンテナ、ワークスペースを停止するか、Compose `ports` を変更するか、automatic relocation を有効化してください。
 - `compose_published_port_automatic_relocation_failed`: 要求したホスト側ポート以降に利用可能な relocation の候補が見つかりません。使用中のホスト側ポートを解放するか、Compose `ports` を変更してください。
-- `compose_published_port_bind_race`: 計画作成の後に別プロセスが planned endpoint を取得した可能性があります。再実行するか、該当エンドポイントを使っているプロセスを停止してください。
+- `compose_published_port_bind_race`: 計画作成の後に別プロセスが planned endpoint を取得した可能性があります。競合を解消して再試行してください。起動に失敗して許可の記録がないコンテナが残った場合は、`decune rebuild` が必要です。
 - `compose_published_port_unsupported`: 起動失敗が relocation 対象外のポートエントリに関係しています。UDP、ポート範囲、`network_mode: host` などの Compose `ports` を確認してください。
 - `compose_published_port_invalid`: 不正なホスト IP や不正な形式のポート表記など、単純な衝突ではない状態です。Compose `ports` の記述を確認してください。
 - `compose_published_port_multi_replica_unsupported`: レプリカ数が 2 以上のサービスが fixed TCP published port を持っています。コンテナ側のみのポート、明示的に分けた複数サービス、Compose のポート範囲、またはレプリカ数 1 を使ってください。

@@ -1,7 +1,7 @@
 use std::{
     fs::File,
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     process::{Child, Stdio},
     thread,
     time::{Duration, Instant},
@@ -250,16 +250,13 @@ fn rebuild_detach_rejects_cli_port_before_workspace_resolution() {
 
 #[test]
 fn up_attached_forwards_manual_port_to_container_localhost() {
-    let workspace = support::TempWorkspace::new().unwrap();
-    workspace.create_dir(".devcontainer").unwrap();
-    workspace
-        .write_file(
-            ".devcontainer/Dockerfile",
-            r#"
+    assert_manual_forwarding(
+        r#"
             FROM alpine:3.20
             RUN printf '%s\n' \
                 '#!/bin/sh' \
-                'sleep 60' \
+                'echo ready' \
+                'read -r input' \
                 'exit 0' \
                 >/usr/local/bin/decune-wait-shell \
               && chmod +x /usr/local/bin/decune-wait-shell \
@@ -269,8 +266,37 @@ fn up_attached_forwards_manual_port_to_container_localhost() {
                 >/usr/local/bin/decune-http-response \
               && chmod +x /usr/local/bin/decune-http-response
             "#,
-        )
-        .unwrap();
+    );
+}
+
+#[test]
+fn up_attached_forwards_manual_port_when_image_default_user_is_non_root() {
+    assert_manual_forwarding(
+        r#"
+            FROM alpine:3.20
+            RUN adduser -D -u 20001 -h /home/decune decune \
+              && printf '%s\n' \
+                '#!/bin/sh' \
+                'echo ready' \
+                'read -r input' \
+                'exit 0' \
+                >/usr/local/bin/decune-wait-shell \
+              && chmod +x /usr/local/bin/decune-wait-shell \
+              && printf '%s\n' \
+                '#!/bin/sh' \
+                'printf "HTTP/1.0 200 OK\r\nContent-Length: 10\r\n\r\nforward-ok"' \
+                >/usr/local/bin/decune-http-response \
+              && chmod +x /usr/local/bin/decune-http-response
+            USER decune
+            "#,
+    );
+}
+
+fn assert_manual_forwarding(dockerfile: &str) {
+    let workspace = support::TempWorkspace::new().must();
+    workspace
+        .write_file(".devcontainer/Dockerfile", dockerfile)
+        .must();
     workspace
         .write_file(
             ".devcontainer/devcontainer.json",
@@ -292,10 +318,9 @@ fn up_attached_forwards_manual_port_to_container_localhost() {
             ".decune/config.toml",
             r#"
             version = 1
-            shell = "/usr/local/bin/decune-wait-shell"
 
-            [credentials.github]
-            enabled = false
+            [session]
+            shell = "/usr/local/bin/decune-wait-shell"
             "#,
         )
         .unwrap();
@@ -313,6 +338,7 @@ fn up_attached_forwards_manual_port_to_container_localhost() {
             host_port,
         ));
 
+        wait_for_attached_shell(child.as_mut().must(), &stderr_path);
         if let Err(error) = wait_for_forwarded_http_response(host_port) {
             let status = child.as_mut().unwrap().try_wait().unwrap();
             let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
@@ -358,173 +384,51 @@ fn up_attached_forwards_manual_port_to_container_localhost() {
 }
 
 #[test]
-fn up_attached_forwards_manual_port_when_image_default_user_is_non_root() {
-    let workspace = support::TempWorkspace::new().unwrap();
-    workspace.create_dir(".devcontainer").unwrap();
-    workspace
-        .write_file(
-            ".devcontainer/Dockerfile",
-            r#"
-            FROM alpine:3.20
-            RUN adduser -D -u 20001 -h /home/decune decune \
-              && printf '%s\n' \
-                '#!/bin/sh' \
-                'sleep 60' \
-                'exit 0' \
-                >/usr/local/bin/decune-wait-shell \
-              && chmod +x /usr/local/bin/decune-wait-shell \
-              && printf '%s\n' \
-                '#!/bin/sh' \
-                'printf "HTTP/1.0 200 OK\r\nContent-Length: 10\r\n\r\nforward-ok"' \
-                >/usr/local/bin/decune-http-response \
-              && chmod +x /usr/local/bin/decune-http-response
-            USER decune
-            "#,
-        )
-        .unwrap();
-    workspace
-        .write_file(
-            ".devcontainer/devcontainer.json",
-            r#"
-            {
-              "build": {
-                "dockerfile": "Dockerfile"
-              },
-              "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
-              "workspaceFolder": "/workspace",
-              "postStartCommand": "nc -lk -s 127.0.0.1 -p 4321 -e /usr/local/bin/decune-http-response >/tmp/decune-nc.log 2>&1 </dev/null &"
-            }
-            "#,
-        )
-        .unwrap();
-    workspace.create_dir(".decune").unwrap();
-    workspace
-        .write_file(
-            ".decune/config.toml",
-            r#"
-            version = 1
-            shell = "/usr/local/bin/decune-wait-shell"
-
-            [credentials.github]
-            enabled = false
-            "#,
-        )
-        .unwrap();
-    let workspace_root = workspace.path().canonicalize().unwrap();
-    let stderr_path = workspace_root.join(".decune-up-stderr");
-    let host_port = available_localhost_port();
-    cleanup_workspace_containers(&workspace_root).must();
-    cleanup_workspace_images(&workspace_root).must();
-
-    let mut child = None;
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut command = decune_process();
-        command
-            .args([
-                "up",
-                "--no-auto-forward",
-                "-p",
-                &format!("{host_port}:4321"),
-            ])
-            .arg(&workspace_root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(File::create(&stderr_path).unwrap()));
-        child = Some(command.spawn().unwrap());
-
-        if let Err(error) = wait_for_forwarded_http_response(host_port) {
-            let status = child.as_mut().unwrap().try_wait().unwrap();
-            let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
-            panic!(
-                "forwarded HTTP response did not arrive: {error}; child_status={status:?}; stderr={stderr}"
-            );
-        }
-        let child = child.as_mut().unwrap();
-        child.kill().unwrap();
-        _ = child.wait().unwrap();
-    }));
-
-    if let Some(mut child) = child
-        && child.try_wait().unwrap().is_none()
-    {
-        _ = child.kill();
-        _ = child.wait();
-    }
-    cleanup_workspace_containers(&workspace_root)
-        .and_then(|()| cleanup_workspace_images(&workspace_root))
+fn up_attached_auto_forwards_new_container_listen_port() {
+    let port = (20_000..32_000)
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
         .must();
-
-    if let Err(payload) = result {
-        std::panic::resume_unwind(payload);
-    }
+    assert_auto_forwarding(&port.to_string(), "version = 1\n", |_| {
+        wait_for_forwarded_http_response(port)
+    });
 }
 
 #[test]
-fn up_attached_auto_forwards_new_container_listen_port() {
+fn up_attached_auto_forwards_only_65535_at_the_inclusive_upper_bound() {
+    assert_auto_forwarding(
+        "65534 65535",
+        "version = 1\n[forward.auto]\nmin = 65535\nmax = 65535\n",
+        wait_for_inclusive_upper_bound_forward,
+    );
+}
+
+fn assert_auto_forwarding(
+    listeners: &str,
+    config: &str,
+    verify: impl FnOnce(&Path) -> Result<(), String>,
+) {
     let workspace = support::TempWorkspace::new().unwrap();
-    let container_port = available_host_port_in_range(20_000, 32_000);
-    workspace.create_dir(".devcontainer").unwrap();
     workspace
-        .write_file(
-            ".devcontainer/Dockerfile",
-            r#"
-            FROM alpine:3.20
-            RUN printf '%s\n' \
-                '#!/bin/sh' \
-                'sleep 60' \
-                'exit 0' \
-                >/usr/local/bin/decune-wait-shell \
-              && chmod +x /usr/local/bin/decune-wait-shell \
-              && printf '%s\n' \
-                '#!/bin/sh' \
-                'printf "HTTP/1.0 200 OK\r\nContent-Length: 10\r\n\r\nforward-ok"' \
-                >/usr/local/bin/decune-http-response \
-              && chmod +x /usr/local/bin/decune-http-response
-            "#,
+        .write_executable(
+            "http-response",
+            "#!/bin/sh\nprintf 'HTTP/1.0 200 OK\\r\\nContent-Length: 10\\r\\n\\r\\nforward-ok'\n",
         )
-        .unwrap();
+        .must();
     workspace
         .write_file(
             ".devcontainer/devcontainer.json",
-            format!(
-                r#"
-            {{
-              "build": {{
-                "dockerfile": "Dockerfile"
-              }},
+            format!(r#"{{
+              "image": "alpine:3.20",
               "workspaceMount": "source=${{localWorkspaceFolder}},target=/workspace,type=bind",
               "workspaceFolder": "/workspace",
-              "postStartCommand": "nc -lk -s 127.0.0.1 -p {container_port} -e /usr/local/bin/decune-http-response >/tmp/decune-nc.log 2>&1 </dev/null &"
-            }}
-            "#
-            ),
+              "postStartCommand": "for port in {listeners}; do nc -lk -s 127.0.0.1 -p $port -e /workspace/http-response >/tmp/decune-nc-$port.log 2>&1 </dev/null & done"
+            }}"#),
         )
-        .unwrap();
-    workspace.create_dir(".decune").unwrap();
-    workspace
-        .write_file(
-            ".decune/config.toml",
-            r#"
-            version = 1
-            shell = "/usr/local/bin/decune-wait-shell"
-
-            [credentials.github]
-            enabled = false
-            "#,
-        )
-        .unwrap();
-    let workspace_root = workspace.path().canonicalize().unwrap();
+        .must();
+    workspace.write_file(".decune/config.toml", config).must();
+    let workspace_root = workspace.path().canonicalize().must();
     let stderr_path = workspace_root.join(".decune-up-stderr");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-
-    runtime.block_on(async {
-        cleanup_workspace_containers(&workspace_root).unwrap();
-        cleanup_workspace_images(&workspace_root).unwrap();
-    });
-
+    cleanup_workspace_containers(&workspace_root).must();
     let mut child = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut command = decune_process();
@@ -536,7 +440,7 @@ fn up_attached_auto_forwards_new_container_listen_port() {
             .stderr(Stdio::from(File::create(&stderr_path).unwrap()));
         child = Some(command.spawn().unwrap());
 
-        if let Err(error) = wait_for_forwarded_http_response(container_port) {
+        if let Err(error) = verify(&workspace_root) {
             let status = child.as_mut().unwrap().try_wait().unwrap();
             let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
             panic!(
@@ -554,11 +458,7 @@ fn up_attached_auto_forwards_new_container_listen_port() {
         _ = child.kill();
         _ = child.wait();
     }
-    runtime.block_on(async {
-        let container_cleanup = cleanup_workspace_containers(&workspace_root);
-        let image_cleanup = cleanup_workspace_images(&workspace_root);
-        container_cleanup.and(image_cleanup).unwrap();
-    });
+    cleanup_workspace_containers(&workspace_root).must();
 
     if let Err(payload) = result {
         std::panic::resume_unwind(payload);
@@ -706,7 +606,7 @@ fn up_detach_warns_when_app_port_has_no_host_ip() {
             .stderr(
                 predicate::str::contains("publishes appPort through Docker")
                     .and(predicate::str::contains("forwardPorts"))
-                    .and(predicate::str::contains("[[ports]]"))
+                    .and(predicate::str::contains("[[forward.manual]]"))
                     .and(predicate::str::contains("localhost-only"))
                     .and(predicate::str::contains("Started dev container")),
             );
@@ -719,6 +619,17 @@ fn up_detach_warns_when_app_port_has_no_host_ip() {
     if let Err(payload) = result {
         std::panic::resume_unwind(payload);
     }
+}
+
+fn wait_for_attached_shell(child: &mut Child, stderr_path: &Path) {
+    const READY: &[u8] = b"ready\n";
+    let mut ready = [0; READY.len()];
+    let stdout = child.stdout.as_mut().must();
+    if let Err(error) = stdout.read_exact(&mut ready) {
+        let stderr = fs::read_to_string(stderr_path).must();
+        panic!("attached shell did not start: {error}; stderr={stderr}");
+    }
+    assert_eq!(ready, READY);
 }
 
 fn spawn_attached_manual_port_forward(
@@ -736,21 +647,35 @@ fn spawn_attached_manual_port_forward(
         ])
         .arg(workspace_root)
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::from(File::create(stderr_path).must()));
     command.spawn().must()
 }
 
-fn available_host_port_in_range(start: u16, end: u16) -> u16 {
-    for port in start..end {
-        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
-            drop(listener);
-            return port;
+fn wait_for_inclusive_upper_bound_forward(workspace: &std::path::Path) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        let output = decune_process()
+            .args(["ports", "--json"])
+            .arg(workspace)
+            .output()
+            .must();
+        if output.status.success() {
+            let ports: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).must();
+            if let [port] = ports.as_slice() {
+                if port["container_port"] != 65535 {
+                    return Err(format!("unexpected forwarded port: {port}"));
+                }
+                let host_port = u16::try_from(port["host_port"].as_u64().must()).must();
+                return wait_for_forwarded_http_response(host_port);
+            }
+            if !ports.is_empty() {
+                return Err(format!("expected one forwarded port, got {ports:?}"));
+            }
         }
+        thread::sleep(Duration::from_millis(200));
     }
-    test_fail(format_args!(
-        "no available host port in range {start}..{end}"
-    ));
+    Err("the forward for port 65535 did not appear".to_owned())
 }
 
 fn wait_for_forwarded_http_response(host_port: u16) -> Result<(), String> {

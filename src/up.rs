@@ -1,10 +1,10 @@
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 
 mod attach;
 mod build;
 mod exec_context;
 mod exec_target;
-mod existing;
+pub(crate) mod existing;
 mod forwarding;
 mod lifecycle;
 mod metadata;
@@ -17,17 +17,21 @@ mod uid_gid;
 
 use crate::{
     config::resolved::{ResolvedDevcontainerSource, ResolvedShutdownAction},
-    docker::container::stop_container,
-    host::container_cli::reconcile_container_cli_symlink,
+    docker::{client::DockerClient, container::stop_container, user::resolve_remote_user},
+    host::{
+        container_cli::reconcile_container_cli_symlink,
+        credentials::{GithubCliJoin, GithubCliRelease, GithubCliSession, lock_workspace},
+    },
     runtime::compose_cli::{ComposeLifecyclePlan, ComposeStopOptions, DockerComposeCli},
     state,
+    workspace::Workspace,
 };
 use attach::attach_shell;
 use exec_context::exec_context_for_up;
 use forwarding::{start_forwarding_for_up, stop_forwarding, warn_about_detached_forwarding};
 use lifecycle::{
-    HostDaemonSessionMode, prepare_up_lifecycle, report_up_success, run_attach_lifecycle_for_up,
-    run_container_start_lifecycle_for_up, start_host_daemon_for_up,
+    HostDaemonGuard, HostDaemonSessionMode, prepare_up_lifecycle, report_up_success,
+    run_attach_lifecycle_for_up, run_container_start_lifecycle_for_up, start_host_daemon_for_up,
 };
 use start::{Startup, ensure_container_started};
 
@@ -37,7 +41,8 @@ pub(in crate::up) use mounts::{
 };
 pub(crate) use mounts::{mount_hash_inputs, mount_variable_context};
 pub(crate) use plan::{
-    build_read_only_up_plan_with_forwarding_resolution, build_up_plan_with_forwarding_resolution,
+    build_preliminary_up_plan_with_forwarding_resolution,
+    build_read_only_up_plan_with_forwarding_resolution,
 };
 pub(crate) use shell::clamp_exit_code;
 pub(crate) use types::{
@@ -51,7 +56,10 @@ const SHUTDOWN_STOP_TIMEOUT_SECONDS: i32 = 10;
 
 pub(crate) async fn run_detached_up(options: UpOptions) -> Result<UpOutcome> {
     let start_time = std::time::Instant::now();
+    let workspace = Workspace::resolve(&options.workspace)?;
+    let _workspace_lock = lock_workspace(workspace.root()).await?;
     let started = match Box::pin(ensure_container_started(
+        workspace,
         options,
         ForwardingResolution::IgnoreDetached,
     ))
@@ -61,65 +69,260 @@ pub(crate) async fn run_detached_up(options: UpOptions) -> Result<UpOutcome> {
         Startup::Recorded(recorded) => return Ok(recorded.outcome),
     };
     warn_about_detached_forwarding(&started.plan);
-    let _host_daemon = start_host_daemon_for_up(&started, HostDaemonSessionMode::Detached).await?;
-    reconcile_container_cli_symlink(
-        started.client.cli(),
-        &started.outcome.container_name,
-        started.plan.config.container.cli.enabled,
+    let session = UpSession::start(
+        &started.client,
+        &started.workspace,
+        &started.plan,
+        &started.outcome,
+        HostDaemonSessionMode::Detached,
     )
-    .await;
-    let exec_context = {
-        let lifecycle = prepare_up_lifecycle(&started).await?;
+    .await?;
+    let result = async {
+        reconcile_container_cli_symlink(
+            started.client.cli(),
+            &started.outcome.container_name,
+            started.plan.config.session.container_cli,
+        )
+        .await;
+        let lifecycle = prepare_up_lifecycle(&started, session.github.as_ref()).await?;
         run_container_start_lifecycle_for_up(&started, &lifecycle).await?;
-        exec_context_for_up(&started, &lifecycle).await?
-    };
-    mark_started_workspace_used(&started, exec_context)?;
+        let exec_context = exec_context_for_up(&started, &lifecycle).await?;
+        mark_started_workspace_used(&started, exec_context)
+    }
+    .await;
+    finish_up(result, session.finish().await)?;
     report_up_success(&started, start_time.elapsed());
-
     Ok(started.outcome)
 }
 
 pub(crate) async fn run_attached_up(options: UpOptions) -> Result<i32> {
     let start_time = std::time::Instant::now();
+    let workspace = Workspace::resolve(&options.workspace)?;
+    let workspace_lock = lock_workspace(workspace.root()).await?;
     let started = match Box::pin(ensure_container_started(
+        workspace.clone(),
         options,
         ForwardingResolution::Resolve,
     ))
     .await?
     {
         Startup::Current(started) => started,
-        Startup::Recorded(recorded) => return recorded.attach().await.map(clamp_exit_code),
+        Startup::Recorded(recorded) => {
+            return recorded.attach(workspace_lock).await.map(clamp_exit_code);
+        }
     };
-    let _host_daemon = start_host_daemon_for_up(&started, HostDaemonSessionMode::Attached).await?;
-    reconcile_container_cli_symlink(
-        started.client.cli(),
-        &started.outcome.container_name,
-        started.plan.config.container.cli.enabled,
+    let session = UpSession::start(
+        &started.client,
+        &started.workspace,
+        &started.plan,
+        &started.outcome,
+        HostDaemonSessionMode::Attached,
     )
-    .await;
-    let lifecycle = prepare_up_lifecycle(&started).await?;
-    run_container_start_lifecycle_for_up(&started, &lifecycle).await?;
-    let forwarding = start_forwarding_for_up(&started).await?;
-    let attach_result = async {
-        run_attach_lifecycle_for_up(&lifecycle).await?;
-        let exec_context = exec_context_for_up(&started, &lifecycle).await?;
-        mark_started_workspace_used(&started, exec_context)?;
-        report_up_success(&started, start_time.elapsed());
-
-        attach_shell(
-            &started.client,
-            &started.workspace,
-            &started.plan,
+    .await?;
+    let setup = async {
+        reconcile_container_cli_symlink(
+            started.client.cli(),
             &started.outcome.container_name,
+            started.plan.config.session.container_cli,
         )
-        .await
+        .await;
+        let lifecycle = prepare_up_lifecycle(&started, session.github.as_ref()).await?;
+        run_container_start_lifecycle_for_up(&started, &lifecycle).await?;
+        let forwarding = start_forwarding_for_up(&started).await?;
+        Ok((lifecycle, forwarding))
     }
     .await;
+    let (lifecycle, forwarding) = match setup {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            return finish_up(Err(error), session.finish().await).map(|(code, _)| code);
+        }
+    };
+    let ready = async {
+        run_attach_lifecycle_for_up(&lifecycle).await?;
+        let exec_context = exec_context_for_up(&started, &lifecycle).await?;
+        mark_started_workspace_used(&started, exec_context)
+    }
+    .await;
+    drop(workspace_lock);
+    let attach_result = match ready {
+        Ok(()) => {
+            report_up_success(&started, start_time.elapsed());
+            attach_shell(
+                &started.client,
+                &started.workspace,
+                &started.plan,
+                &started.outcome.container_name,
+                session.github.as_ref(),
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
     stop_forwarding(forwarding).await;
-
-    let exit_code = attach_result?;
-    apply_shutdown_action_after_attached_up(&started).await?;
+    let _workspace_lock = lock_workspace(started.workspace.root()).await?;
+    let attach_result = attach_result.and_then(|code| {
+        if let Some(github) = &session.github
+            && started.plan.config.devcontainer.shutdown_action != ResolvedShutdownAction::None
+        {
+            github.request_shutdown(&started.outcome.container_id)?;
+        }
+        Ok(code)
+    });
+    let (exit_code, release) = finish_up(attach_result, session.finish().await)?;
+    if !matches!(release, GithubCliRelease::Shared) {
+        apply_shutdown_action_after_attached_up(&started).await?;
+        if let GithubCliRelease::DeferredShutdown(pending) = release {
+            pending.complete()?;
+        }
+    }
     Ok(shell::clamp_exit_code(exit_code))
+}
+
+struct UpSession<'a> {
+    client: &'a DockerClient,
+    runtime_dir: &'a std::path::Path,
+    container: &'a str,
+    daemon: HostDaemonGuard,
+    github: Option<GithubCliSession>,
+}
+
+impl<'a> UpSession<'a> {
+    async fn start(
+        client: &'a DockerClient,
+        workspace: &'a Workspace,
+        plan: &UpPlan,
+        outcome: &'a UpOutcome,
+        mode: HostDaemonSessionMode,
+    ) -> Result<Self> {
+        let target = exec_target::resolve_up_exec_target(plan, &outcome.container_name).await?;
+        let user = resolve_remote_user(
+            client,
+            &target.id,
+            &plan.effective_users,
+            &plan.uid_gid_sync_plan,
+        )
+        .await?;
+        let runtime_dir = workspace.paths().runtime_dir();
+        let container = &outcome.container_id;
+        let github = if plan.config.host.github_cli {
+            Some(GithubCliSession::start(client, runtime_dir, container, &user).await?)
+        } else {
+            None
+        };
+        match start_host_daemon_for_up(workspace, plan, &user, mode).await {
+            Ok(daemon) => Ok(Self {
+                client,
+                runtime_dir,
+                container,
+                daemon,
+                github,
+            }),
+            Err(error) => {
+                let cleanup = finish_github_session(client, runtime_dir, container, github).await;
+                finish_up(Err(error), cleanup).map(|(session, _)| session)
+            }
+        }
+    }
+
+    async fn finish(self) -> Result<GithubCliRelease> {
+        let stopped = self.daemon.stop().await;
+        let cleanup =
+            finish_github_session(self.client, self.runtime_dir, self.container, self.github).await;
+        finish_up(stopped, cleanup).map(|((), release)| release)
+    }
+}
+
+async fn finish_github_session(
+    client: &DockerClient,
+    runtime_dir: &std::path::Path,
+    container: &str,
+    github: Option<GithubCliSession>,
+) -> Result<GithubCliRelease> {
+    let Some(github) = github else {
+        return Ok(GithubCliRelease::Idle);
+    };
+    github.finish(client, runtime_dir, container).await
+}
+
+pub async fn join_github_session(
+    client: &DockerClient,
+    workspace: &Workspace,
+    container: &str,
+) -> Result<Option<GithubCliSession>> {
+    match GithubCliSession::join_active(client, workspace.paths().runtime_dir(), container).await? {
+        GithubCliJoin::Inactive => Ok(None),
+        GithubCliJoin::Active(session) => Ok(Some(session)),
+        GithubCliJoin::DeferredShutdown(pending) => {
+            apply_deferred_shutdown(client, workspace, container).await?;
+            pending.complete()?;
+            anyhow::bail!(
+                "Completed deferred shutdown for container {container}. Run decune up to start it again."
+            )
+        }
+    }
+}
+
+pub(crate) async fn finish_joined_session(
+    client: &DockerClient,
+    workspace: &Workspace,
+    container: &str,
+    github: Option<GithubCliSession>,
+) -> Result<()> {
+    let Some(session) = github else {
+        return Ok(());
+    };
+    let _workspace_lock = lock_workspace(workspace.root()).await?;
+    if let GithubCliRelease::DeferredShutdown(pending) = session
+        .finish(client, workspace.paths().runtime_dir(), container)
+        .await?
+    {
+        apply_deferred_shutdown(client, workspace, container).await?;
+        pending.complete()?;
+    }
+    Ok(())
+}
+
+async fn apply_deferred_shutdown(
+    client: &DockerClient,
+    workspace: &Workspace,
+    container: &str,
+) -> Result<()> {
+    let state = state::load_state_file(workspace.paths().state_dir())?
+        .context("Missing workspace state for deferred shutdown")?;
+    let context = state
+        .exec_context
+        .context("Missing exec context for deferred shutdown")?;
+    ensure!(
+        state::container_ids_match(&state.container_id, container)
+            && state::container_ids_match(&context.container_id, container),
+        "The container changed before deferred shutdown"
+    );
+    match context.shutdown_action {
+        None | Some(ResolvedShutdownAction::None) => Ok(()),
+        Some(ResolvedShutdownAction::StopCompose) if state.compose_project_name.is_some() => {
+            crate::down::stop_compose_project_containers(
+                client,
+                state.compose_project_name.as_slice(),
+                None,
+            )
+            .await?;
+            Ok(())
+        }
+        Some(ResolvedShutdownAction::StopContainer | ResolvedShutdownAction::StopCompose) => {
+            stop_container(client, container, SHUTDOWN_STOP_TIMEOUT_SECONDS).await
+        }
+    }
+}
+
+pub(crate) fn finish_up<T, C>(result: Result<T>, cleanup: Result<C>) -> Result<(T, C)> {
+    match (result, cleanup) {
+        (Ok(value), Ok(cleanup)) => Ok((value, cleanup)),
+        (Err(error), Ok(_)) | (Ok(_), Err(error)) => Err(error),
+        (Err(error), Err(cleanup)) => {
+            Err(error.context(format!("Session cleanup also failed: {cleanup:#}")))
+        }
+    }
 }
 
 /// Records that the workspace is ready to use, together with the exec context that
@@ -303,6 +506,7 @@ mod tests {
                 workspace.root().join(".decune/config.toml"),
                 r#"
     version = 1
+    [session]
     shell = "/usr/local/bin/decune-shell-check"
     "#,
             )
@@ -371,6 +575,7 @@ mod tests {
                 workspace.root().join(".decune/config.toml"),
                 r#"
     version = 1
+    [session]
     shell = "/usr/local/bin/decune-exit-0"
     "#,
             )
@@ -448,6 +653,7 @@ mod tests {
                 workspace.root().join(".decune/config.toml"),
                 r#"
     version = 1
+    [session]
     shell = "/usr/local/bin/decune-exit-0"
     "#,
             )
@@ -542,6 +748,7 @@ mod tests {
                 workspace.root().join(".decune/config.toml"),
                 r#"
     version = 1
+    [session]
     shell = "/usr/local/bin/decune-shell-check"
     "#,
             )
@@ -625,6 +832,7 @@ mod tests {
                 workspace.root().join(".decune/config.toml"),
                 r#"
     version = 1
+    [session]
     shell = "/usr/local/bin/decune-shell-check"
     "#,
             )

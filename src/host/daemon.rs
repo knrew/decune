@@ -1,7 +1,7 @@
 use std::{
     error::Error,
     fmt, fs, io,
-    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
+    os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -96,6 +96,7 @@ pub(crate) struct HostDaemon {
     socket_path: PathBuf,
     metadata_path: PathBuf,
     task: Option<JoinHandle<()>>,
+    active_connections: Arc<Semaphore>,
 }
 
 #[derive(Debug)]
@@ -182,8 +183,8 @@ impl From<GitHttpsMode> for HostDaemonGitHttpsMode {
     fn from(value: GitHttpsMode) -> Self {
         match value {
             GitHttpsMode::Off => Self::Off,
-            GitHttpsMode::HostHelper => Self::HostHelper,
-            GitHttpsMode::HostHelperReadOnly => Self::HostHelperReadOnly,
+            GitHttpsMode::ReadWrite => Self::HostHelper,
+            GitHttpsMode::ReadOnly => Self::HostHelperReadOnly,
         }
     }
 }
@@ -216,7 +217,7 @@ impl HostDaemon {
             remote_user_id,
             remote_group_id,
             Arc::new(SystemGitCredentialExecutor),
-            GitHttpsMode::HostHelper,
+            GitHttpsMode::ReadWrite,
             HostDaemonCliQueryPolicy::Disabled,
         )
         .await
@@ -253,7 +254,7 @@ impl HostDaemon {
             current_uid(),
             current_gid(),
             Arc::new(SystemGitCredentialExecutor),
-            GitHttpsMode::HostHelper,
+            GitHttpsMode::ReadWrite,
             HostDaemonCliQueryStartup::from_policy_with_runtime_command(
                 &cli_query_policy,
                 cli_query_runner,
@@ -273,7 +274,7 @@ impl HostDaemon {
             current_uid(),
             current_gid(),
             git_credentials,
-            GitHttpsMode::HostHelper,
+            GitHttpsMode::ReadWrite,
             HostDaemonCliQueryPolicy::Disabled,
         )
         .await
@@ -311,6 +312,7 @@ impl HostDaemon {
     ) -> Result<Self> {
         let runtime_dir = runtime_dir.as_ref().to_path_buf();
         prepare_runtime_dir(&runtime_dir, access)?;
+        let session = lock_daemon_session(&runtime_dir)?;
         let socket_path = runtime_dir.join(HOST_DAEMON_SOCKET_NAME);
 
         let listener = bind_host_daemon_socket(&socket_path).await?;
@@ -336,19 +338,22 @@ impl HostDaemon {
             cleanup_host_daemon_socket_file(&socket_path);
         })?;
 
+        let active_connections = Arc::new(Semaphore::new(ACTIVE_HOST_DAEMON_CONNECTIONS));
         let task = tokio::spawn(run_host_daemon(
             listener,
             allowed_peer_uid,
             git_credentials,
             git_https_mode,
             cli_query_startup.runtime,
-            Arc::new(Semaphore::new(ACTIVE_HOST_DAEMON_CONNECTIONS)),
+            Arc::clone(&active_connections),
+            Arc::new(session),
         ));
 
         Ok(Self {
             socket_path,
             metadata_path,
             task: Some(task),
+            active_connections,
         })
     }
 
@@ -357,19 +362,26 @@ impl HostDaemon {
         &self.socket_path
     }
 
-    #[cfg(test)]
     pub(crate) async fn stop(mut self) -> Result<()> {
-        self.shutdown().await
-    }
-
-    #[cfg(test)]
-    async fn shutdown(&mut self) -> Result<()> {
-        if let Some(task) = self.task.take() {
+        if let Some(task) = self.task.as_mut() {
             task.abort();
-            _ = task.await;
+            if let Err(error) = task.await
+                && !error.is_cancelled()
+            {
+                return Err(error).context("Failed to stop the decune host daemon");
+            }
         }
+        // The accept loop cancels its JoinSet on drop. Wait until every connection
+        // has released its runtime lock before allowing the next startup.
+        let _drained = self
+            .active_connections
+            .acquire_many(u32::try_from(ACTIVE_HOST_DAEMON_CONNECTIONS)?)
+            .await
+            .context("Failed to drain decune host daemon connections")?;
         remove_metadata_if_present(&self.metadata_path)?;
-        remove_socket_if_present(&self.socket_path)
+        remove_socket_if_present(&self.socket_path)?;
+        self.task = None;
+        Ok(())
     }
 }
 
@@ -377,9 +389,9 @@ impl Drop for HostDaemon {
     fn drop(&mut self) {
         if let Some(task) = self.task.take() {
             task.abort();
+            cleanup_host_daemon_metadata_file(&self.metadata_path);
+            cleanup_host_daemon_socket_file(&self.socket_path);
         }
-        cleanup_host_daemon_metadata_file(&self.metadata_path);
-        cleanup_host_daemon_socket_file(&self.socket_path);
     }
 }
 
@@ -639,7 +651,6 @@ async fn remove_stale_socket(socket_path: &Path) -> Result<()> {
     }
 }
 
-#[cfg(test)]
 fn remove_socket_if_present(socket_path: &Path) -> Result<()> {
     remove_socket_file(socket_path).with_context(|| {
         format!(
@@ -649,7 +660,6 @@ fn remove_socket_if_present(socket_path: &Path) -> Result<()> {
     })
 }
 
-#[cfg(test)]
 fn remove_metadata_if_present(metadata_path: &Path) -> Result<()> {
     remove_metadata_file(metadata_path).with_context(|| {
         format!(
@@ -657,6 +667,66 @@ fn remove_metadata_if_present(metadata_path: &Path) -> Result<()> {
             metadata_path.display()
         )
     })
+}
+
+fn open_runtime_dir(runtime_dir: &Path) -> io::Result<fs::File> {
+    fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(runtime_dir)
+}
+
+// Startup and replacement hold the workspace lock. Keep a shared lock across socket
+// handoffs and until the last connection task has actually stopped.
+pub fn lock_daemon_session(runtime_dir: &Path) -> Result<fs::File> {
+    let dir = open_runtime_dir(runtime_dir).with_context(|| {
+        format!(
+            "Failed to open daemon runtime directory: {}",
+            runtime_dir.display()
+        )
+    })?;
+    dir.try_lock_shared().with_context(|| {
+        format!(
+            "Failed to lock daemon runtime directory: {}",
+            runtime_dir.display()
+        )
+    })?;
+    Ok(dir)
+}
+
+pub(crate) async fn ensure_host_daemon_idle(runtime_dir: &Path) -> Result<()> {
+    const ACTIVE: &str =
+        "Exit the active decune up session before replacing or removing its runtime";
+    let dir = match open_runtime_dir(runtime_dir) {
+        Ok(dir) => dir,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!(
+                    "Failed to open daemon runtime directory: {}",
+                    runtime_dir.display()
+                )
+            });
+        }
+    };
+    match dir.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => bail!(ACTIVE),
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!(
+                    "Failed to lock daemon runtime directory: {}",
+                    runtime_dir.display()
+                )
+            });
+        }
+    }
+    match remove_stale_socket(&runtime_dir.join(HOST_DAEMON_SOCKET_NAME)).await {
+        Err(error) if HostDaemonStartError::is_socket_already_in_use(&error) => {
+            bail!(ACTIVE)
+        }
+        result => result,
+    }
 }
 
 pub(crate) async fn cleanup_host_daemon_socket(runtime_dir: &Path) {
@@ -715,6 +785,7 @@ async fn run_host_daemon(
     git_https_mode: GitHttpsMode,
     cli_query_runtime: ContainerCliQueryRuntime,
     active_connections: Arc<Semaphore>,
+    session: Arc<fs::File>,
 ) {
     // Keep accepted connections owned by the accept loop so cancelling the daemon
     // also cancels every in-flight connection.
@@ -736,6 +807,7 @@ async fn run_host_daemon(
             git_https_mode,
             cli_query_runtime.clone(),
             connection_permit,
+            Arc::clone(&session),
         )));
     }
     // The accept loop exited on its own (accept failure): stop accepting new
@@ -757,6 +829,7 @@ async fn handle_connection(
     git_https_mode: GitHttpsMode,
     cli_query_runtime: ContainerCliQueryRuntime,
     _connection_permit: OwnedSemaphorePermit,
+    _session: Arc<fs::File>,
 ) {
     let Ok(request) = read_host_daemon_request(&mut stream).await else {
         return;
@@ -940,7 +1013,7 @@ mod tests {
                 &runtime_dir,
                 current_uid(),
                 current_gid(),
-                GitHttpsMode::HostHelper,
+                GitHttpsMode::ReadWrite,
                 policy,
             )
             .await
@@ -1382,9 +1455,10 @@ mod tests {
                 listener,
                 current_uid(),
                 Arc::new(StaticGitCredentialExecutor),
-                GitHttpsMode::HostHelper,
+                GitHttpsMode::ReadWrite,
                 ContainerCliQueryRuntime::Disabled,
                 active_connections,
+                Arc::new(super::lock_daemon_session(temp.path()).unwrap()),
             ));
 
             let mut backlogged = UnixStream::connect(&socket_path).await.unwrap();
@@ -1429,9 +1503,10 @@ mod tests {
                 listener,
                 current_uid(),
                 Arc::new(StaticGitCredentialExecutor),
-                GitHttpsMode::HostHelper,
+                GitHttpsMode::ReadWrite,
                 ContainerCliQueryRuntime::Disabled,
                 Arc::clone(&active_connections),
+                Arc::new(super::lock_daemon_session(temp.path()).unwrap()),
             ));
 
             let mut in_flight = UnixStream::connect(&socket_path).await.unwrap();
@@ -1546,6 +1621,8 @@ mod tests {
             tokio::task::yield_now().await;
 
             drop(daemon);
+            let dir = temp.path().join("runtime");
+            super::ensure_host_daemon_idle(&dir).await.unwrap_err();
 
             let mut response = Vec::new();
             tokio::time::timeout(
@@ -1556,6 +1633,7 @@ mod tests {
             .unwrap()
             .unwrap();
             assert_eq!(String::from_utf8_lossy(&response), "");
+            super::ensure_host_daemon_idle(&dir).await.unwrap();
         });
     }
 

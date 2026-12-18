@@ -149,7 +149,7 @@ pub(crate) async fn stop_container(
 ) -> Result<()> {
     client
         .cli()
-        .stop_container(container, timeout_seconds)
+        .stop_container(container, Some(timeout_seconds))
         .await
 }
 

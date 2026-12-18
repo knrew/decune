@@ -67,7 +67,7 @@ pub(crate) fn plan_compose_isolation_endpoints(
                     )
                 } else {
                     anyhow!(
-                        "{COMPOSE_CLONE_ISOLATION_INVALID}: endpoint declaration cannot render Compose network `{}` because network relocation is disabled; set compose.clone_isolation.networks.relocation = true; service `{}`; environment variable `{}`",
+                        "{COMPOSE_CLONE_ISOLATION_INVALID}: endpoint declaration cannot render Compose network `{}` because network relocation is disabled; configure compose.subnets; service `{}`; environment variable `{}`",
                         placeholder.network,
                         declaration.service,
                         declaration.env
@@ -124,6 +124,10 @@ fn planned_gateway(allocation: &mut ComposeIsolationSubnetAllocation) -> Result<
     Ok(gateway)
 }
 
+pub(crate) fn validate_endpoint_template(value: &str) -> bool {
+    endpoint_placeholders(value).is_ok()
+}
+
 fn endpoint_placeholders(value: &str) -> Result<Vec<EndpointPlaceholder>> {
     const START: &str = "${decune";
     let mut remaining = value;
@@ -138,7 +142,7 @@ fn endpoint_placeholders(value: &str) -> Result<Vec<EndpointPlaceholder>> {
         let text = format!("${{{body}}}");
         let Some(network_and_kind) = body.strip_prefix("decune.network.") else {
             bail!(
-                "{COMPOSE_CLONE_ISOLATION_INVALID}: endpoint value contains unknown placeholder `{text}`"
+                "{COMPOSE_CLONE_ISOLATION_INVALID}: endpoint value contains unknown decune placeholder"
             );
         };
         let (network, kind) = if let Some(network) = network_and_kind.strip_suffix(".gateway") {
@@ -147,12 +151,12 @@ fn endpoint_placeholders(value: &str) -> Result<Vec<EndpointPlaceholder>> {
             (network, EndpointValueKind::Subnet)
         } else {
             bail!(
-                "{COMPOSE_CLONE_ISOLATION_INVALID}: endpoint value contains unknown placeholder `{text}`"
+                "{COMPOSE_CLONE_ISOLATION_INVALID}: endpoint value contains unknown decune placeholder"
             );
         };
         if network.is_empty() {
             bail!(
-                "{COMPOSE_CLONE_ISOLATION_INVALID}: endpoint value contains unknown placeholder `{text}`"
+                "{COMPOSE_CLONE_ISOLATION_INVALID}: endpoint value contains unknown decune placeholder"
             );
         }
         placeholders.push(EndpointPlaceholder {
@@ -394,7 +398,10 @@ mod tests {
     fn rejects_unknown_placeholder_and_missing_or_unrelocated_targets() {
         let model = model(&serde_json::json!({}));
         for (value, expected) in [
-            ("${decune.network.fixed_net.address}", "unknown placeholder"),
+            (
+                "${decune.network.fixed_net.address}",
+                "unknown decune placeholder",
+            ),
             (
                 "${decune.network.missing.gateway}",
                 "missing Compose network",
@@ -439,11 +446,7 @@ mod tests {
         .err()
         .unwrap();
         assert!(error.to_string().contains("network relocation is disabled"));
-        assert!(
-            error
-                .to_string()
-                .contains("compose.clone_isolation.networks.relocation = true")
-        );
+        assert!(error.to_string().contains("configure compose.subnets"));
 
         let mut declaration = declaration("${decune.network.fixed_net.gateway}");
         declaration.service = "missing".to_owned();

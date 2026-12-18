@@ -5,11 +5,7 @@ use anyhow::{Context, Result};
 use crate::{
     config::resolve_config,
     devcontainer::features::prepare_feature_install_plan,
-    up::{
-        mounts::WorkspaceLocationValidation,
-        plan::expand_static_plan_fields,
-        types::{MountResolution, UpPlan},
-    },
+    up::{mounts::WorkspaceLocationValidation, plan::expand_static_plan_fields, types::UpPlan},
     workspace::Workspace,
 };
 
@@ -70,7 +66,6 @@ pub(super) async fn prepare_feature_metadata_for_plan(
         &devcontainer_file,
         &mut plan.config,
         WorkspaceLocationValidation::Preliminary,
-        MountResolution::DeferConfigMounts,
     )?;
     plan.build_context = static_expansion.build_context;
     plan.build_options = static_expansion.build_options;

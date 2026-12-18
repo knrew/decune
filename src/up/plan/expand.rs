@@ -17,8 +17,8 @@ use crate::{
 
 use super::source::dockerfile_build_input;
 use crate::up::{
-    MountResolution, WorkspaceLocation, WorkspaceLocationValidation,
-    mounts::default_workspace_folder, resolve_workspace_location, static_mount_variable_context,
+    WorkspaceLocation, WorkspaceLocationValidation, mounts::default_workspace_folder,
+    resolve_workspace_location, static_mount_variable_context,
 };
 
 pub(in crate::up) struct StaticPlanExpansion {
@@ -33,7 +33,6 @@ pub(in crate::up) fn expand_static_plan_fields(
     devcontainer_file: &Path,
     config: &mut ResolvedConfig,
     workspace_validation: WorkspaceLocationValidation,
-    mount_resolution: MountResolution,
 ) -> Result<StaticPlanExpansion> {
     let preliminary_variables =
         static_mount_variable_context(workspace, &default_workspace_folder(workspace), config);
@@ -42,7 +41,6 @@ pub(in crate::up) fn expand_static_plan_fields(
         workspace,
         config,
         workspace_validation,
-        mount_resolution,
         |workspace_folder| static_mount_variable_context(workspace, workspace_folder, config),
     )?;
     if should_store_static_workspace_folder(config)? {
@@ -66,7 +64,7 @@ pub(in crate::up) fn expand_static_plan_fields(
 fn should_store_static_workspace_folder(config: &ResolvedConfig) -> Result<bool> {
     match config.devcontainer.workspace_folder.as_deref() {
         Some(workspace_folder) => Ok(!references_remote_user_variable(workspace_folder)?),
-        None => Ok(true),
+        None => Ok(config.devcontainer.workspace_mount.is_none()),
     }
 }
 
@@ -639,10 +637,8 @@ mod tests {
             r#"
 version = 1
 
-[[mounts]]
-source = "project-cache"
-target = "/opt/${containerWorkspaceFolderBasename}"
-type = "volume"
+[mounts]
+"/opt/${containerWorkspaceFolderBasename}" = { volume = "project-cache" }
 "#,
         )
         .unwrap();
@@ -681,10 +677,8 @@ type = "volume"
             r#"
 version = 1
 
-[[mounts]]
-source = "${uid}-${gid}"
-target = "/cache"
-type = "bind"
+[mounts]
+"/cache" = { bind = "${uid}-${gid}" }
 "#,
         )
         .unwrap();

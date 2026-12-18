@@ -46,8 +46,10 @@ pub(super) fn generated_override_test_plan(mounts: Vec<DockerMountSpec>) -> UpPl
         uid_gid_sync_plan: UidGidSyncPlan::default(),
         workspace_folder: "/workspace".to_owned(),
         mounts,
+        bind_source_dirs: Vec::new(),
         dotfile_skeletons: Vec::new(),
         forward_ports: Vec::new(),
+        ssh_agent_identity: None,
         ignored_detached_forwarding: false,
     }
 }

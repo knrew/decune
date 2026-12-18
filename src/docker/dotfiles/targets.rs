@@ -1,8 +1,12 @@
-use std::path::{Component, Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Component, Path},
+};
 
 use anyhow::{Context, Result, bail};
 
 use crate::config::{
+    path::ConfigPathOrigin,
     resolved::{ResolvedConfig, ResolvedDotfile, ResolvedDotfileEntry},
     variables::{VariableContext, expand_variables},
 };
@@ -18,34 +22,34 @@ pub(super) fn expanded_dotfiles<'a>(
     config: &'a ResolvedConfig,
     variables: &VariableContext,
 ) -> Result<Vec<ExpandedDotfile<'a>>> {
-    let mut expanded = Vec::new();
+    let mut expanded = BTreeMap::new();
 
-    for entry in &config.dotfiles {
-        let target = normalized_expanded_dotfile_target(entry.target(), variables)?;
-        match entry {
-            ResolvedDotfileEntry::Enabled(dotfile) => {
-                replace_dotfile_by_target(&mut expanded, ExpandedDotfile { dotfile, target });
+    for origin in [ConfigPathOrigin::Global, ConfigPathOrigin::Project] {
+        let mut targets_in_layer = BTreeSet::new();
+        for entry in config
+            .dotfiles
+            .iter()
+            .filter(|entry| entry.origin().scope == origin)
+        {
+            let target = normalized_expanded_dotfile_target(entry.target(), variables)?;
+            if !targets_in_layer.insert(target.clone()) {
+                bail!(
+                    "Duplicate dotfile target after expansion in {}: expected a unique destination",
+                    entry.origin().location
+                );
             }
-            ResolvedDotfileEntry::Disabled(_) => {
-                expanded.retain(|existing| existing.target != target);
+            match entry {
+                ResolvedDotfileEntry::Enabled(dotfile) => {
+                    expanded.insert(target.clone(), ExpandedDotfile { dotfile, target });
+                }
+                ResolvedDotfileEntry::Disabled(_) => {
+                    expanded.remove(&target);
+                }
             }
         }
     }
 
-    Ok(expanded)
-}
-
-fn replace_dotfile_by_target<'a>(
-    dotfiles: &mut Vec<ExpandedDotfile<'a>>,
-    dotfile: ExpandedDotfile<'a>,
-) {
-    match dotfiles
-        .iter()
-        .position(|existing| existing.target == dotfile.target)
-    {
-        Some(index) => dotfiles[index] = dotfile,
-        None => dotfiles.push(dotfile),
-    }
+    Ok(expanded.into_values().collect())
 }
 
 fn normalized_expanded_dotfile_target(target: &str, variables: &VariableContext) -> Result<String> {
@@ -169,7 +173,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
@@ -201,7 +205,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };
@@ -232,7 +236,7 @@ mod tests {
                     read_only: true,
                     resolve_symlink: true,
                     on_conflict: DotfileConflict::Fail,
-                    origin: ConfigPathOrigin::Global,
+                    origin: ConfigPathOrigin::Global.at("config.toml:1:1"),
                 }),
                 Enabled(ResolvedDotfile {
                     source: project_source.display().to_string(),
@@ -240,7 +244,7 @@ mod tests {
                     read_only: false,
                     resolve_symlink: true,
                     on_conflict: DotfileConflict::Backup,
-                    origin: ConfigPathOrigin::Project,
+                    origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
                 }),
             ],
             ..ResolvedConfig::default()
@@ -277,14 +281,14 @@ mod tests {
             read_only: true,
             resolve_symlink: true,
             on_conflict: DotfileConflict::Fail,
-            origin: ConfigPathOrigin::Global,
+            origin: ConfigPathOrigin::Global.at("config.toml:1:1"),
         });
         let config = ResolvedConfig {
             dotfiles: vec![
                 global_dotfile,
                 Disabled(ResolvedDotfileDisable {
                     target: ".config/vscode/gitconfig".to_owned(),
-                    origin: ConfigPathOrigin::Project,
+                    origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
                 }),
             ],
             ..ResolvedConfig::default()
@@ -302,6 +306,54 @@ mod tests {
     }
 
     #[test]
+    fn rejects_duplicate_dotfile_targets_in_one_config_after_expansion() {
+        let root = Path::new("/workspace");
+        let config = ResolvedConfig {
+            dotfiles: vec![
+                Disabled(ResolvedDotfileDisable {
+                    target: ".config/${remoteUser}/nvim".to_owned(),
+                    origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                }),
+                Disabled(ResolvedDotfileDisable {
+                    target: ".config/./vscode//nvim".to_owned(),
+                    origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                }),
+            ],
+            ..Default::default()
+        };
+
+        let error = super::expanded_dotfiles(&config, &variables(root))
+            .err()
+            .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("Duplicate dotfile target after expansion")
+        );
+    }
+
+    #[test]
+    fn rejects_parent_components_in_dotfile_removals() {
+        let root = Path::new("/workspace");
+        let config = ResolvedConfig {
+            dotfiles: vec![Disabled(ResolvedDotfileDisable {
+                target: ".config/../nvim".to_owned(),
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+            })],
+            ..Default::default()
+        };
+
+        let error = super::expanded_dotfiles(&config, &variables(root))
+            .err()
+            .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("Dotfile target must not contain '..'")
+        );
+    }
+
+    #[test]
     fn rejects_dotfile_target_variables_that_expand_to_absolute_path() {
         let workspace = tempfile::tempdir().unwrap();
         let source = workspace.path().join("dotfile");
@@ -313,7 +365,7 @@ mod tests {
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
-                origin: ConfigPathOrigin::Project,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
             })],
             ..ResolvedConfig::default()
         };

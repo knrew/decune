@@ -68,9 +68,9 @@ decune up --detach
 
 - **Always pass `--detach`.** Without `--detach`, `decune up` and `decune rebuild` connect an interactive shell and apply `shutdownAction` when that shell exits. With a terminal on stdin, the command blocks on the shell. Without one, the shell usually reads end of input and exits at once. `up` then returns `0`, and the default `shutdownAction` stops the container. Do not run either command attached, in the foreground or in the background.
 - **Wait for the command.** The first `up` and every `rebuild` build images and install Features, and can take several minutes. Allow a long timeout or run the command in the background. Wait for it to exit, and do not start a second `up` for the same workspace before it does.
-- **Detached limits.** When `decune up --detach` exits, the `decune` host daemon stops. Manual and automatic port forwarding, Git HTTPS through `host-helper`, GitHub CLI (`gh`) authentication, and container-side `decune` queries are then unavailable, also for commands that you run with `exec`. SSH agent forwarding still works. To publish a port from a detached container, use `appPort` or Compose `ports`, because `-p` and `--port` fail with `--detach`. If the task needs an unavailable feature, ask the user to run `decune up` in their own terminal and to keep it open. Then use `exec`.
+- **Detached limits.** `up --detach` skips attachment and ignores configured forwarding with a warning. It rejects `-p` and `--port`. When the command exits it stops providing port forwarding, Git HTTPS, GitHub CLI authentication and container queries. An SSH agent socket stays mounted if forwarded. For a published port use `appPort` or Compose `ports`.
 - **Active session.** While an attached session for the workspace runs in another terminal, `up --detach` can fail with `An active decune up session uses a different decune container CLI policy or daemon query context`. The environment is already running. Use `exec`, and leave the user's session alone.
-- **Changed configuration.** When the configuration changed after the container was created, `up` reuses a running container without the changes and prints a warning. `exec` repeats the warning on every run. When the container is stopped, or the Compose primary `service` changed, `up` fails and asks for `decune rebuild`. Report the message in both cases. Rebuild only under the rule in the next section.
+- **Changed configuration.** The next normal `up` applies `session.shell`, `session.container_cli` and forwarding changes. Adding a sidecar mount can require recreation. If creation settings changed, `up` can warn and use a running container's recorded context. `exec` also uses that context. If host permissions changed, the record is missing, or credential mounts differ, `up` refuses reuse and directs you to `decune rebuild`. Report the message. Get approval before rebuilding.
 
 ## Get approval before you rebuild, stop, or delete
 
@@ -94,7 +94,7 @@ decune clean --dry-run --json
 
 - **On the host.** `decune` runs `initializeCommand`, and the `decune` hooks that are `initialize` hooks or that set `where = "host"`. It runs `initializeCommand` and the `initialize` hooks on every `up`, even when `up` reuses a running container.
 - **In the build and in the container.** `decune` runs Dockerfile commands, Compose builds, Feature `install.sh` scripts, lifecycle commands, `decune` hooks, and `userEnvProbe` shell startup files. `decune exec` also runs the startup files.
-- **Reach into the host.** The configuration can grant bind mounts, `privileged`, `capAdd`, `securityOpt`, and published ports. Git HTTPS credential forwarding, SSH agent forwarding, and GitHub CLI token forwarding are on by default.
+- **Reach into the host.** Review bind mounts, `privileged`, `capAdd`, `securityOpt` and published ports. Additional binds and dotfiles in `config.toml` default to read-only. Check for `access = "rw"`. Host Git identity, Git HTTPS, SSH agent and GitHub CLI forwarding default to off.
 
 If the user has not vouched for the repository, read the following files before `up` or `rebuild`:
 
@@ -103,13 +103,13 @@ If the user has not vouched for the repository, read the following files before 
 - The Dockerfiles and Compose files that those two files name, and local Features.
 - The scripts that host commands and hooks call.
 
-Tell the user what runs on the host and what reach the container gets. To restrict credential forwarding, the user sets `[credentials.git]` (`https = "host-helper-read-only"`, `ssh_agent = "off"`, or `enabled = false`) and `[credentials.github]` (`enabled = false`) in `config.toml`. The project file overrides the global file, so check that `.decune/config.toml` does not turn forwarding back on.
+Tell the user what runs on the host and what the container can reach. Only the global `[host]` table can enable `git_user`, `git_https`, `ssh_agent` and `github_cli`. Git HTTPS `read-only` protects the host credential store. A retrieved credential can still allow remote writes. A project can set `host = false` to disable all four integrations while keeping the global shell and dotfiles. Use `--no-global-config` to skip the entire global file for this run. Editing the file does not revoke access in existing containers.
 
 ## Workspace and configuration rules
 
 - **Workspace resolution.** A command without `WORKSPACE` uses the current directory, and inside a Git repository it resolves to the repository root. `decune status` is the exception, because without an argument it lists all workspaces. Pass `.` to inspect the current workspace.
 - **`devcontainer.json` discovery.** `decune` checks `.devcontainer/devcontainer.json`, `.devcontainer.json`, and `.devcontainer/<name>/devcontainer.json`, in that order, from the workspace root. If several subdirectories match, pass `--config <PATH>` relative to the workspace root.
-- **Overlay configs.** Optional TOML configs layer on top of `devcontainer.json`. The global config is `$XDG_CONFIG_HOME/decune/config.toml` (default `~/.config/decune/config.toml`, skipped with `--no-global-config`). The project config is `<workspace>/.decune/config.toml`.
+- **Overlay configs.** Each optional TOML file requires `version = 1`. The global config is `$XDG_CONFIG_HOME/decune/config.toml` (default `~/.config/decune/config.toml`). The project config is `<workspace>/.decune/config.toml`. Setting `use_global_config = false` in the project skips the global file.
 
 ## Sandboxed command runners
 

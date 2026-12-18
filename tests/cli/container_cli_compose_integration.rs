@@ -272,13 +272,11 @@ impl ContainerCliWorkspace {
     fn set_container_cli_enabled(&self, enabled: bool) {
         let path = self.path().join(".decune/config.toml");
         let mut config = toml::from_str::<toml::Value>(&fs::read_to_string(&path).must()).must();
-        let container_cli = config
-            .get_mut("container")
+        let session = config
+            .get_mut("session")
             .and_then(toml::Value::as_table_mut)
-            .and_then(|container| container.get_mut("cli"))
-            .and_then(toml::Value::as_table_mut)
-            .must_msg("container CLI config table was missing");
-        container_cli.insert("enabled".to_owned(), toml::Value::Boolean(enabled));
+            .must_msg("session config table was missing");
+        session.insert("container_cli".to_owned(), toml::Value::Boolean(enabled));
         fs::write(path, toml::to_string_pretty(&config).must()).must();
     }
 
@@ -425,7 +423,7 @@ fn compose_integration_status_volumes_on_host_and_in_container() {
         .workspace
         .write_file(
             ".decune/config.toml",
-            "version = 1\n[container.cli]\nenabled = true\n",
+            "version = 1\n[session]\ncontainer_cli = true\n",
         )
         .must();
     let shared = format!("decune-shared-{}", workspace.workspace_id());

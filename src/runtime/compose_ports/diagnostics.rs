@@ -136,7 +136,7 @@ impl std::fmt::Display for ComposePublishedPortDiagnostic {
                 protocol,
             } => write!(
                 formatter,
-                "{COMPOSE_PUBLISHED_PORT_BIND_RACE}: Compose published port bind race. service: `{service}`; requested: {}; planned: {}; target: {service}:{target_port}/{}; source: compose. The planned Docker/Compose published host port was selected by decune before startup, but Docker Compose failed to bind it. Another process may have taken it concurrently. decune does not retry Compose startup automatically.",
+                "{COMPOSE_PUBLISHED_PORT_BIND_RACE}: Compose published port bind race. service: `{service}`; requested: {}; planned: {}; target: {service}:{target_port}/{}; source: compose. The planned Docker/Compose published host port was selected by decune before startup, but Docker Compose failed to bind it. Another process may have taken it concurrently. decune does not retry Compose startup automatically. If startup left a container without recorded host permissions, run decune rebuild to retry.",
                 compose_published_port_endpoint_display(requested),
                 compose_published_port_endpoint_display(planned),
                 compose_port_protocol_name(protocol)

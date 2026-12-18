@@ -130,11 +130,8 @@ fn up_detach_applies_project_read_only_bind_mount() {
             r#"
 version = 1
 
-[[mounts]]
-source = "host-cache"
-target = "/mnt/decune-cache"
-type = "bind"
-read_only = true
+[mounts]
+"/mnt/decune-cache" = { bind = "host-cache" }
 "#,
         )
         .unwrap();
@@ -181,6 +178,55 @@ read_only = true
     if let Err(payload) = result {
         std::panic::resume_unwind(payload);
     }
+}
+
+#[rstest::rstest]
+#[case::global_replaces_metadata(false)]
+#[case::project_removes_global_and_metadata(true)]
+fn up_merges_mount_layers_before_creating_bind_sources(#[case] remove: bool) {
+    let workspace = support::TempWorkspace::new().must();
+    let config_home = support::TempWorkspace::new().must();
+    workspace
+        .copy_fixture_dir("cli/workspaces/mounts/layered")
+        .must();
+    config_home
+        .write_fixture_file(
+            "decune/config.toml",
+            "cli/workspaces/mounts/layered/global.toml",
+        )
+        .must();
+    if remove {
+        workspace
+            .write_file(
+                ".decune/config.toml",
+                "version = 1\n[mounts]\n\"/cache/.\" = false\n",
+            )
+            .must();
+    }
+    with_clean_workspace_containers_and_images(workspace.path(), || {
+        decune()
+            .args(["up", "--detach"])
+            .arg(workspace.path())
+            .env("XDG_CONFIG_HOME", config_home.path())
+            .assert()
+            .success();
+
+        let inspect = inspect_single_workspace_container(workspace.path()).must();
+        let mounts = inspect.host_config.must().mounts.unwrap_or_default();
+        let cache = mounts
+            .iter()
+            .find(|mount| mount.target.as_deref() == Some("/cache"));
+        assert!(!workspace.path().join("metadata-cache").exists());
+        assert_eq!(workspace.path().join("global-cache").is_dir(), !remove);
+        if remove {
+            assert!(cache.is_none());
+        } else {
+            let cache = cache.must();
+            assert_eq!(cache.read_only, Some(true));
+            let expected = workspace.path().join("global-cache").canonicalize().must();
+            assert_eq!(cache.source.as_deref(), expected.to_str());
+        }
+    });
 }
 
 #[test]
@@ -679,10 +725,8 @@ fn up_detach_resolves_bind_mount_after_initialize_command() {
             r#"
 version = 1
 
-[[mounts]]
-source = "host-cache"
-target = "/mnt/decune-cache"
-type = "bind"
+[mounts]
+"/mnt/decune-cache" = { bind = "host-cache" }
 "#,
         )
         .unwrap();

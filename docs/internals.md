@@ -15,6 +15,8 @@ Cargo workspace は 4 つの crate で構成します。
 
 `decune-container-protocol` は、プロトコルバージョン定数(`HOST_DAEMON_PROTOCOL_VERSION = 1`)、request type(`credential` / `cliQuery`)、daemon error code の文字列定数、request / response の envelope 型(`GitCredentialHostRequest`、`CliQueryRequest`、`HostDaemonResponse`、`HostDaemonError`)、port forward agent のスキャン用 request / response 型を定義します。依存は `serde` だけで、ホスト側(`src/host/`)と container-side tools の両方が同じ型で wire format を読み書きします。
 
+自動転送のスキャン要求の `min` と `max_inclusive` は両端を含みます。ホストと agent が同じ範囲を判定します。
+
 `decune-container-tools` のバイナリは `decune-container-cli`、`decune-forward-agent`、`git-credential-decune` の 3 つです。`clap` に依存せず、コンテナ内 CLI は `args_os` を手続き的にパースします(`src/bin/decune_container_cli/parser.rs`)。bundle への格納時に `decune-container-cli` は artifact 名 `decune` へ改名します(`xtask/src/container_tools.rs` の対応表)。コンテナ内 `/run/decune/decune` の実体はこのバイナリであり、ホスト側の `decune` バイナリではありません。
 
 crate 間の依存は次の形です。
@@ -177,9 +179,11 @@ workspace id は、正規化した workspace root のパスの SHA-256 digest �
 
 ランタイムディレクトリは全体をコンテナの `/run/decune` へ bind mount します。Git の認証を無効にしても、port forward agent がこのマウントを使います。
 
-`src/host/credentials/mounts.rs` は認証設定、SSH agent のソケットの確認結果、GitHub CLI トークンの有無から、必要なマウントと環境変数を決めます。判定にはトークンの値を渡しません。コンテナの作成と既存コンテナとの照合には同じマウント一覧を使います。
+`src/host/credentials/mounts.rs` は実効的な `host` の許可と SSH agent ソケットの確認結果から、必要なマウントと環境変数を決めます。再利用の判定では状態に記録した許可とソケットの識別情報を調べ、Docker の inspect 結果と照合します。
 
-ソケットの検査、`gh auth token` の実行、ファイルの準備は判定の外で行います。GitHub CLI の Feature を自動追加するか決める処理も、マウントの判定とは別にホストの認証状態を調べます。
+`src/host/credentials/github.rs` はワークスペースのロックで参加と離脱を直列化し、利用中のプロセスは `<runtime_dir>.auth/github-lease` の共有ロックを保持します。最初の利用時に primary container の `gh` を確認してからホストの `gh auth token` を呼びます。`<runtime_dir>.auth/github-token` は 0600 で、primary にだけ `/run/decune/secrets/github-token` として読み取り専用でマウントします。最後の離脱時と異常終了後の再利用前に、利用者がいないことを確認してトークンと一時設定を消去します。attached `up` は停止要求を `github-lease` のコンテナ ID に続けて記録します。最後の `exec` や警告続行中のシェルが離れるとき、または異常終了後に同じコンテナへ接続するときに、記録済みのコンテナ ID を照合します。`exec_context.shutdown_action` に従って停止処理を完了してから要求を消去します。
+
+decune host daemon の監視タスクと接続処理は、ランタイムディレクトリの共有ロックを保持します。`rebuild` はワークスペースをロックした状態でこのディレクトリを排他ロックできるかを確認します。daemon の引き継ぎで一時的にソケットが消えても、利用中のランタイムを変更せずに処理を中止します。
 
 配下のファイルと作り手は次のとおりです。
 
@@ -189,12 +193,10 @@ workspace id は、正規化した workspace root のパスの SHA-256 digest �
 | `host-daemon.json` | decune host daemon | daemon の再利用メタデータ(クエリポリシーと context fingerprint。0600) |
 | `decune` | ホスト(配置) | decune container CLI artifact(実体は `decune-container-cli`) |
 | `git-credential-decune` | ホスト(配置) | Git credential helper artifact |
-| `host-gitconfig` | ホスト | ホストの `~/.gitconfig` のコピー(`copy_global_config` 有効時。0600) |
 | `decune-forward-agent` | ホスト(配置) | port forward agent artifact |
 | `forward-agent-<session_id>.sock` | コンテナ内の port forward agent | forwarding セッションの Unix ソケット(単一セッション名は `forward-agent.sock`) |
 | `forward-agent.err` | コンテナ内の port forward agent | agent 失敗時の診断メッセージ |
 | `forward-agent.status` | コンテナ内の port forward agent | agent の終了 status(ホストが起動失敗の検出に読む) |
-| `secrets/github-token` | ホスト | GitHub CLI のトークン(ディレクトリ 0700 / ファイル 0600。コンテナへは read-only でマウント) |
 | `feature-entrypoints-complete` | ホスト | Feature entrypoint の完了を伝えるマーカー |
 | `feature-entrypoints-token` | ホスト | Feature entrypoint 用のトークン |
 | `forward/<service_key>/` | ホスト | Compose の sidecar forwarding 用のサービス固有のランタイムディレクトリ(port forward agent だけを含む) |
@@ -217,10 +219,6 @@ forwarding status directory はランタイムディレクトリの兄弟ディ�
 - `/usr/local/share/decune/feature-entrypoint-wrapper.sh`: Feature entrypoint の wrapper。ランタイムディレクトリではなくイメージのビルド時に焼き込む。
 
 `/run/decune` と `/opt/decune` が利用者定義のマウント先として使えない制約は [specification.md](specification.md) にあります。
-
-### 8.6 旧形式のパス
-
-GitHub トークンの旧形式のランタイムパス `gh-token/token`(コンテナ側 `/run/decune/gh-token`)は、新規の配置には使いません。現行実装(`src/host/credentials/github.rs`、`src/up/existing.rs`)では削除対象として扱い、旧形式のマウントを持つ既存コンテナを stale とみなして再作成させる判定にだけ使います。公開契約のパスは `/run/decune/secrets/github-token` だけです。
 
 ## 9. state.toml のキー構成
 
@@ -252,6 +250,8 @@ GitHub トークンの旧形式のランタイムパス `gh-token/token`(コン�
 - `actual_bindings`: 起動時に Docker inspect で観測した `host_ip` / `host_port` の配列。
 - `relocated`: relocation が起きたかどうか。
 
+`[host]` は作成時の実効的な許可を記録します。記録がなければ不明として扱います。`ssh_agent_identity` は転送中のソケットの識別情報です。パスとトークンは記録しません。
+
 `[clone_isolation]`(network relocation の表示補助メタデータ):
 
 - `networks`: Compose のネットワークキーごとの `network`、`requested_subnet`、`planned_subnet`、`planned_gateway`(省略可)、`relocated`。
@@ -260,7 +260,7 @@ GitHub トークンの旧形式のランタイムパス `gh-token/token`(コン�
 
 - `container_id`: primary container の完全なコンテナ ID。
 - `remote_user`: UID/GID 同期の後の実効リモートユーザー。`remote_user_home` / `remote_user_shell`: passwd から解決したホームディレクトリとログインシェル(passwd に無ければ省略)。
-- `shell_override`: 前回のシェル接続用に指定された `shell`(指定がなければ省略)。
+- `shell_override`: 前回のシェル接続用に指定された `session.shell`(指定がなければ省略)。
 - `config_changed`: `up` が設定変更を検出し、記録した実行の文脈で続行した場合に true。省略時は false。
 - `workspace_folder`: `workspaceFolder`。
 - `user_env_probe`: 既定値を適用した後の userEnvProbe(`none` / `loginShell` / `interactiveShell` / `loginInteractiveShell`)。
@@ -273,8 +273,8 @@ GitHub トークンの旧形式のランタイムパス `gh-token/token`(コン�
 
 reuse hash の公開契約(含める入力・含めない入力・secret-sensitive value の扱い)は [specification.md 10.3 節](specification.md#103-reuse-hash)にあります。実装(`src/config/hash.rs`)は次の構成です。
 
-- canonical writer(`src/config/canonical.rs`)で決定論的な正規化テキストを構築し、SHA-256 の 16 進 digest にする。先頭にバージョンタグ `decune-config-hash-v1` を含める。
+- canonical writer(`src/config/canonical.rs`)で決定論的な正規化テキストを構築し、SHA-256 の 16 進 digest にする。先頭にバージョンタグ `decune-config-hash-v2` を含める。
 - トップレベルの入力フィールドは version、解決済み設定、Feature lock、CLI オプション、内部バージョン、ビルド入力、Compose 関連(Compose ファイルの digest、decune-generated Compose override semantic hash の入力、サニタイズ済みの canonical Compose model。Compose モードのときだけ)、解決済みマウント、起動コマンド、UID/GID 同期の入力。
-- 解決済み設定のうち `ports`(forwarding は `up` 実行時の実行時設定)と `container.cli.enabled`(daemon のクエリポリシーにだけ影響)は書き込み時に明示的に除外する。
+- 作成に影響する `host` の許可と、配置先の展開・置換・削除後のマウントおよび dotfiles を含める。`session`、`forward` と `compose.relocate_ports` は除外する。
 - secret-sensitive value は生の値を正規化テキストに入れず、`${localEnv:...}` 由来の `containerEnv` / `build.args` は domain 付きの SHA-256 マーカーへ置換する。`remoteEnv` は lifecycle / attach の実行時と `exec` の実行時まで展開しないため、正規化テキストには未展開のテンプレートがそのまま入り、展開後の実値はハッシュ計算に現れない。置換規則の契約は specification.md 10.3 節。ここでの `containerEnv` / `remoteEnv` は decune config の `[container_env]` / `[remote_env]` をマージした後の最終設定を指す。
 - 内部バージョンは Feature レイヤー生成と entrypoint shim 生成の内部バージョンタグで、decune 側の生成ロジックが変わったときに既存コンテナを再作成対象へ倒すために使う。

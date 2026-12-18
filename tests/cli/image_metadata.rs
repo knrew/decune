@@ -30,6 +30,7 @@ fn up_uses_image_metadata_remote_user_and_remote_env() {
             ".decune/config.toml",
             r#"
             version = 1
+            [session]
             shell = "/usr/local/bin/decune-record-shell"
             "#,
         )
@@ -873,6 +874,7 @@ fn up_devcontainer_remote_user_overrides_image_metadata() {
             ".decune/config.toml",
             r#"
             version = 1
+            [session]
             shell = "/usr/local/bin/decune-record-shell"
             "#,
         )

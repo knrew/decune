@@ -234,12 +234,10 @@ pub(crate) fn lifecycle_command_argv(command: &LifecycleCommand) -> Vec<String> 
     }
 }
 
-pub(crate) fn hook_command_argv(command: &Command, shell: bool) -> Vec<String> {
-    match (command, shell) {
-        (Command::Shell(command), true) => shell_argv(command),
-        (Command::Shell(command), false) => vec![command.clone()],
-        (Command::Args(args), false) => args.clone(),
-        (Command::Args(args), true) => shell_argv(&args.join(" ")),
+pub(crate) fn hook_command_argv(command: &Command) -> Vec<String> {
+    match command {
+        Command::Shell(command) => shell_argv(command),
+        Command::Args(args) => args.clone(),
     }
 }
 
@@ -371,24 +369,15 @@ mod tests {
     }
 
     #[test]
-    fn hook_commands_respect_shell_flag() {
+    fn hook_commands_preserve_the_command_form_and_argument_boundaries() {
         assert_eq!(
-            hook_command_argv(&Command::Shell("scripts/setup.sh".to_owned()), true),
-            vec!["/bin/sh", "-lc", "scripts/setup.sh"]
+            hook_command_argv(&Command::Shell("echo a".to_owned())),
+            ["/bin/sh", "-lc", "echo a"]
         );
+        let args = ["printf", "z", "two words", "", "a"];
         assert_eq!(
-            hook_command_argv(
-                &Command::Args(vec!["bash".to_owned(), "scripts/setup.sh".to_owned()]),
-                false,
-            ),
-            vec!["bash", "scripts/setup.sh"]
-        );
-        assert_eq!(
-            hook_command_argv(
-                &Command::Args(vec!["bash".to_owned(), "scripts/setup.sh".to_owned()]),
-                true,
-            ),
-            vec!["/bin/sh", "-lc", "bash scripts/setup.sh"]
+            hook_command_argv(&Command::Args(args.map(String::from).to_vec())),
+            args
         );
     }
 

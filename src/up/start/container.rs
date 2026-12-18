@@ -8,7 +8,6 @@ use crate::{
             ContainerCreateInput, ContainerCreateSpec, create_container,
             devcontainer_keepalive_command, remove_container, start_container,
         },
-        dotfiles::materialize_dotfile_skeletons,
         image::{PullPolicy, ensure_image, image_startup_command},
         user::uid_gid_sync_runtime_user,
     },
@@ -84,7 +83,7 @@ async fn create_and_start_container_inner(
         user: Some(container_user),
         ..spec
     };
-    materialize_dotfile_skeletons(&plan.dotfile_skeletons)?;
+    crate::up::mounts::materialize_mounts(plan)?;
     ui::status("Creating", "dev container");
     let container_id = create_container(client, &spec).await?;
     if let Err(state_error) = persist_initial_container_state(workspace, plan, &container_id) {

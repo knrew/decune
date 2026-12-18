@@ -1,0 +1,4 @@
+version = 1
+
+[mounts]
+"/cache" = {bind = "${localWorkspaceFolder}/global-cache", create_dir = true}

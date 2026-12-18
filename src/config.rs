@@ -3,6 +3,7 @@ pub(crate) mod hash;
 pub(crate) mod layer;
 pub(crate) mod load;
 pub(crate) mod merge;
+mod network;
 pub(crate) mod path;
 pub(crate) mod ports;
 pub(crate) mod resolved;

@@ -1,16 +1,19 @@
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value as JsonValue;
 
 use crate::config::{
-    layer::LayerDevcontainerMount,
+    layer::{LayerDevcontainerMount, LayerMount, MountSource},
     path::{
         ConfigPathOrigin, HostPathOptions, PathCreate, SymlinkResolution,
         resolve_expanded_host_path, resolve_host_path,
     },
-    resolved::{ResolvedConfig, ResolvedMount},
-    types::{MountCreate, MountType},
+    resolved::ResolvedConfig,
+    types::MountType,
     variables::{VariableContext, expand_variables},
 };
 
@@ -77,200 +80,241 @@ pub(crate) struct MountVolumeOptions {
     pub(crate) subpath: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HostPathCreateMode {
-    Materialize,
-    ReadOnly,
+#[derive(Debug, Default)]
+pub(crate) struct ConfigMountPlan {
+    pub(crate) mounts: Vec<DockerMountSpec>,
+    pub(crate) bind_source_dirs: Vec<String>,
 }
 
-#[cfg(test)]
-fn config_mount_specs(
-    config: &ResolvedConfig,
-    workspace_root: &Path,
-    variables: &VariableContext,
-) -> Result<Vec<DockerMountSpec>> {
-    config_mount_specs_with_host_path_create(
-        config,
-        workspace_root,
-        variables,
-        HostPathCreateMode::Materialize,
-    )
-}
-
-pub(crate) fn config_mount_specs_with_host_path_create(
-    config: &ResolvedConfig,
-    workspace_root: &Path,
-    variables: &VariableContext,
-    host_path_create: HostPathCreateMode,
-) -> Result<Vec<DockerMountSpec>> {
-    let mut mounts: Vec<DockerMountSpec> = Vec::new();
-    for candidate in mount_candidates(config, variables) {
-        let candidate = candidate?;
-        let existing = mounts
-            .iter()
-            .position(|mount| mount.target == candidate.target());
-        let spec = candidate.resolve_source(workspace_root, variables, host_path_create)?;
-        match existing {
-            Some(index) => mounts[index] = spec,
-            None => mounts.push(spec),
-        }
+pub(crate) fn materialize_bind_source_dirs(dirs: &[String]) -> Result<()> {
+    for dir in dirs {
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("Failed to create bind mount source directory: {dir}"))?;
     }
-    Ok(mounts)
+    Ok(())
+}
+
+pub(crate) fn config_mount_plan(
+    config: &ResolvedConfig,
+    workspace_root: &Path,
+    variables: &VariableContext,
+    protected_targets: &[String],
+) -> Result<ConfigMountPlan> {
+    let devcontainer = &config.devcontainer;
+    let mut mounts = BTreeMap::new();
+    merge_devcontainer_mounts(
+        &mut mounts,
+        &devcontainer.image_mounts,
+        variables,
+        protected_targets,
+    )?;
+    merge_devcontainer_mounts(
+        &mut mounts,
+        &devcontainer.feature_mounts,
+        variables,
+        protected_targets,
+    )?;
+    merge_decune_mounts(
+        &mut mounts,
+        &config.mounts,
+        ConfigPathOrigin::Global,
+        variables,
+        protected_targets,
+    )?;
+    merge_devcontainer_mounts(
+        &mut mounts,
+        &devcontainer.mounts,
+        variables,
+        protected_targets,
+    )?;
+    merge_decune_mounts(
+        &mut mounts,
+        &config.mounts,
+        ConfigPathOrigin::Project,
+        variables,
+        protected_targets,
+    )?;
+
+    let mut plan = ConfigMountPlan::default();
+    for (target, mount) in mounts {
+        let (spec, create_dir) = match mount {
+            MountCandidate::Devcontainer(mount) => {
+                let create_dir = creates_bind_source(mount.bind_options.as_ref());
+                (
+                    devcontainer_mount_spec(mount, target, workspace_root, variables)?,
+                    create_dir,
+                )
+            }
+            MountCandidate::Decune {
+                source,
+                origin,
+                read_only,
+            } => {
+                let create_dir = matches!(
+                    source,
+                    MountSource::Bind {
+                        create_dir: true,
+                        ..
+                    }
+                );
+                (
+                    decune_mount_spec(
+                        source,
+                        origin,
+                        read_only,
+                        target,
+                        workspace_root,
+                        variables,
+                    )?,
+                    create_dir,
+                )
+            }
+        };
+        if create_dir && let Some(source) = &spec.source {
+            plan.bind_source_dirs.push(source.clone());
+        }
+        plan.mounts.push(spec);
+    }
+    Ok(plan)
 }
 
 enum MountCandidate<'a> {
-    Decune {
-        mount: &'a ResolvedMount,
-        target: String,
-    },
-    ImageMetadata(ParsedMount),
-    FeatureMetadata(ParsedMount),
     Devcontainer(ParsedMount),
+    Decune {
+        source: &'a MountSource,
+        origin: ConfigPathOrigin,
+        read_only: bool,
+    },
 }
 
-fn mount_candidates<'a>(
-    config: &'a ResolvedConfig,
-    variables: &'a VariableContext,
-) -> impl Iterator<Item = Result<MountCandidate<'a>>> {
-    let decune = |origin| {
-        config
-            .mounts
-            .iter()
-            .filter(move |mount| mount.origin == origin)
-            .map(|mount| {
-                let target = expand_variables(&mount.target, variables)
-                    .with_context(|| format!("Failed to expand mount target: {}", mount.target))?;
-                Ok(MountCandidate::Decune {
-                    mount,
-                    target: validate_target(&target)?,
-                })
-            })
-    };
-    let metadata = |mounts: &'a [LayerDevcontainerMount],
-                    origin: fn(ParsedMount) -> MountCandidate<'a>| {
-        mounts
-            .iter()
-            .map(move |mount| parse_devcontainer_mount(mount, variables).map(origin))
-    };
-    let devcontainer = &config.devcontainer;
-    decune(ConfigPathOrigin::Global)
-        .chain(metadata(
-            &devcontainer.image_mounts,
-            MountCandidate::ImageMetadata,
-        ))
-        .chain(metadata(
-            &devcontainer.feature_mounts,
-            MountCandidate::FeatureMetadata,
-        ))
-        .chain(metadata(&devcontainer.mounts, MountCandidate::Devcontainer))
-        .chain(decune(ConfigPathOrigin::Project))
+fn merge_devcontainer_mounts(
+    mounts: &mut BTreeMap<String, MountCandidate<'_>>,
+    declarations: &[LayerDevcontainerMount],
+    variables: &VariableContext,
+    protected_targets: &[String],
+) -> Result<()> {
+    for mount in declarations {
+        let (target, mount) = parse_devcontainer_mount(mount, variables)?;
+        reject_workspace_target(&target, protected_targets)?;
+        mounts.insert(target, MountCandidate::Devcontainer(mount));
+    }
+    Ok(())
 }
 
-impl MountCandidate<'_> {
-    fn target(&self) -> &str {
-        match self {
-            Self::Decune { target, .. } => target,
-            Self::ImageMetadata(mount)
-            | Self::FeatureMetadata(mount)
-            | Self::Devcontainer(mount) => &mount.target,
+fn merge_decune_mounts<'a>(
+    mounts: &mut BTreeMap<String, MountCandidate<'a>>,
+    declarations: &'a [LayerMount],
+    origin: ConfigPathOrigin,
+    variables: &VariableContext,
+    protected_targets: &[String],
+) -> Result<()> {
+    let mut targets_in_layer = BTreeSet::new();
+    for mount in declarations
+        .iter()
+        .filter(|mount| mount.origin.scope == origin)
+    {
+        let target = expand_variables(&mount.target, variables)
+            .with_context(|| format!("Failed to expand mount target: {}", mount.target))?;
+        let target = validate_target(&target)?;
+        reject_workspace_target(&target, protected_targets)?;
+        if !targets_in_layer.insert(target.clone()) {
+            bail!(
+                "Duplicate mount target after expansion in {}: expected a unique destination",
+                mount.origin.location
+            );
+        }
+        if let Some(source) = &mount.kind {
+            mounts.insert(
+                target,
+                MountCandidate::Decune {
+                    source,
+                    origin,
+                    read_only: mount.read_only,
+                },
+            );
+        } else {
+            mounts.remove(&target);
         }
     }
-
-    fn resolve_source(
-        self,
-        workspace_root: &Path,
-        variables: &VariableContext,
-        host_path_create: HostPathCreateMode,
-    ) -> Result<DockerMountSpec> {
-        match self {
-            Self::Decune { mount, target } => {
-                resolved_mount_spec(mount, target, workspace_root, variables, host_path_create)
-            }
-            Self::ImageMetadata(mount)
-            | Self::FeatureMetadata(mount)
-            | Self::Devcontainer(mount) => {
-                devcontainer_mount_spec(mount, workspace_root, variables, host_path_create)
-            }
-        }
-    }
+    Ok(())
 }
 
-fn resolved_mount_spec(
-    mount: &ResolvedMount,
+pub(crate) fn reject_workspace_target(target: &str, protected_targets: &[String]) -> Result<()> {
+    if protected_targets
+        .iter()
+        .any(|protected| protected == target)
+    {
+        bail!("Mount target conflicts with workspace mount target: {target}");
+    }
+    Ok(())
+}
+
+fn decune_mount_spec(
+    source: &MountSource,
+    origin: ConfigPathOrigin,
+    read_only: bool,
     target: String,
     workspace_root: &Path,
     variables: &VariableContext,
-    host_path_create: HostPathCreateMode,
 ) -> Result<DockerMountSpec> {
-    match mount.mount_type {
-        MountType::Bind => {
-            let source = mount
-                .source
-                .as_deref()
-                .ok_or_else(|| anyhow!("Bind mount source is required for target: {target}"))?;
+    let (mount_type, source) = match source {
+        MountSource::Bind {
+            source,
+            create_dir,
+            resolve_symlink,
+        } => {
             let source = resolve_bind_source(
                 source,
-                &HostPathOptions::new(mount.origin, workspace_root, variables)
-                    .with_create(path_create(mount.create, host_path_create))
-                    .with_symlink_resolution(symlink_resolution(mount.resolve_symlink)),
+                &HostPathOptions::new(origin, workspace_root, variables)
+                    .with_create(path_create(*create_dir))
+                    .with_symlink_resolution(symlink_resolution(*resolve_symlink)),
             )
             .with_context(|| format!("Failed to resolve bind mount source for target: {target}"))?;
-
-            Ok(DockerMountSpec {
-                source: Some(source),
-                target,
-                mount_type: MountType::Bind,
-                read_only: mount.read_only,
-                consistency: None,
-                bind_options: None,
-                volume_options: None,
-            })
+            (MountType::Bind, Some(source))
         }
-        MountType::Volume => {
-            let source = mount
-                .source
+        MountSource::Volume(source) => {
+            let source = source
                 .as_deref()
                 .map(|source| {
-                    expand_variables(source, variables)
-                        .with_context(|| format!("Failed to expand mount source: {source}"))
+                    let expanded = expand_variables(source, variables).with_context(|| {
+                        format!("Failed to expand volume mount source for target: {target}")
+                    })?;
+                    if expanded.is_empty() {
+                        bail!("Volume mount source must not be empty for target: {target}");
+                    }
+                    Ok(expanded)
                 })
                 .transpose()?;
-
-            Ok(DockerMountSpec {
-                source,
-                target,
-                mount_type: MountType::Volume,
-                read_only: mount.read_only,
-                consistency: None,
-                bind_options: None,
-                volume_options: None,
-            })
+            (MountType::Volume, source)
         }
-        MountType::Tmpfs => bail!("tmpfs mounts are not supported yet: {target}"),
-    }
+    };
+
+    Ok(DockerMountSpec {
+        source,
+        target,
+        mount_type,
+        read_only,
+        consistency: None,
+        bind_options: None,
+        volume_options: None,
+    })
 }
 
-pub(crate) fn devcontainer_mount_spec_with_host_path_create(
+pub(crate) fn workspace_mount_spec(
     mount: &LayerDevcontainerMount,
     workspace_root: &Path,
     variables: &VariableContext,
-    host_path_create: HostPathCreateMode,
 ) -> Result<DockerMountSpec> {
-    devcontainer_mount_spec(
-        parse_devcontainer_mount(mount, variables)?,
-        workspace_root,
-        variables,
-        host_path_create,
-    )
+    let (target, mount) = parse_devcontainer_mount(mount, variables)?;
+    devcontainer_mount_spec(mount, target, workspace_root, variables)
 }
 
 fn devcontainer_mount_spec(
     parsed: ParsedMount,
+    target: String,
     workspace_root: &Path,
     variables: &VariableContext,
-    host_path_create: HostPathCreateMode,
 ) -> Result<DockerMountSpec> {
-    let target = parsed.target;
     match parsed.mount_type {
         MountType::Bind => {
             let source = parsed
@@ -284,10 +328,9 @@ fn devcontainer_mount_spec(
                     workspace_root,
                     variables,
                 )
-                .with_create(bind_path_create(
+                .with_create(path_create(creates_bind_source(
                     parsed.bind_options.as_ref(),
-                    host_path_create,
-                )),
+                ))),
             )
             .with_context(|| {
                 format!("Failed to resolve devcontainer bind mount source for target: {target}")
@@ -328,7 +371,6 @@ pub(crate) fn devcontainer_mount_type(mount: &LayerDevcontainerMount) -> Result<
 #[derive(Debug, Clone, PartialEq)]
 struct ParsedMount {
     source: Option<String>,
-    target: String,
     mount_type: MountType,
     read_only: bool,
     consistency: Option<String>,
@@ -339,7 +381,7 @@ struct ParsedMount {
 fn parse_devcontainer_mount(
     mount: &LayerDevcontainerMount,
     variables: &VariableContext,
-) -> Result<ParsedMount> {
+) -> Result<(String, ParsedMount)> {
     let fields = match mount {
         LayerDevcontainerMount::String(value) => {
             expand_mount_fields(docker_mount_string_fields(value)?, variables)
@@ -487,7 +529,7 @@ fn expand_mount_fields(
 
 fn parse_devcontainer_mount_fields(
     mut fields: BTreeMap<String, MountFieldValue>,
-) -> Result<ParsedMount> {
+) -> Result<(String, ParsedMount)> {
     let mount_type = mount_type_field(&mut fields)?;
     let target =
         string_field(&mut fields, "target")?.ok_or_else(|| anyhow!("Mount target is required"))?;
@@ -512,15 +554,17 @@ fn parse_devcontainer_mount_fields(
         );
     }
 
-    Ok(ParsedMount {
-        source,
-        target: validate_target(&target)?,
-        mount_type,
-        read_only,
-        consistency,
-        bind_options,
-        volume_options,
-    })
+    Ok((
+        validate_target(&target)?,
+        ParsedMount {
+            source,
+            mount_type,
+            read_only,
+            consistency,
+            bind_options,
+            volume_options,
+        },
+    ))
 }
 
 fn mount_type_field(fields: &mut BTreeMap<String, MountFieldValue>) -> Result<MountType> {
@@ -634,31 +678,16 @@ fn resolve_expanded_bind_source(source: &str, options: &HostPathOptions<'_>) -> 
         .to_string())
 }
 
-const fn path_create(
-    create: Option<MountCreate>,
-    host_path_create: HostPathCreateMode,
-) -> PathCreate {
-    match (create, host_path_create) {
-        (Some(MountCreate::Directory), HostPathCreateMode::Materialize) => PathCreate::Directory,
-        (Some(MountCreate::Directory), HostPathCreateMode::ReadOnly) => {
-            PathCreate::DirectoryReadOnly
-        }
-        (None, _) => PathCreate::None,
+const fn path_create(create_dir: bool) -> PathCreate {
+    if create_dir {
+        PathCreate::CreatableDirectory
+    } else {
+        PathCreate::None
     }
 }
 
-fn bind_path_create(
-    bind_options: Option<&MountBindOptions>,
-    host_path_create: HostPathCreateMode,
-) -> PathCreate {
-    match (
-        bind_options.and_then(|options| options.create_mountpoint),
-        host_path_create,
-    ) {
-        (Some(true), HostPathCreateMode::Materialize) => PathCreate::Directory,
-        (Some(true), HostPathCreateMode::ReadOnly) => PathCreate::DirectoryReadOnly,
-        (Some(false) | None, _) => PathCreate::None,
-    }
+pub(crate) fn creates_bind_source(bind_options: Option<&MountBindOptions>) -> bool {
+    bind_options.is_some_and(|options| options.create_mountpoint == Some(true))
 }
 
 const fn symlink_resolution(resolve_symlink: bool) -> SymlinkResolution {
@@ -724,7 +753,7 @@ mod tests {
         path::ConfigPathOrigin,
         resolve_config,
         resolved::ResolvedConfig,
-        types::{MountCreate, MountType},
+        types::MountType,
         variables::{VariableContext, VariableContextInput},
     };
 
@@ -740,6 +769,16 @@ mod tests {
             remote_user: "vscode".to_owned(),
             remote_user_home: Some("/home/vscode".to_owned()),
         })
+    }
+
+    fn config_mount_specs(
+        config: &ResolvedConfig,
+        workspace_root: &Path,
+        variables: &VariableContext,
+    ) -> Result<Vec<DockerMountSpec>> {
+        let plan = config_mount_plan(config, workspace_root, variables, &[])?;
+        materialize_bind_source_dirs(&plan.bind_source_dirs)?;
+        Ok(plan.mounts)
     }
 
     fn volume_metadata(sources: &[&str]) -> ConfigLayer {
@@ -760,16 +799,15 @@ mod tests {
     }
 
     fn volume_layer(source: &str, target: &str, origin: ConfigPathOrigin) -> ConfigLayer {
-        let toml = format!(
-            r#"
-version = 1
-[[mounts]]
-type = "volume"
-source = "{source}"
-target = "{target}"
-"#
-        );
-        ConfigLayer::from_raw_decune_with_origin(toml::from_str(&toml).unwrap(), origin)
+        ConfigLayer {
+            mounts: vec![LayerMount {
+                target: target.to_owned(),
+                origin: origin.at("config.toml:1:1"),
+                kind: Some(MountSource::Volume(Some(source.to_owned()))),
+                read_only: false,
+            }],
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -790,85 +828,200 @@ target = "{target}"
             hash_input.resolved_mounts = crate::up::mount_hash_inputs(&mounts);
             config_hash(&hash_input)
         };
-        resolve(&input, "image");
+        let global_hash = resolve(&input, "global");
         input.feature_metadata.push(volume_metadata(&["feature"]));
-        resolve(&input, "feature");
+        assert_eq!(global_hash, resolve(&input, "global"));
         input.devcontainer = Some(volume_metadata(&["devcontainer"]));
-        resolve(&input, "devcontainer");
+        let devcontainer_hash = resolve(&input, "devcontainer");
+        assert_ne!(global_hash, devcontainer_hash);
         input.project = Some(volume_layer(
             "project",
             "/./cache",
             ConfigPathOrigin::Project,
         ));
         let hash = resolve(&input, "project");
-        let config = resolve_config(input.clone());
-        let variables = variables(root);
-        let candidates = mount_candidates(&config, &variables)
-            .collect::<Result<Vec<_>>>()
-            .unwrap();
-        assert!(
-            candidates
-                .iter()
-                .all(|candidate| candidate.target() == "/cache")
-        );
-        let [
-            MountCandidate::Decune { mount: global, .. },
-            MountCandidate::ImageMetadata(_),
-            MountCandidate::FeatureMetadata(_),
-            MountCandidate::Devcontainer(_),
-            MountCandidate::Decune { mount: project, .. },
-        ] = candidates.as_slice()
-        else {
-            panic!("expected five mount sources for /cache");
-        };
-        assert_eq!(global.origin, ConfigPathOrigin::Global);
-        assert_eq!(project.origin, ConfigPathOrigin::Project);
+        assert_ne!(devcontainer_hash, hash);
         let flattened = ConfigMergeInput {
             image_metadata: vec![],
             feature_metadata: vec![],
-            devcontainer: Some(volume_metadata(&["image", "feature", "devcontainer"])),
+            global: None,
+            devcontainer: None,
+            project: Some(volume_layer("project", "/cache", ConfigPathOrigin::Project)),
             ..input
         };
         assert_eq!(hash, resolve(&flattened, "project"));
     }
 
     #[test]
-    fn disabled_mount_only_removes_the_matching_decune_declaration() {
+    fn project_mount_removal_prevents_lower_bind_creation() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
         let config = resolve_config(ConfigMergeInput {
-            global: Some(volume_layer("global", "/cache", ConfigPathOrigin::Global)),
-            devcontainer: Some(volume_metadata(&["devcontainer"])),
-            project: Some(ConfigLayer::from_raw_decune(
-                toml::from_str(
-                    r#"version = 1
-[[mounts]]
-target = "/cache"
-enabled = false
-"#,
-                )
-                .unwrap(),
+            global: Some(volume_layer(
+                "global",
+                "/cache/vscode",
+                ConfigPathOrigin::Global,
             )),
+            devcontainer: Some(ConfigLayer {
+                devcontainer: Some(LayerDevcontainerMetadata {
+                    mounts: vec![LayerDevcontainerMount::String(
+                        "type=bind,source=discarded,target=/cache/vscode,bind-create-src"
+                            .to_owned(),
+                    )],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            project: Some(ConfigLayer {
+                mounts: vec![LayerMount {
+                    target: "/cache/./${remoteUser}".to_owned(),
+                    origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                    kind: None,
+                    read_only: false,
+                }],
+                ..Default::default()
+            }),
             ..Default::default()
         });
-        assert_eq!(config.mounts, Vec::new());
-        let root = Path::new("/workspace");
         let mounts = config_mount_specs(&config, root, &variables(root)).unwrap();
-        assert_eq!(mounts.len(), 1);
-        assert_eq!(mounts[0].source.as_deref(), Some("devcontainer"));
+        assert_eq!(mounts, Vec::new());
+        assert!(!root.join("discarded").exists());
     }
 
     #[test]
-    fn mount_replacement_still_prepares_each_bind_source() {
+    fn target_diagnostics_report_the_file_and_position_without_expanded_values() {
+        let root = Path::new("/workspace");
+        for (section, prefix) in [("mounts", "/"), ("dotfiles", "")] {
+            let text = format!(
+                "version = 1\n[{section}]\n'{prefix}private-marker/${{remoteUser}}' = false\n'{prefix}private-marker/vscode' = false\n"
+            );
+            let directory = tempfile::tempdir().unwrap();
+            let file = directory.path().join("config.toml");
+            std::fs::write(&file, text).unwrap();
+            let project =
+                crate::config::load::load_config_file(&file, ConfigPathOrigin::Project, None)
+                    .unwrap();
+            let config = resolve_config(ConfigMergeInput {
+                project: Some(project.layer),
+                ..Default::default()
+            });
+            let message = if section == "mounts" {
+                config_mount_specs(&config, root, &variables(root))
+                    .unwrap_err()
+                    .to_string()
+            } else {
+                crate::docker::dotfiles::dotfile_mount_specs(&config, root, &variables(root), root)
+                    .unwrap_err()
+                    .to_string()
+            };
+            assert!(
+                message.contains(&format!("{}:4:", file.display())),
+                "{message}"
+            );
+            assert!(message.contains("expected"), "{message}");
+            assert!(!message.contains("private-marker"), "{message}");
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_targets_after_expansion_within_one_config() {
+        let root = Path::new("/workspace");
+        let mut config = resolve_config(ConfigMergeInput {
+            project: Some(volume_layer(
+                "first",
+                "/cache/vscode",
+                ConfigPathOrigin::Project,
+            )),
+            ..Default::default()
+        });
+        config.mounts.push(LayerMount {
+            target: "/cache/./${remoteUser}".to_owned(),
+            origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+            kind: None,
+            read_only: false,
+        });
+        let error = config_mount_specs(&config, root, &variables(root)).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Duplicate mount target after expansion")
+        );
+    }
+
+    #[test]
+    fn protected_target_removals_are_rejected_before_creating_bind_sources() {
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path();
         let config = ResolvedConfig {
-            mounts: vec![ResolvedMount {
-                source: Some("second".to_owned()),
+            mounts: vec![
+                LayerMount {
+                    target: "/cache".to_owned(),
+                    origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                    kind: Some(MountSource::Bind {
+                        source: "generated".to_owned(),
+                        create_dir: true,
+                        resolve_symlink: true,
+                    }),
+                    read_only: true,
+                },
+                LayerMount {
+                    target: "${containerWorkspaceFolder}/.".to_owned(),
+                    origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                    kind: None,
+                    read_only: false,
+                },
+            ],
+            ..Default::default()
+        };
+        let error = config_mount_plan(
+            &config,
+            root,
+            &variables(root),
+            &["/workspaces/project".to_owned()],
+        )
+        .unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("Mount target conflicts with workspace mount target")
+        );
+        assert!(!root.join("generated").exists());
+    }
+
+    #[test]
+    fn named_volume_source_cannot_expand_to_empty() {
+        let root = Path::new("/workspace");
+        let config = resolve_config(ConfigMergeInput {
+            project: Some(volume_layer(
+                "${localEnv:DECUNE_TEST_UNSET_VOLUME:}",
+                "/cache",
+                ConfigPathOrigin::Project,
+            )),
+            ..Default::default()
+        });
+        let error = config_mount_specs(&config, root, &variables(root)).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Volume mount source must not be empty")
+        );
+    }
+
+    #[test]
+    fn mount_replacement_only_prepares_winning_bind_source() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        let config = ResolvedConfig {
+            mounts: vec![LayerMount {
                 target: "/./cache".to_owned(),
-                mount_type: MountType::Bind,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                kind: Some(MountSource::Bind {
+                    source: "second".to_owned(),
+                    create_dir: true,
+                    resolve_symlink: true,
+                }),
                 read_only: false,
-                resolve_symlink: true,
-                create: Some(MountCreate::Directory),
-                origin: ConfigPathOrigin::Project,
             }],
             devcontainer: crate::config::resolved::ResolvedDevcontainer {
                 mounts: vec![LayerDevcontainerMount::String(
@@ -881,7 +1034,7 @@ enabled = false
 
         let mounts = config_mount_specs(&config, root, &variables(root)).unwrap();
 
-        assert!(root.join("first").is_dir());
+        assert!(!root.join("first").exists());
         assert!(root.join("second").is_dir());
         assert_eq!(mounts.len(), 1);
         assert_eq!(
@@ -896,14 +1049,15 @@ enabled = false
         let source = workspace.path().join("cache");
         fs::create_dir_all(&source).unwrap();
         let config = ResolvedConfig {
-            mounts: vec![ResolvedMount {
-                source: Some("cache".to_owned()),
+            mounts: vec![LayerMount {
                 target: "/cache".to_owned(),
-                mount_type: MountType::Bind,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                kind: Some(MountSource::Bind {
+                    source: "cache".to_owned(),
+                    create_dir: false,
+                    resolve_symlink: true,
+                }),
                 read_only: true,
-                resolve_symlink: true,
-                create: None,
-                origin: ConfigPathOrigin::Project,
             }],
             ..ResolvedConfig::default()
         };
@@ -930,14 +1084,15 @@ enabled = false
         let workspace = tempfile::tempdir().unwrap();
         let source = workspace.path().join("generated/cache");
         let config = ResolvedConfig {
-            mounts: vec![ResolvedMount {
-                source: Some("generated/cache".to_owned()),
+            mounts: vec![LayerMount {
                 target: "/cache".to_owned(),
-                mount_type: MountType::Bind,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                kind: Some(MountSource::Bind {
+                    source: "generated/cache".to_owned(),
+                    create_dir: true,
+                    resolve_symlink: true,
+                }),
                 read_only: false,
-                resolve_symlink: true,
-                create: Some(MountCreate::Directory),
-                origin: ConfigPathOrigin::Project,
             }],
             ..ResolvedConfig::default()
         };
@@ -953,29 +1108,53 @@ enabled = false
     }
 
     #[test]
+    fn bind_directory_cannot_be_planned_over_an_existing_file() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        fs::write(root.join("cache"), "existing file").unwrap();
+        let config = ResolvedConfig {
+            mounts: vec![LayerMount {
+                target: "/cache".to_owned(),
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                kind: Some(MountSource::Bind {
+                    source: "cache".to_owned(),
+                    create_dir: true,
+                    resolve_symlink: true,
+                }),
+                read_only: true,
+            }],
+            ..Default::default()
+        };
+        let error = config_mount_plan(&config, root, &variables(root), &[]).unwrap_err();
+        assert!(format!("{error:#}").contains("Host path is not a directory"));
+        assert_eq!(
+            fs::read_to_string(root.join("cache")).unwrap(),
+            "existing file"
+        );
+    }
+
+    #[test]
     fn read_only_decune_bind_directory_resolution_does_not_create_source() {
         let workspace = tempfile::tempdir().unwrap();
         let source = workspace.path().join("generated/cache");
         let config = ResolvedConfig {
-            mounts: vec![ResolvedMount {
-                source: Some("generated/cache".to_owned()),
+            mounts: vec![LayerMount {
                 target: "/cache".to_owned(),
-                mount_type: MountType::Bind,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                kind: Some(MountSource::Bind {
+                    source: "generated/cache".to_owned(),
+                    create_dir: true,
+                    resolve_symlink: true,
+                }),
                 read_only: false,
-                resolve_symlink: true,
-                create: Some(MountCreate::Directory),
-                origin: ConfigPathOrigin::Project,
             }],
             ..ResolvedConfig::default()
         };
 
-        let mounts = config_mount_specs_with_host_path_create(
-            &config,
-            workspace.path(),
-            &variables(workspace.path()),
-            HostPathCreateMode::ReadOnly,
-        )
-        .unwrap();
+        let mounts =
+            config_mount_plan(&config, workspace.path(), &variables(workspace.path()), &[])
+                .unwrap()
+                .mounts;
 
         assert!(!source.exists());
         assert_eq!(mounts[0].source.as_deref(), Some(source.to_str().unwrap()));
@@ -991,25 +1170,23 @@ enabled = false
         fs::create_dir_all(&real_source).unwrap();
         unix_fs::symlink(&real_source, &link_source).unwrap();
         let config = ResolvedConfig {
-            mounts: vec![ResolvedMount {
-                source: Some("cache-link/generated/cache".to_owned()),
+            mounts: vec![LayerMount {
                 target: "/cache".to_owned(),
-                mount_type: MountType::Bind,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                kind: Some(MountSource::Bind {
+                    source: "cache-link/generated/cache".to_owned(),
+                    create_dir: true,
+                    resolve_symlink: false,
+                }),
                 read_only: false,
-                resolve_symlink: false,
-                create: Some(MountCreate::Directory),
-                origin: ConfigPathOrigin::Project,
             }],
             ..ResolvedConfig::default()
         };
 
-        let mounts = config_mount_specs_with_host_path_create(
-            &config,
-            workspace.path(),
-            &variables(workspace.path()),
-            HostPathCreateMode::ReadOnly,
-        )
-        .unwrap();
+        let mounts =
+            config_mount_plan(&config, workspace.path(), &variables(workspace.path()), &[])
+                .unwrap()
+                .mounts;
 
         assert!(!source.exists());
         assert_eq!(mounts[0].source.as_deref(), Some(source.to_str().unwrap()));
@@ -1024,14 +1201,15 @@ enabled = false
         fs::create_dir_all(&real_source).unwrap();
         unix_fs::symlink(&real_source, &link_source).unwrap();
         let config = ResolvedConfig {
-            mounts: vec![ResolvedMount {
-                source: Some("cache-link".to_owned()),
+            mounts: vec![LayerMount {
                 target: "/cache".to_owned(),
-                mount_type: MountType::Bind,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                kind: Some(MountSource::Bind {
+                    source: "cache-link".to_owned(),
+                    create_dir: false,
+                    resolve_symlink: false,
+                }),
                 read_only: false,
-                resolve_symlink: false,
-                create: None,
-                origin: ConfigPathOrigin::Project,
             }],
             ..ResolvedConfig::default()
         };
@@ -1049,14 +1227,11 @@ enabled = false
     fn converts_decune_volume_mount_without_host_path_resolution() {
         let workspace = tempfile::tempdir().unwrap();
         let config = ResolvedConfig {
-            mounts: vec![ResolvedMount {
-                source: Some("project-cache".to_owned()),
+            mounts: vec![LayerMount {
                 target: "/cache".to_owned(),
-                mount_type: MountType::Volume,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                kind: Some(MountSource::Volume(Some("project-cache".to_owned()))),
                 read_only: false,
-                resolve_symlink: true,
-                create: None,
-                origin: ConfigPathOrigin::Project,
             }],
             ..ResolvedConfig::default()
         };
@@ -1076,14 +1251,11 @@ enabled = false
         fs::create_dir_all(&devcontainer_source).unwrap();
         fs::create_dir_all(&decune_source).unwrap();
         let config = ResolvedConfig {
-            mounts: vec![ResolvedMount {
-                source: Some("decune-cache".to_owned()),
+            mounts: vec![LayerMount {
                 target: "/cache".to_owned(),
-                mount_type: MountType::Bind,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                kind: Some(MountSource::Bind { source: "decune-cache".to_owned(), create_dir: false, resolve_symlink: true }),
                 read_only: false,
-                resolve_symlink: true,
-                create: None,
-                origin: ConfigPathOrigin::Project,
             }],
             devcontainer: crate::config::resolved::ResolvedDevcontainer {
                 mounts: vec![LayerDevcontainerMount::String(
@@ -1116,14 +1288,11 @@ enabled = false
         fs::create_dir_all(&global_source).unwrap();
         fs::create_dir_all(&devcontainer_source).unwrap();
         let config = ResolvedConfig {
-            mounts: vec![ResolvedMount {
-                source: Some(global_source.to_str().unwrap().to_owned()),
+            mounts: vec![LayerMount {
                 target: "/cache".to_owned(),
-                mount_type: MountType::Bind,
+                origin: ConfigPathOrigin::Global.at("config.toml:1:1"),
+                kind: Some(MountSource::Bind { source: global_source.to_str().unwrap().to_owned(), create_dir: false, resolve_symlink: true }),
                 read_only: false,
-                resolve_symlink: true,
-                create: None,
-                origin: ConfigPathOrigin::Global,
             }],
             devcontainer: crate::config::resolved::ResolvedDevcontainer {
                 mounts: vec![LayerDevcontainerMount::String(
@@ -1156,14 +1325,11 @@ enabled = false
         fs::create_dir_all(&global_source).unwrap();
         fs::create_dir_all(&devcontainer_source).unwrap();
         let config = ResolvedConfig {
-            mounts: vec![ResolvedMount {
-                source: Some(global_source.to_str().unwrap().to_owned()),
+            mounts: vec![LayerMount {
                 target: "/cache".to_owned(),
-                mount_type: MountType::Bind,
+                origin: ConfigPathOrigin::Global.at("config.toml:1:1"),
+                kind: Some(MountSource::Bind { source: global_source.to_str().unwrap().to_owned(), create_dir: false, resolve_symlink: true }),
                 read_only: false,
-                resolve_symlink: true,
-                create: None,
-                origin: ConfigPathOrigin::Global,
             }],
             devcontainer: crate::config::resolved::ResolvedDevcontainer {
                 mounts: vec![LayerDevcontainerMount::String(
@@ -1329,13 +1495,10 @@ enabled = false
             ..ResolvedConfig::default()
         };
 
-        let mounts = config_mount_specs_with_host_path_create(
-            &config,
-            workspace.path(),
-            &variables(workspace.path()),
-            HostPathCreateMode::ReadOnly,
-        )
-        .unwrap();
+        let mounts =
+            config_mount_plan(&config, workspace.path(), &variables(workspace.path()), &[])
+                .unwrap()
+                .mounts;
 
         assert!(!source.exists());
         assert_eq!(mounts[0].source.as_deref(), Some(source.to_str().unwrap()));
@@ -1418,14 +1581,13 @@ enabled = false
     fn expands_decune_volume_mount_strings() {
         let workspace = tempfile::tempdir().unwrap();
         let config = ResolvedConfig {
-            mounts: vec![ResolvedMount {
-                source: Some("${localWorkspaceFolderBasename}-cache".to_owned()),
+            mounts: vec![LayerMount {
                 target: "/opt/${containerWorkspaceFolderBasename}".to_owned(),
-                mount_type: MountType::Volume,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                kind: Some(MountSource::Volume(Some(
+                    "${localWorkspaceFolderBasename}-cache".to_owned(),
+                ))),
                 read_only: false,
-                resolve_symlink: true,
-                create: None,
-                origin: ConfigPathOrigin::Project,
             }],
             ..ResolvedConfig::default()
         };
@@ -1441,14 +1603,11 @@ enabled = false
     fn rejects_decune_mount_target_under_reserved_opt_decune_path() {
         let workspace = tempfile::tempdir().unwrap();
         let config = ResolvedConfig {
-            mounts: vec![ResolvedMount {
-                source: Some("project-cache".to_owned()),
+            mounts: vec![LayerMount {
                 target: "/opt/decune/cache".to_owned(),
-                mount_type: MountType::Volume,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                kind: Some(MountSource::Volume(Some("project-cache".to_owned()))),
                 read_only: false,
-                resolve_symlink: true,
-                create: None,
-                origin: ConfigPathOrigin::Project,
             }],
             ..ResolvedConfig::default()
         };
@@ -1467,14 +1626,11 @@ enabled = false
     fn rejects_decune_mount_target_that_normalizes_under_reserved_opt_decune_path() {
         let workspace = tempfile::tempdir().unwrap();
         let config = ResolvedConfig {
-            mounts: vec![ResolvedMount {
-                source: Some("project-cache".to_owned()),
+            mounts: vec![LayerMount {
                 target: "/opt/./decune//cache".to_owned(),
-                mount_type: MountType::Volume,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                kind: Some(MountSource::Volume(Some("project-cache".to_owned()))),
                 read_only: false,
-                resolve_symlink: true,
-                create: None,
-                origin: ConfigPathOrigin::Project,
             }],
             ..ResolvedConfig::default()
         };
@@ -1539,14 +1695,11 @@ enabled = false
     fn allows_targets_outside_reserved_prefix_boundary() {
         let workspace = tempfile::tempdir().unwrap();
         let config = ResolvedConfig {
-            mounts: vec![ResolvedMount {
-                source: Some("project-cache".to_owned()),
+            mounts: vec![LayerMount {
                 target: "/opt/decune-cache".to_owned(),
-                mount_type: MountType::Volume,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                kind: Some(MountSource::Volume(Some("project-cache".to_owned()))),
                 read_only: false,
-                resolve_symlink: true,
-                create: None,
-                origin: ConfigPathOrigin::Project,
             }],
             ..ResolvedConfig::default()
         };
@@ -1561,14 +1714,11 @@ enabled = false
     fn rejects_mount_target_that_expands_to_reserved_path() {
         let workspace = tempfile::tempdir().unwrap();
         let config = ResolvedConfig {
-            mounts: vec![ResolvedMount {
-                source: Some("project-cache".to_owned()),
+            mounts: vec![LayerMount {
                 target: "/run/decune/${remoteUser}".to_owned(),
-                mount_type: MountType::Volume,
+                origin: ConfigPathOrigin::Project.at("config.toml:1:1"),
+                kind: Some(MountSource::Volume(Some("project-cache".to_owned()))),
                 read_only: false,
-                resolve_symlink: true,
-                create: None,
-                origin: ConfigPathOrigin::Project,
             }],
             ..ResolvedConfig::default()
         };

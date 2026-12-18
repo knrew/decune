@@ -314,11 +314,8 @@ fn compose_integration_remove_preserves_external_volumes(#[case] target: RemoveB
         .write_file(
             ".decune/config.toml",
             r#"version = 1
-[[mounts]]
-type = "bind"
-source = "generated/cache"
-target = "/test-cache"
-create = "directory"
+[mounts]
+"/test-cache" = { bind = "generated/cache", create_dir = true }
 "#,
         )
         .must();
@@ -552,11 +549,8 @@ fn compose_integration_default_published_port_collision_fails_without_relocation
 #[test]
 #[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
 fn compose_integration_fixed_subnet_overlap_fails_before_compose_up() {
-    let subnet = "172.31.240.0/24";
-    let first = compose_fixed_subnet_workspace(subnet);
-    let second = compose_fixed_subnet_workspace(subnet);
+    let first = compose_subnet_workspace(None);
     let first_container_tools_dir = fake_container_tools_bundle(&first.workspace);
-    let second_container_tools_dir = fake_container_tools_bundle(&second.workspace);
 
     decune()
         .args(["up", "--detach"])
@@ -568,6 +562,17 @@ fn compose_integration_fixed_subnet_overlap_fails_before_compose_up() {
         .stderr(predicate::str::contains("Started dev container"));
 
     let first_network = format!("{}_grpc", compose_project_name(first.path()));
+    let subnet = docker_output([
+        "network",
+        "inspect",
+        "--format",
+        "{{(index .IPAM.Config 0).Subnet}}",
+        &first_network,
+    ])
+    .must();
+    let subnet = subnet.trim();
+    let second = compose_subnet_workspace(Some(subnet));
+    let second_container_tools_dir = fake_container_tools_bundle(&second.workspace);
 
     decune()
         .args(["up", "--detach"])
@@ -712,8 +717,8 @@ fn compose_integration_clone_isolation_starts_two_fixture_copies_concurrently() 
         let second = scope.spawn(|| second_up.output().must());
         (first.join().must(), second.join().must())
     });
-    finish_clone_isolation_fixture_up(&mut first_up, first_output);
-    finish_clone_isolation_fixture_up(&mut second_up, second_output);
+    finish_clone_isolation_fixture_up(first.path(), &first_container_tools_dir, first_output);
+    finish_clone_isolation_fixture_up(second.path(), &second_container_tools_dir, second_output);
 
     assert_eq!(
         running_services(&compose_project_containers(first.path()).must()),
@@ -797,7 +802,10 @@ fn compose_integration_clone_isolation_fixture_rejects_undeclared_stale_endpoint
                     "environment variable: `AGENT_ENDPOINT`",
                 ))
                 .and(predicate::str::contains("network: `appnet`"))
-                .and(predicate::str::contains("original address: 10.223.0.1")),
+                .and(predicate::str::contains("original address: 10.223.0.1"))
+                .and(predicate::str::contains(
+                    "compose.subnets.endpoints.app.AGENT_ENDPOINT",
+                )),
         );
 
     let containers = compose_project_containers(workspace.path()).must();
@@ -986,13 +994,18 @@ fn compose_integration_explicit_mapping_reports_conflict_with_other_running_cont
         return;
     };
     let mapped_port = listeners[0].local_addr().unwrap().port();
-    let requested_port = mapped_port + 1;
     drop(listeners);
     let owner = compose_published_primary_workspace(mapped_port);
-    let mapped = compose_published_primary_workspace(requested_port);
+    let mapped = compose_published_primary_workspace(mapped_port);
     let owner_tools = fake_container_tools_bundle(&owner.workspace);
     let mapped_tools = fake_container_tools_bundle(&mapped.workspace);
-    write_compose_published_port_mapping(mapped.path(), mapped_port, "127.0.0.1");
+    let mapped_config = mapped.path().join(".decune/config.toml");
+    fs::create_dir_all(mapped_config.parent().must()).must();
+    let policy = "version = 1\n[compose]\nrelocate_ports = true\n";
+    fs::write(
+        &mapped_config,
+        format!("{policy}\n[[compose.published_ports]]\nservice = 'app'\ntarget = 3000\nhost = {mapped_port}\nhost_ip = '127.0.0.1'\n"),
+    ).must();
 
     decune()
         .args(["up", "--detach"])
@@ -1020,6 +1033,20 @@ fn compose_integration_explicit_mapping_reports_conflict_with_other_running_cont
             .is_empty(),
         "mapping conflict must fail before Docker Compose creates containers"
     );
+
+    fs::write(mapped_config, policy).must();
+    decune()
+        .args(["up", "--detach"])
+        .arg(mapped.path())
+        .env("DECUNE_CONTAINER_TOOLS_DIR", &mapped_tools)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "Compose published port relocation changed",
+        ));
+    let actual_ports = compose_service_published_host_ports(mapped.path(), "app", "3000/tcp");
+    assert_eq!(actual_ports.len(), 1);
+    assert_ne!(actual_ports[0], mapped_port);
 }
 
 #[test]
@@ -1785,13 +1812,8 @@ fn compose_integration_reuses_running_container_without_refreshing_dotfile_skele
             r#"
             version = 1
 
-            [credentials.github]
-            enabled = false
-
-            [[dotfiles]]
-            source = "nvim-source"
-            target = ".config/nvim"
-            read_only = true
+            [dotfiles]
+            ".config/nvim" = { source = "nvim-source" }
             "#,
         )
         .unwrap();
@@ -1881,18 +1903,9 @@ fn compose_integration_mounts_multiple_dotfile_skeleton_entries() {
             version = 1
             use_global_config = false
 
-            [credentials.github]
-            enabled = false
-
-            [[dotfiles]]
-            source = "dotfiles-src/tool-a"
-            target = ".config/tool-a"
-            read_only = true
-
-            [[dotfiles]]
-            source = "dotfiles-src/tool-b"
-            target = ".config/tool-b"
-            read_only = true
+            [dotfiles]
+            ".config/tool-a" = { source = "dotfiles-src/tool-a" }
+            ".config/tool-b" = { source = "dotfiles-src/tool-b" }
             "#,
         )
         .unwrap();
@@ -2138,10 +2151,7 @@ fn compose_integration_reuses_running_feature_container_without_rebuilding() {
     workspace.workspace.create_dir(".decune").unwrap();
     workspace
         .workspace
-        .write_file(
-            ".decune/config.toml",
-            b"version = 1\n[credentials.git]\nenabled = false\n[credentials.github]\nenabled = false\n",
-        )
+        .write_file(".decune/config.toml", b"version = 1\nhost = false\n")
         .unwrap();
 
     decune()
@@ -2448,12 +2458,10 @@ fn write_compose_published_port_mapping(workspace: &Path, host: u16, host_ip: &s
             r#"
             version = 1
 
-            [compose.published_ports]
-
-            [[compose.published_ports.mappings]]
+            [[compose.published_ports]]
             service = "app"
             target = 3000
-            protocol = "tcp"
+
             host = {host}
             host_ip = "{host_ip}"
             "#
@@ -2462,7 +2470,7 @@ fn write_compose_published_port_mapping(workspace: &Path, host: u16, host_ip: &s
     .must();
 }
 
-fn compose_fixed_subnet_workspace(subnet: &str) -> ComposeFixtureWorkspace {
+fn compose_subnet_workspace(subnet: Option<&str>) -> ComposeFixtureWorkspace {
     match compose_integration_readiness() {
         ComposeIntegrationDecision::Run => {}
         ComposeIntegrationDecision::Error(message) => test_fail(message),
@@ -2484,11 +2492,15 @@ fn compose_fixed_subnet_workspace(subnet: &str) -> ComposeFixtureWorkspace {
             "#,
         )
         .must();
+    let network = subnet.map_or_else(
+        || serde_json::json!({}),
+        |subnet| serde_json::json!({"ipam":{"config":[{"subnet":subnet}]}}),
+    );
     workspace
         .write_file(
             ".devcontainer/compose.yaml",
             format!(
-                r#"
+                r"
             services:
               app:
                 image: alpine:3.20
@@ -2498,11 +2510,8 @@ fn compose_fixed_subnet_workspace(subnet: &str) -> ComposeFixtureWorkspace {
                 networks:
                   - grpc
             networks:
-              grpc:
-                ipam:
-                  config:
-                    - subnet: "{subnet}"
-            "#
+              grpc: {network}
+            "
             ),
         )
         .must();
@@ -2511,7 +2520,7 @@ fn compose_fixed_subnet_workspace(subnet: &str) -> ComposeFixtureWorkspace {
 }
 
 fn compose_relocated_subnet_workspace() -> ComposeFixtureWorkspace {
-    let workspace = compose_fixed_subnet_workspace("10.99.0.0/24");
+    let workspace = compose_subnet_workspace(Some("10.99.0.0/24"));
     workspace.workspace.create_dir(".decune").must();
     workspace
         .workspace
@@ -2520,13 +2529,9 @@ fn compose_relocated_subnet_workspace() -> ComposeFixtureWorkspace {
             r#"
             version = 1
 
-            [compose.clone_isolation]
-            enabled = true
-
-            [compose.clone_isolation.networks]
-            relocation = true
-            subnet_pool = "10.240.0.0/16"
-            subnet_prefix = 24
+            [compose.subnets]
+            pool = "10.240.0.0/16"
+            prefix = 24
             "#,
         )
         .must();
@@ -2534,7 +2539,7 @@ fn compose_relocated_subnet_workspace() -> ComposeFixtureWorkspace {
 }
 
 fn compose_relocated_endpoint_workspace() -> ComposeFixtureWorkspace {
-    let workspace = compose_fixed_subnet_workspace("10.99.0.0/24");
+    let workspace = compose_subnet_workspace(Some("10.99.0.0/24"));
     workspace
         .workspace
         .write_file(
@@ -2566,18 +2571,13 @@ fn compose_relocated_endpoint_workspace() -> ComposeFixtureWorkspace {
             r#"
             version = 1
 
-            [compose.clone_isolation]
-            enabled = true
+            [compose.subnets]
+            pool = "10.240.0.0/16"
+            prefix = 24
 
-            [compose.clone_isolation.networks]
-            relocation = true
-            subnet_pool = "10.240.0.0/16"
-            subnet_prefix = 24
+            [compose.subnets.endpoints.app]
 
-            [[compose.clone_isolation.endpoints]]
-            service = "app"
-            env = "HOST_AGENT_ENDPOINT"
-            value = "grpc://${decune.network.grpc.gateway}:50051/$PATH"
+            HOST_AGENT_ENDPOINT = "grpc://${decune.network.grpc.gateway}:50051/$PATH"
             "#,
         )
         .must();
@@ -2930,16 +2930,22 @@ fn clone_isolation_fixture_up(workspace: &Path, container_tools_dir: &Path) -> T
     command
 }
 
-fn finish_clone_isolation_fixture_up(command: &mut TestCommand, mut output: std::process::Output) {
+fn finish_clone_isolation_fixture_up(
+    workspace: &Path,
+    tools: &Path,
+    mut output: std::process::Output,
+) {
     if !output.status.success() {
-        // Published port planning and Compose startup are intentionally non-atomic across
-        // processes. Keep the concurrent attempt, then follow the documented single retry.
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             stderr.contains("compose_published_port_bind_race"),
             "concurrent clone isolation startup failed unexpectedly: {stderr}"
         );
-        output = command.output().must();
+        assert!(stderr.contains("decune rebuild"), "{stderr}");
+        output = clone_isolation_fixture_up(workspace, tools)
+            .arg("--rebuild")
+            .output()
+            .must();
     }
 
     assert!(
@@ -3001,7 +3007,7 @@ fn remove_clone_isolation_endpoint_declaration(workspace: &Path) {
     let config_path = workspace.join(".decune/config.toml");
     let config = fs::read_to_string(&config_path).must();
     let (config_without_endpoint, _) = config
-        .split_once("\n[[compose.clone_isolation.endpoints]]\n")
+        .split_once("\n[compose.subnets.endpoints.app]\n")
         .must_msg("clone isolation fixture endpoint declaration was not found");
     fs::write(config_path, format!("{config_without_endpoint}\n")).must();
 }
@@ -3569,4 +3575,69 @@ fn compose_integration_exec_runs_in_the_primary_service_only() {
         assert_eq!(ran.is_ok(), service == "app", "service: {service}");
     }
     assert_eq!(running_services(&containers), vec!["app", "db"]);
+}
+
+#[rstest::rstest]
+#[case::service(false)]
+#[case::rewritten_container(true)]
+#[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
+fn compose_integration_credential_boundary_rejects_inherited_primary_mounts(
+    #[case] rewritten: bool,
+) {
+    let workspace = compose_subnet_workspace(None);
+    let (name, source) = if rewritten {
+        workspace
+            .workspace
+            .write_file(
+                ".decune/config.toml",
+                "version = 1\n[compose]\nrewrite_container_names = true\n",
+            )
+            .must();
+        (
+            "container_name: fixed-app",
+            format!("container:fixed-app-{}:ro", workspace_id(workspace.path())),
+        )
+    } else {
+        ("", "app:ro".to_owned())
+    };
+    workspace
+        .workspace
+        .write_file(
+            ".devcontainer/compose.yaml",
+            format!(
+                r#"
+services:
+  app:
+    {name}
+    image: alpine:3.20
+    command: sleep infinity
+    volumes: ["..:/workspace"]
+  middle:
+    image: alpine:3.20
+    command: sleep infinity
+    volumes_from: ["{source}"]
+  sidecar:
+    image: alpine:3.20
+    command: sleep infinity
+    volumes_from: [middle]
+"#
+            ),
+        )
+        .must();
+    write_global_host_config("github_cli = true");
+    decune()
+        .env(
+            "DECUNE_CONTAINER_TOOLS_DIR",
+            fake_container_tools_bundle(&workspace.workspace),
+        )
+        .args(["up", "--detach"])
+        .arg(workspace.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("volumes_from").and(predicate::str::contains("middle")));
+    assert!(
+        compose_project_containers(workspace.path())
+            .must()
+            .is_empty()
+    );
 }

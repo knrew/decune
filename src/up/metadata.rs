@@ -1,13 +1,6 @@
-use std::sync::atomic::AtomicU64;
-
-const GITHUB_CLI_FEATURE_REF: &str = "ghcr.io/devcontainers/features/github-cli:1";
-const GITHUB_CLI_FEATURE_CANONICAL_ID: &str = "ghcr.io/devcontainers/features/github-cli";
-static IMAGE_COMMAND_PROBE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
 mod compose_override_hash;
 mod feature;
 pub(in crate::up) mod finalize;
-pub(in crate::up) mod github_cli;
 mod image;
 pub(in crate::up) mod messages;
 mod resources;
@@ -25,10 +18,9 @@ pub(in crate::up) use startup_command::effective_startup_command;
 
 use compose_override_hash::compose_generated_override_hash_input;
 use feature::prepare_feature_metadata_for_plan;
-use github_cli::{ImageLookupPreparation, maybe_auto_add_github_cli_feature_to_plan};
+use resources::finalize_mounts_and_resources_for_plan;
 #[cfg(test)]
 use resources::finalized_compose_published_ports;
-use resources::{finalize_mounts_and_resources_for_plan, resolve_users_and_home};
 use startup_command::startup_command_hash_input;
 
 #[cfg(test)]
@@ -464,8 +456,10 @@ mod tests {
             uid_gid_sync_plan: UidGidSyncPlan::default(),
             workspace_folder: "/workspace".to_owned(),
             mounts: Vec::new(),
+            bind_source_dirs: Vec::new(),
             dotfile_skeletons: Vec::new(),
             forward_ports: Vec::new(),
+            ssh_agent_identity: None,
             ignored_detached_forwarding: false,
         }
     }

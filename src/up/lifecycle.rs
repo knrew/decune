@@ -8,13 +8,16 @@ use crate::{
         run_attach_lifecycle, run_container_start_lifecycle,
     },
     docker::user::resolve_remote_user,
+    host::credentials::GithubCliSession,
     ui,
     up::{exec_target::resolve_up_exec_target, start::StartedUpContainer},
 };
 
 mod host_daemon;
 
-pub(in crate::up) use host_daemon::{HostDaemonSessionMode, start_host_daemon_for_up};
+pub(in crate::up) use host_daemon::{
+    HostDaemonGuard, HostDaemonSessionMode, start_host_daemon_for_up,
+};
 
 pub(in crate::up) fn report_up_success(started: &StartedUpContainer, elapsed: Duration) {
     let name = &started.outcome.container_name;
@@ -33,9 +36,10 @@ pub(in crate::up) fn report_up_success(started: &StartedUpContainer, elapsed: Du
     ui::finished(&message, elapsed);
 }
 
-pub(in crate::up) async fn prepare_up_lifecycle(
-    started: &StartedUpContainer,
-) -> Result<PreparedLifecycleRunContext<'_>> {
+pub(in crate::up) async fn prepare_up_lifecycle<'a>(
+    started: &'a StartedUpContainer,
+    github: Option<&GithubCliSession>,
+) -> Result<PreparedLifecycleRunContext<'a>> {
     let target = resolve_up_exec_target(&started.plan, &started.outcome.container_name).await?;
     let remote_user = resolve_remote_user(
         &started.client,
@@ -50,11 +54,11 @@ pub(in crate::up) async fn prepare_up_lifecycle(
         container: target.id,
         config: &started.plan.config,
         sensitive_container_env: &started.plan.sensitive_container_env,
+        github_token: github.and_then(GithubCliSession::token_for_redaction),
         workspace_root: started.workspace.root(),
         workspace_basename: started.workspace.basename(),
         workspace_id: started.workspace.id(),
         workspace_folder: &started.plan.workspace_folder,
-        runtime_dir: started.workspace.paths().runtime_dir(),
         remote_user,
     })
     .await

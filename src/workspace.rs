@@ -138,6 +138,10 @@ pub(crate) fn cache_dir_for_workspace_id(workspace_id: &str) -> Result<PathBuf> 
     Ok(decune_cache_root()?.join(workspace_id))
 }
 
+pub(crate) fn host_credentials_dir(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.with_extension("auth")
+}
+
 pub(crate) fn runtime_dir_for_workspace_id(workspace_id: &str) -> PathBuf {
     PathRoots::from_env().runtime_dir(workspace_id)
 }

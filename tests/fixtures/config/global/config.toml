@@ -1,0 +1,14 @@
+version = 1
+
+[host]
+git_https = "read-only"
+git_user  = true
+
+[session]
+shell = "/bin/zsh"
+
+[dotfiles]
+".config/nvim" = {source = "~/.config/nvim"}
+
+[remote_env]
+EDITOR = "nvim"

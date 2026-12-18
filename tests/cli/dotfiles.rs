@@ -26,10 +26,8 @@ fn up_detach_sets_up_dotfile_symlink() {
             r#"
 version = 1
 
-[[dotfiles]]
-source = "dotfiles/gitconfig"
-target = ".gitconfig"
-read_only = true
+[dotfiles]
+".gitconfig" = { source = "dotfiles/gitconfig" }
 "#,
         )
         .unwrap();
@@ -115,9 +113,8 @@ fn up_detach_resolves_dotfile_symlink_source() {
             r#"
 version = 1
 
-[[dotfiles]]
-source = "linked-nvim"
-target = ".config/nvim"
+[dotfiles]
+".config/nvim" = { source = "linked-nvim" }
 "#,
         )
         .unwrap();
@@ -206,13 +203,8 @@ fn up_detach_mounts_directory_symlink_entries_as_real_files() {
             r#"
 version = 1
 
-[credentials.github]
-enabled = false
-
-[[dotfiles]]
-source = "lazygit-source"
-target = ".config/lazygit"
-read_only = true
+[dotfiles]
+".config/lazygit" = { source = "lazygit-source" }
 "#,
         )
         .unwrap();
@@ -271,18 +263,9 @@ fn up_detach_mounts_multiple_dotfile_skeleton_entries() {
 version = 1
 use_global_config = false
 
-[credentials.github]
-enabled = false
-
-[[dotfiles]]
-source = "dotfiles-src/tool-a"
-target = ".config/tool-a"
-read_only = true
-
-[[dotfiles]]
-source = "dotfiles-src/tool-b"
-target = ".config/tool-b"
-read_only = true
+[dotfiles]
+".config/tool-a" = { source = "dotfiles-src/tool-a" }
+".config/tool-b" = { source = "dotfiles-src/tool-b" }
 "#,
         )
         .unwrap();
@@ -403,13 +386,8 @@ fn up_detach_reuses_running_container_without_refreshing_dotfile_skeleton_mounts
             r#"
 version = 1
 
-[credentials.github]
-enabled = false
-
-[[dotfiles]]
-source = "lazygit-source"
-target = ".config/lazygit"
-read_only = true
+[dotfiles]
+".config/lazygit" = { source = "lazygit-source" }
 "#,
         )
         .unwrap();
@@ -498,13 +476,8 @@ fn running_container_sees_regular_file_dotfile_replaced_by_host_rename() {
             r#"
 version = 1
 
-[credentials.github]
-enabled = false
-
-[[dotfiles]]
-source = "dotfiles-source"
-target = ".config/app"
-read_only = true
+[dotfiles]
+".config/app" = { source = "dotfiles-source" }
 "#,
         )
         .unwrap();
@@ -599,13 +572,8 @@ fn running_container_sees_symlink_target_file_replaced_by_host_rename() {
             r#"
 version = 1
 
-[credentials.github]
-enabled = false
-
-[[dotfiles]]
-source = "dotfiles-source"
-target = ".config/app"
-read_only = true
+[dotfiles]
+".config/app" = { source = "dotfiles-source" }
 "#,
         )
         .unwrap();
@@ -701,10 +669,8 @@ fn up_detach_writes_directory_symlink_mounts_back_to_real_file_when_not_read_onl
             r#"
 version = 1
 
-[[dotfiles]]
-source = "lazygit-source"
-target = ".config/lazygit"
-read_only = false
+[dotfiles]
+".config/lazygit" = { source = "lazygit-source", access = "rw" }
 "#,
         )
         .unwrap();
@@ -790,10 +756,8 @@ fn up_detach_replaces_existing_dotfile_symlink() {
             r#"
 version = 1
 
-[[dotfiles]]
-source = "dotfiles/gitconfig"
-target = ".gitconfig"
-on_conflict = "replace-symlink"
+[dotfiles]
+".gitconfig" = { source = "dotfiles/gitconfig", on_conflict = "replace-symlink" }
 "#,
         )
         .unwrap();
@@ -863,10 +827,8 @@ fn up_detach_fails_dotfile_setup_when_conflict_policy_is_fail() {
             r#"
 version = 1
 
-[[dotfiles]]
-source = "dotfiles/gitconfig"
-target = ".gitconfig"
-on_conflict = "fail"
+[dotfiles]
+".gitconfig" = { source = "dotfiles/gitconfig", on_conflict = "fail" }
 "#,
         )
         .unwrap();
@@ -938,10 +900,8 @@ fn up_detach_backs_up_existing_dotfile_target_when_requested() {
             r#"
 version = 1
 
-[[dotfiles]]
-source = "dotfiles/gitconfig"
-target = ".gitconfig"
-on_conflict = "backup"
+[dotfiles]
+".gitconfig" = { source = "dotfiles/gitconfig", on_conflict = "backup" }
 "#,
         )
         .unwrap();
@@ -1010,9 +970,8 @@ fn up_detach_sets_up_dotfile_in_nonstandard_remote_user_home() {
             r#"
 version = 1
 
-[[dotfiles]]
-source = "dotfiles/toolrc"
-target = ".config/tool"
+[dotfiles]
+".config/tool" = { source = "dotfiles/toolrc" }
 "#,
         )
         .unwrap();
