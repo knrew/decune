@@ -5,7 +5,7 @@ use crate::{
     devcontainer::features::remove_feature_lock_file,
     docker::{
         client::DockerClient,
-        image::{remove_image, tag_image},
+        image::{image_devcontainer_metadata_layers_with_forward_ports, remove_image, tag_image},
     },
     runtime::{
         compose_cli::ComposeConfigService,
@@ -27,9 +27,8 @@ use crate::{
 };
 
 use super::{
-    ImageLookupPreparation, dockerfile_image_metadata_for_plan,
-    finalize_mounts_and_resources_for_plan, maybe_auto_add_github_cli_feature_to_plan,
-    prepare_feature_metadata_for_plan,
+    ImageLookupPreparation, finalize_mounts_and_resources_for_plan,
+    maybe_auto_add_github_cli_feature_to_plan, prepare_feature_metadata_for_plan,
 };
 
 pub(in crate::up) async fn finalize_up_plan_mounts(
@@ -37,7 +36,6 @@ pub(in crate::up) async fn finalize_up_plan_mounts(
     workspace: &Workspace,
     mut plan: UpPlan,
     remote_user_image: Option<&str>,
-    existing_container_config_hash: Option<&str>,
     build_for_lookup: Option<(bool, bool)>,
     options: FinalizeUpPlanMountsOptions<'_>,
 ) -> Result<FinalizeUpPlanResult> {
@@ -76,7 +74,9 @@ pub(in crate::up) async fn finalize_up_plan_mounts(
         workspace,
         plan,
         lookup,
-        existing_container_config_hash,
+        options
+            .existing_container
+            .and_then(crate::up::existing::existing_container_config_hash),
         options,
     ))
     .await?;
@@ -215,9 +215,16 @@ async fn prepare_lookup_image_after_metadata(
     build_for_lookup: Option<(bool, bool)>,
     options: FinalizeUpPlanMountsOptions<'_>,
 ) -> Result<(UpPlan, Option<LookupImageState>)> {
-    let dockerfile_metadata =
-        dockerfile_image_metadata_for_plan(client, &plan, &lookup_state.image, options.forwarding)
-            .await?;
+    // Existing containers already supplied their image metadata during reuse planning.
+    if plan.build_context.is_none() || lookup_state.using_existing_remote_user_image {
+        return Ok((plan, Some(lookup_state)));
+    }
+    let dockerfile_metadata = image_devcontainer_metadata_layers_with_forward_ports(
+        client,
+        &lookup_state.image,
+        options.forwarding == ForwardingResolution::Resolve,
+    )
+    .await?;
     if dockerfile_metadata.layers.is_empty() {
         return Ok((plan, Some(lookup_state)));
     }
@@ -252,7 +259,7 @@ async fn refresh_lookup_image_after_metadata(
     lookup_state: &mut LookupImageState,
     build_for_lookup: Option<(bool, bool)>,
 ) -> Result<bool> {
-    if !plan_requires_workspace_layer(plan) || lookup_state.using_existing_remote_user_image {
+    if !plan_requires_workspace_layer(plan) {
         return Ok(true);
     }
 
@@ -379,6 +386,8 @@ pub(in crate::up) struct ComposePublishedPortFinalization<'a> {
 #[derive(Debug, Clone, Copy)]
 pub(in crate::up) struct FinalizeUpPlanMountsOptions<'a> {
     pub(in crate::up) forwarding: ForwardingResolution,
+    pub(in crate::up) existing_container: Option<&'a crate::up::UpContainerSummary>,
+    pub(in crate::up) existing_image_user: Option<&'a crate::up::existing::ExistingImageUser>,
     pub(in crate::up) update_features: bool,
     pub(in crate::up) compose_canonical_model: Option<&'a JsonValue>,
     pub(in crate::up) compose_primary_service_user: Option<&'a str>,
@@ -390,6 +399,8 @@ impl Default for FinalizeUpPlanMountsOptions<'_> {
     fn default() -> Self {
         Self {
             forwarding: ForwardingResolution::Resolve,
+            existing_container: None,
+            existing_image_user: None,
             update_features: false,
             compose_canonical_model: None,
             compose_primary_service_user: None,
@@ -414,7 +425,6 @@ mod tests {
             },
         },
         up::{
-            ForwardingResolution,
             plan::build_up_plan,
             test_support::{build_uid_gid_user_image, test_workspace, write_devcontainer},
         },
@@ -454,16 +464,8 @@ mod tests {
                 &workspace,
                 plan,
                 None,
-                None,
                 Some((false, false)),
-                FinalizeUpPlanMountsOptions {
-                    forwarding: ForwardingResolution::Resolve,
-                    update_features: false,
-                    compose_canonical_model: None,
-                    compose_primary_service_user: None,
-                    compose_primary_service: None,
-                    compose_published_ports: None,
-                },
+                FinalizeUpPlanMountsOptions::default(),
             ))
             .await
             .unwrap();
@@ -525,16 +527,8 @@ mod tests {
                     &workspace,
                     plan,
                     None,
-                    None,
                     Some((false, false)),
-                    FinalizeUpPlanMountsOptions {
-                        forwarding: ForwardingResolution::Resolve,
-                        update_features: false,
-                        compose_canonical_model: None,
-                        compose_primary_service_user: None,
-                        compose_primary_service: None,
-                        compose_published_ports: None,
-                    },
+                    FinalizeUpPlanMountsOptions::default(),
                 ))
                 .await?;
                 let plan = finalized.plan;
@@ -609,16 +603,8 @@ mod tests {
                     &workspace,
                     plan,
                     None,
-                    None,
                     Some((false, false)),
-                    FinalizeUpPlanMountsOptions {
-                        forwarding: ForwardingResolution::Resolve,
-                        update_features: false,
-                        compose_canonical_model: None,
-                        compose_primary_service_user: None,
-                        compose_primary_service: None,
-                        compose_published_ports: None,
-                    },
+                    FinalizeUpPlanMountsOptions::default(),
                 ))
                 .await?;
                 let plan = finalized.plan;

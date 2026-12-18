@@ -2063,6 +2063,23 @@ fn compose_integration_primary_build_service_runs_lifecycle_assertion() {
 
 #[test]
 #[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
+fn compose_integration_reuses_primary_after_no_cache_build() {
+    let workspace = compose_fixture_workspace("primary-build");
+    run_decune_up_detach(workspace.path(), &[]);
+    let original = inspect_single_workspace_container(workspace.path()).unwrap();
+
+    decune()
+        .args(["up", "--detach", "--no-cache"])
+        .arg(workspace.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Reusing running dev container"));
+    let current = inspect_single_workspace_container(workspace.path()).unwrap();
+    assert_eq!(current.id.unwrap(), original.id.unwrap());
+}
+
+#[test]
+#[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
 fn compose_integration_run_services_builds_dependencies_for_selected_service() {
     let workspace = compose_fixture_workspace("build-dependencies");
     let base_image = format!(
@@ -2101,6 +2118,13 @@ fn compose_integration_features_apply_to_primary_service() {
 
     let containers = compose_project_containers(workspace.path()).unwrap();
     assert_eq!(running_services(&containers), vec!["app", "sidecar"]);
+}
+
+#[test]
+#[ignore = "requires Docker daemon and Docker Compose v2 plugin"]
+fn compose_integration_reuses_feature_container_with_missing_image_id() {
+    let workspace = compose_fixture_workspace("features");
+    assert_reuse_with_missing_image_id(workspace.path());
 }
 
 #[test]

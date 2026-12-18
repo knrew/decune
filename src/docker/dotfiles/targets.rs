@@ -14,50 +14,25 @@ pub(super) struct ExpandedDotfile<'a> {
     pub(super) target: String,
 }
 
-enum DotfileEntryRef<'a> {
-    Enabled(&'a ResolvedDotfile),
-    Disabled(&'a str),
-}
-
 pub(super) fn expanded_dotfiles<'a>(
     config: &'a ResolvedConfig,
     variables: &VariableContext,
 ) -> Result<Vec<ExpandedDotfile<'a>>> {
     let mut expanded = Vec::new();
 
-    for entry in dotfile_entries(config) {
+    for entry in &config.dotfiles {
+        let target = normalized_expanded_dotfile_target(entry.target(), variables)?;
         match entry {
-            DotfileEntryRef::Enabled(dotfile) => {
-                let target = normalized_expanded_dotfile_target(&dotfile.target, variables)?;
+            ResolvedDotfileEntry::Enabled(dotfile) => {
                 replace_dotfile_by_target(&mut expanded, ExpandedDotfile { dotfile, target });
             }
-            DotfileEntryRef::Disabled(target) => {
-                let target = normalized_expanded_dotfile_target(target, variables)?;
-                remove_dotfile_by_target(&mut expanded, &target);
+            ResolvedDotfileEntry::Disabled(_) => {
+                expanded.retain(|existing| existing.target != target);
             }
         }
     }
 
     Ok(expanded)
-}
-
-fn dotfile_entries(config: &ResolvedConfig) -> Vec<DotfileEntryRef<'_>> {
-    if config.dotfile_entries.is_empty() {
-        return config
-            .dotfiles
-            .iter()
-            .map(DotfileEntryRef::Enabled)
-            .collect();
-    }
-
-    config
-        .dotfile_entries
-        .iter()
-        .map(|entry| match entry {
-            ResolvedDotfileEntry::Enabled(dotfile) => DotfileEntryRef::Enabled(dotfile),
-            ResolvedDotfileEntry::Disabled(dotfile) => DotfileEntryRef::Disabled(&dotfile.target),
-        })
-        .collect()
 }
 
 fn replace_dotfile_by_target<'a>(
@@ -71,10 +46,6 @@ fn replace_dotfile_by_target<'a>(
         Some(index) => dotfiles[index] = dotfile,
         None => dotfiles.push(dotfile),
     }
-}
-
-fn remove_dotfile_by_target(dotfiles: &mut Vec<ExpandedDotfile<'_>>, target: &str) {
-    dotfiles.retain(|existing| existing.target != target);
 }
 
 fn normalized_expanded_dotfile_target(target: &str, variables: &VariableContext) -> Result<String> {
@@ -163,7 +134,8 @@ mod tests {
         config::{
             path::ConfigPathOrigin,
             resolved::{
-                ResolvedConfig, ResolvedDotfile, ResolvedDotfileDisable, ResolvedDotfileEntry,
+                ResolvedConfig, ResolvedDotfile, ResolvedDotfileDisable,
+                ResolvedDotfileEntry::{Disabled, Enabled},
             },
             types::DotfileConflict,
             variables::{VariableContext, VariableContextInput},
@@ -191,14 +163,14 @@ mod tests {
         let source = workspace.path().join("dotfile");
         fs::write(&source, "dotfile").unwrap();
         let config = ResolvedConfig {
-            dotfiles: vec![ResolvedDotfile {
+            dotfiles: vec![Enabled(ResolvedDotfile {
                 source: "dotfile".to_owned(),
                 target: "/root/.config".to_owned(),
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
                 origin: ConfigPathOrigin::Project,
-            }],
+            })],
             ..ResolvedConfig::default()
         };
 
@@ -223,14 +195,14 @@ mod tests {
         let source = workspace.path().join("dotfile");
         fs::write(&source, "dotfile").unwrap();
         let config = ResolvedConfig {
-            dotfiles: vec![ResolvedDotfile {
+            dotfiles: vec![Enabled(ResolvedDotfile {
                 source: "dotfile".to_owned(),
                 target: ".config/${remoteUser}/nvim".to_owned(),
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
                 origin: ConfigPathOrigin::Project,
-            }],
+            })],
             ..ResolvedConfig::default()
         };
 
@@ -254,22 +226,22 @@ mod tests {
         fs::write(&project_source, "project").unwrap();
         let config = ResolvedConfig {
             dotfiles: vec![
-                ResolvedDotfile {
+                Enabled(ResolvedDotfile {
                     source: global_source.display().to_string(),
                     target: ".config/${remoteUser}/gitconfig".to_owned(),
                     read_only: true,
                     resolve_symlink: true,
                     on_conflict: DotfileConflict::Fail,
                     origin: ConfigPathOrigin::Global,
-                },
-                ResolvedDotfile {
+                }),
+                Enabled(ResolvedDotfile {
                     source: project_source.display().to_string(),
                     target: ".config/vscode/gitconfig".to_owned(),
                     read_only: false,
                     resolve_symlink: true,
                     on_conflict: DotfileConflict::Backup,
                     origin: ConfigPathOrigin::Project,
-                },
+                }),
             ],
             ..ResolvedConfig::default()
         };
@@ -299,23 +271,22 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let global_source = workspace.path().join("global-gitconfig");
         fs::write(&global_source, "global").unwrap();
-        let global_dotfile = ResolvedDotfile {
+        let global_dotfile = Enabled(ResolvedDotfile {
             source: global_source.display().to_string(),
             target: ".config/${remoteUser}/gitconfig".to_owned(),
             read_only: true,
             resolve_symlink: true,
             on_conflict: DotfileConflict::Fail,
             origin: ConfigPathOrigin::Global,
-        };
+        });
         let config = ResolvedConfig {
-            dotfile_entries: vec![
-                ResolvedDotfileEntry::Enabled(global_dotfile.clone()),
-                ResolvedDotfileEntry::Disabled(ResolvedDotfileDisable {
+            dotfiles: vec![
+                global_dotfile,
+                Disabled(ResolvedDotfileDisable {
                     target: ".config/vscode/gitconfig".to_owned(),
                     origin: ConfigPathOrigin::Project,
                 }),
             ],
-            dotfiles: vec![global_dotfile],
             ..ResolvedConfig::default()
         };
 
@@ -336,14 +307,14 @@ mod tests {
         let source = workspace.path().join("dotfile");
         fs::write(&source, "dotfile").unwrap();
         let config = ResolvedConfig {
-            dotfiles: vec![ResolvedDotfile {
+            dotfiles: vec![Enabled(ResolvedDotfile {
                 source: "dotfile".to_owned(),
                 target: "${remoteUserHome}/.gitconfig".to_owned(),
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
                 origin: ConfigPathOrigin::Project,
-            }],
+            })],
             ..ResolvedConfig::default()
         };
 

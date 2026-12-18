@@ -218,6 +218,7 @@ pub(crate) struct ContainerInspect {
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct ContainerInspectConfig {
     pub(crate) env: Option<Vec<String>>,
+    pub(crate) image: Option<String>,
     pub(crate) labels: Option<BTreeMap<String, String>>,
     pub(crate) user: Option<String>,
 }

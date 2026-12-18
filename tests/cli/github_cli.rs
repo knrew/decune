@@ -1,6 +1,40 @@
 use crate::harness::*;
 
 #[test]
+fn up_reuses_feature_installed_gh_with_numeric_user() {
+    let workspace = support::TempWorkspace::new().unwrap();
+    workspace.copy_fixture_dir("compose/features").unwrap();
+    workspace.write_file(
+        ".devcontainer/devcontainer.json",
+        r#"{"image":"alpine:3.20","remoteUser":"0:0","features":{"./features/local-marker":{}}}"#,
+    ).unwrap();
+    workspace.write_file(
+        ".devcontainer/features/local-marker/install.sh",
+        "set -eu\nprintf '%s\\n' '#!/bin/sh' 'exit 0' > /usr/local/bin/gh\nchmod +x /usr/local/bin/gh\n",
+    ).unwrap();
+    let host_tools = support::TempWorkspace::new().unwrap();
+    let path = fake_gh_token_path(&host_tools);
+    with_clean_workspace_containers_and_images(workspace.path(), || {
+        let up = || {
+            decune()
+                .args(["up", "--detach", "--no-global-config"])
+                .arg(workspace.path())
+                .env("PATH", &path)
+                .env("HTTPS_PROXY", "http://127.0.0.1:1")
+                .env("NO_PROXY", "")
+                .assert()
+                .success()
+                .stderr(predicate::str::contains("Adding GitHub CLI Feature").not())
+        };
+        up();
+        let id = workspace_container_id(workspace.path());
+        up().stderr(predicate::str::contains("Reusing running dev container"))
+            .stderr(predicate::str::contains("Building Docker image").not());
+        assert_workspace_container_id(workspace.path(), &id);
+    });
+}
+
+#[test]
 fn up_detach_reports_when_github_cli_is_missing_and_auto_install_is_disabled_without_leaking_token()
 {
     let workspace = support::TempWorkspace::new().unwrap();

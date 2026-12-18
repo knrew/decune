@@ -5,11 +5,7 @@ use anyhow::Result;
 use super::prepare_feature_entrypoint_sentinel_runtime;
 use crate::{
     config::resolved::ResolvedDevcontainerSource,
-    docker::{
-        client::DockerClient,
-        image::image_container_tool_platform,
-        mounts::{DockerMountSpec, normalize_container_path},
-    },
+    docker::mounts::{DockerMountSpec, normalize_container_path},
     host::{
         container_cli::prepare_container_cli_artifact,
         container_tools::ContainerToolPlatform,
@@ -37,15 +33,6 @@ impl CredentialRuntime {
     pub(super) fn service_forward(&self) -> &[ServiceForwardRuntime] {
         &self.service_forward
     }
-}
-
-pub(super) async fn container_tool_platform_for_plan(
-    client: &DockerClient,
-    plan: &UpPlan,
-    existing_container_image: Option<&str>,
-) -> Result<ContainerToolPlatform> {
-    let image = existing_container_image.unwrap_or(&plan.image);
-    image_container_tool_platform(client, image).await
 }
 
 pub(super) fn add_credential_runtime_mounts(

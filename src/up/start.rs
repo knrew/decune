@@ -23,9 +23,15 @@ use crate::{
         container::devcontainer_keepalive_command,
         exec::{ExecCommandSpec, exec_capture_output},
         image::{image_container_tool_platform, image_startup_command},
-        user::{UidGidSyncPlan, uid_gid_sync_runtime_user},
+        user::{
+            RemoteUserSource, UidGidSyncPlan, docker_user_lookup_key, is_numeric_user_identity,
+            resolve_effective_users, uid_gid_sync_runtime_user,
+        },
     },
-    host::{credentials::DECUNE_RUNTIME_TARGET, forward::ServiceForwardRuntime},
+    host::{
+        container_tools::ContainerToolPlatform, credentials::DECUNE_RUNTIME_TARGET,
+        forward::ServiceForwardRuntime,
+    },
     runtime::{
         compose_cli::{
             ComposeConfigService, ComposeOverrideContainerReferences,
@@ -43,7 +49,7 @@ use crate::{
     },
     state, ui,
     up::{
-        build::plan_requires_final_image_layer,
+        build::{plan_requires_final_image_layer, plan_requires_workspace_layer},
         existing::{self, decide_existing_container},
         metadata::{
             FinalizeUpPlanMountsOptions, build_existing_container_decision_plan,
@@ -103,9 +109,7 @@ use container::{
     ensure_container_running_now, prepare_image_for_create, start_container_and_verify_running,
     startup_verification_for_plan,
 };
-use credentials::{
-    CredentialRuntime, add_credential_runtime_mounts, container_tool_platform_for_plan,
-};
+use credentials::{CredentialRuntime, add_credential_runtime_mounts};
 use feature_entrypoint::{
     ensure_feature_entrypoints_completed, prepare_feature_entrypoint_sentinel_runtime,
 };
@@ -194,55 +198,87 @@ async fn try_start_existing_image_container(
     plan_resolution: UpPlanResolution,
     containers: &[UpContainerSummary],
 ) -> Result<Option<Startup>> {
-    if options.reuse.rebuild || containers.is_empty() {
+    let Some(primary) = containers.first() else {
+        return Ok(None);
+    };
+    if options.reuse.rebuild {
         return Ok(None);
     }
 
+    let existing_image = existing::image_for_reuse(client, workspace, primary).await?;
+    let reference = existing_image
+        .as_ref()
+        .map(|image| image.reference.as_str());
     let existing_plan = build_existing_container_decision_plan(
         client,
         workspace,
         options.config_path.as_deref(),
         options.cli_layer.clone(),
-        containers
-            .first()
-            .and_then(existing::existing_container_image_id),
+        reference,
         preliminary_plan,
         plan_resolution,
     )
     .await?;
-    let existing_container_image = containers
-        .first()
-        .and_then(existing::existing_container_image_id);
-    let existing_remote_user_image =
-        existing_remote_user_image_for_decision(client, &existing_plan, existing_container_image)
-            .await?;
+    let refresh = options.build.pull || options.build.no_cache;
+    // A Feature can create the new user, so compare names before probing the old image.
+    if !refresh
+        && plan_requires_workspace_layer(&existing_plan)
+        && let Some(user) = configured_remote_user_name(&existing_plan)?
+        && let Some(saved) = existing::recorded_user(workspace, primary)?
+        && docker_user_lookup_key(&user) != docker_user_lookup_key(&saved.name)
+    {
+        return recorded_startup(client, workspace, &existing_plan, options, containers).await;
+    }
+    let lookup_image = match reference {
+        Some(image) => {
+            existing_remote_user_image_for_decision(client, &existing_plan, image, refresh).await?
+        }
+        // The source can still establish a config change before the container's platform is needed.
+        None => Some(preliminary_plan.base_image.as_str()),
+    };
     let finalized = Box::pin(finalize_up_plan_mounts(
         client,
         workspace,
         existing_plan,
-        existing_remote_user_image,
-        containers
-            .first()
-            .and_then(existing::existing_container_config_hash),
-        Some((options.build.pull, options.build.no_cache)),
+        lookup_image,
+        refresh.then_some((options.build.pull, options.build.no_cache)),
         FinalizeUpPlanMountsOptions {
             forwarding: forwarding_resolution,
+            existing_container: Some(primary),
+            existing_image_user: existing_image
+                .as_ref()
+                .and_then(|image| image.user.as_ref()),
             update_features: options.build.update_features,
-            compose_canonical_model: None,
-            compose_primary_service_user: None,
-            compose_primary_service: None,
-            compose_published_ports: None,
+            ..Default::default()
         },
     ))
     .await?;
     let existing_plan = finalized.plan;
-    if let Some(recorded) =
-        recorded_startup(client, workspace, &existing_plan, options, containers).await?
-    {
-        return Ok(Some(recorded));
+    if existing::config_changed(primary, &existing_plan.resources.config_hash) {
+        return recorded_startup(client, workspace, &existing_plan, options, containers).await;
     }
-    let platform =
-        container_tool_platform_for_plan(client, &existing_plan, existing_container_image).await?;
+    let existing_image = existing_image
+        .with_context(|| format!("Missing Docker image for existing container {}", primary.id))?;
+    let platform = existing_image.inspect.container_tool_platform()?;
+    reuse_image_container(client, workspace, existing_plan, containers, platform).await
+}
+
+fn configured_remote_user_name(plan: &UpPlan) -> Result<Option<String>> {
+    let input = super::uid_gid::effective_user_input_from_plan(plan);
+    let remote = resolve_effective_users(input)?.remote_user;
+    Ok(
+        (remote.source == RemoteUserSource::Explicit && !is_numeric_user_identity(&remote.user))
+            .then_some(remote.user),
+    )
+}
+
+async fn reuse_image_container(
+    client: &DockerClient,
+    workspace: &Workspace,
+    existing_plan: UpPlan,
+    containers: &[UpContainerSummary],
+    platform: ContainerToolPlatform,
+) -> Result<Option<Startup>> {
     let (existing_plan, credentials) =
         add_credential_runtime_mounts(existing_plan, workspace.paths().runtime_dir(), platform)?;
 
@@ -371,15 +407,11 @@ async fn finalize_image_start_plan(
         workspace,
         plan,
         None,
-        None,
         Some((options.build.pull, options.build.no_cache)),
         FinalizeUpPlanMountsOptions {
             forwarding: forwarding_resolution,
             update_features: options.build.update_features,
-            compose_canonical_model: None,
-            compose_primary_service_user: None,
-            compose_primary_service: None,
-            compose_published_ports: None,
+            ..Default::default()
         },
     ))
     .await?;

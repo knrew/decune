@@ -3,7 +3,11 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result};
 
 use crate::{
-    config::{resolved::ResolvedConfig, types::DotfileConflict, variables::VariableContext},
+    config::{
+        resolved::{ResolvedConfig, ResolvedDotfileEntry},
+        types::DotfileConflict,
+        variables::VariableContext,
+    },
     docker::{
         client::DockerClient,
         exec::{ExecCommandSpec, exec_capture},
@@ -23,7 +27,11 @@ pub(crate) async fn setup_dotfiles(
     remote_user: &ResolvedRemoteUser,
     variables: &VariableContext,
 ) -> Result<()> {
-    if config.dotfiles.is_empty() {
+    if !config
+        .dotfiles
+        .iter()
+        .any(|entry| matches!(entry, ResolvedDotfileEntry::Enabled(_)))
+    {
         return Ok(());
     }
 
@@ -142,7 +150,10 @@ mod tests {
     use super::*;
     use crate::config::{
         path::ConfigPathOrigin,
-        resolved::{ResolvedConfig, ResolvedDotfile, ResolvedDotfileDisable, ResolvedDotfileEntry},
+        resolved::{
+            ResolvedConfig, ResolvedDotfile, ResolvedDotfileDisable,
+            ResolvedDotfileEntry::{Disabled, Enabled},
+        },
         types::DotfileConflict,
         variables::{VariableContext, VariableContextInput},
     };
@@ -164,14 +175,14 @@ mod tests {
     #[test]
     fn expands_dotfile_target_variables_for_setup_script() {
         let config = ResolvedConfig {
-            dotfiles: vec![ResolvedDotfile {
+            dotfiles: vec![Enabled(ResolvedDotfile {
                 source: ".decune/nvim".to_owned(),
                 target: ".config/${remoteUser}/nvim".to_owned(),
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
                 origin: ConfigPathOrigin::Project,
-            }],
+            })],
             ..ResolvedConfig::default()
         };
 
@@ -187,22 +198,22 @@ mod tests {
     fn dotfile_setup_script_replaces_duplicate_expanded_target() {
         let config = ResolvedConfig {
             dotfiles: vec![
-                ResolvedDotfile {
+                Enabled(ResolvedDotfile {
                     source: ".decune/global-gitconfig".to_owned(),
                     target: ".config/${remoteUser}/gitconfig".to_owned(),
                     read_only: true,
                     resolve_symlink: true,
                     on_conflict: DotfileConflict::Fail,
                     origin: ConfigPathOrigin::Global,
-                },
-                ResolvedDotfile {
+                }),
+                Enabled(ResolvedDotfile {
                     source: ".decune/project-gitconfig".to_owned(),
                     target: ".config/vscode/gitconfig".to_owned(),
                     read_only: false,
                     resolve_symlink: true,
                     on_conflict: DotfileConflict::Backup,
                     origin: ConfigPathOrigin::Project,
-                },
+                }),
             ],
             ..ResolvedConfig::default()
         };
@@ -223,23 +234,22 @@ mod tests {
 
     #[test]
     fn dotfile_setup_script_disables_global_dotfile_by_expanded_target() {
-        let global_dotfile = ResolvedDotfile {
+        let global_dotfile = Enabled(ResolvedDotfile {
             source: ".decune/global-gitconfig".to_owned(),
             target: ".config/${remoteUser}/gitconfig".to_owned(),
             read_only: true,
             resolve_symlink: true,
             on_conflict: DotfileConflict::Fail,
             origin: ConfigPathOrigin::Global,
-        };
+        });
         let config = ResolvedConfig {
-            dotfile_entries: vec![
-                ResolvedDotfileEntry::Enabled(global_dotfile.clone()),
-                ResolvedDotfileEntry::Disabled(ResolvedDotfileDisable {
+            dotfiles: vec![
+                global_dotfile,
+                Disabled(ResolvedDotfileDisable {
                     target: ".config/vscode/gitconfig".to_owned(),
                     origin: ConfigPathOrigin::Project,
                 }),
             ],
-            dotfiles: vec![global_dotfile],
             ..ResolvedConfig::default()
         };
 
@@ -253,14 +263,14 @@ mod tests {
     #[test]
     fn setup_script_is_idempotent_for_existing_expected_symlink() {
         let config = ResolvedConfig {
-            dotfiles: vec![ResolvedDotfile {
+            dotfiles: vec![Enabled(ResolvedDotfile {
                 source: ".decune/nvim".to_owned(),
                 target: ".config/nvim".to_owned(),
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
                 origin: ConfigPathOrigin::Project,
-            }],
+            })],
             ..ResolvedConfig::default()
         };
 
@@ -280,22 +290,22 @@ mod tests {
         fs::write(remote_home.path().join(".config"), "not a directory").unwrap();
         let config = ResolvedConfig {
             dotfiles: vec![
-                ResolvedDotfile {
+                Enabled(ResolvedDotfile {
                     source: ".decune/nvim".to_owned(),
                     target: ".config/nvim".to_owned(),
                     read_only: true,
                     resolve_symlink: true,
                     on_conflict: DotfileConflict::Fail,
                     origin: ConfigPathOrigin::Project,
-                },
-                ResolvedDotfile {
+                }),
+                Enabled(ResolvedDotfile {
                     source: ".decune/gitconfig".to_owned(),
                     target: ".gitconfig".to_owned(),
                     read_only: true,
                     resolve_symlink: true,
                     on_conflict: DotfileConflict::Fail,
                     origin: ConfigPathOrigin::Project,
-                },
+                }),
             ],
             ..ResolvedConfig::default()
         };
@@ -317,14 +327,14 @@ mod tests {
     #[test]
     fn setup_script_allows_root_remote_home() {
         let config = ResolvedConfig {
-            dotfiles: vec![ResolvedDotfile {
+            dotfiles: vec![Enabled(ResolvedDotfile {
                 source: ".decune/gitconfig".to_owned(),
                 target: ".gitconfig".to_owned(),
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
                 origin: ConfigPathOrigin::Project,
-            }],
+            })],
             ..ResolvedConfig::default()
         };
 
@@ -337,14 +347,14 @@ mod tests {
     #[test]
     fn setup_script_replaces_only_existing_symlink_for_replace_symlink() {
         let config = ResolvedConfig {
-            dotfiles: vec![ResolvedDotfile {
+            dotfiles: vec![Enabled(ResolvedDotfile {
                 source: ".decune/gitconfig".to_owned(),
                 target: ".gitconfig".to_owned(),
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::ReplaceSymlink,
                 origin: ConfigPathOrigin::Project,
-            }],
+            })],
             ..ResolvedConfig::default()
         };
 
@@ -362,14 +372,14 @@ mod tests {
     #[test]
     fn setup_script_moves_existing_target_for_backup() {
         let config = ResolvedConfig {
-            dotfiles: vec![ResolvedDotfile {
+            dotfiles: vec![Enabled(ResolvedDotfile {
                 source: ".decune/gitconfig".to_owned(),
                 target: ".gitconfig".to_owned(),
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Backup,
                 origin: ConfigPathOrigin::Project,
-            }],
+            })],
             ..ResolvedConfig::default()
         };
 

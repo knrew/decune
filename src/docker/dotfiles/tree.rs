@@ -409,7 +409,7 @@ mod tests {
     use crate::{
         config::{
             path::ConfigPathOrigin,
-            resolved::{ResolvedConfig, ResolvedDotfile},
+            resolved::{ResolvedConfig, ResolvedDotfile, ResolvedDotfileEntry::Enabled},
             types::DotfileConflict,
             variables::{VariableContext, VariableContextInput},
         },
@@ -441,14 +441,14 @@ mod tests {
         }
         fs::write(current.join("config.txt"), "content").unwrap();
         let config = ResolvedConfig {
-            dotfiles: vec![ResolvedDotfile {
+            dotfiles: vec![Enabled(ResolvedDotfile {
                 source: "deep-dotfiles".to_owned(),
                 target: ".config/deep".to_owned(),
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
                 origin: ConfigPathOrigin::Project,
-            }],
+            })],
             ..ResolvedConfig::default()
         };
 
@@ -486,14 +486,14 @@ mod tests {
         .unwrap();
 
         let config = ResolvedConfig {
-            dotfiles: vec![ResolvedDotfile {
+            dotfiles: vec![Enabled(ResolvedDotfile {
                 source: ".config/lazygit".to_owned(),
                 target: ".config/lazygit".to_owned(),
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
                 origin: ConfigPathOrigin::Project,
-            }],
+            })],
             ..ResolvedConfig::default()
         };
 
@@ -525,14 +525,14 @@ mod tests {
         )
         .unwrap();
         let config = ResolvedConfig {
-            dotfiles: vec![ResolvedDotfile {
+            dotfiles: vec![Enabled(ResolvedDotfile {
                 source: "dotdir".to_owned(),
                 target: ".config/dotdir".to_owned(),
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
                 origin: ConfigPathOrigin::Project,
-            }],
+            })],
             ..ResolvedConfig::default()
         };
 
@@ -559,14 +559,14 @@ mod tests {
         fs::create_dir_all(&source_dir).unwrap();
         unix_fs::symlink(&source_dir, source_dir.join("loop")).unwrap();
         let config = ResolvedConfig {
-            dotfiles: vec![ResolvedDotfile {
+            dotfiles: vec![Enabled(ResolvedDotfile {
                 source: "dotdir".to_owned(),
                 target: ".config/dotdir".to_owned(),
                 read_only: true,
                 resolve_symlink: true,
                 on_conflict: DotfileConflict::Fail,
                 origin: ConfigPathOrigin::Project,
-            }],
+            })],
             ..ResolvedConfig::default()
         };
 

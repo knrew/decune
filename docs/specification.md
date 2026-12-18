@@ -137,7 +137,8 @@ decune up [OPTIONS] [WORKSPACE]
 - 開発コンテナを作成または起動し、リモートユーザーのシェルに接続する。
 - image/Dockerfile モードでは単一のコンテナを作成または起動する。
 - Compose モードでは Compose プロジェクトを作成または起動し、primary service のコンテナのシェルに接続する。
-- 既に起動済みで reuse hash が一致する場合、作成処理をスキップする。
+- reuse hash が一致して既存の開発コンテナを再利用できる場合、作成処理をスキップする。実行中ならそのまま使い、停止中なら起動する。再利用の判定のために decune が生成したイメージを再ビルドしない。
+- コンテナの作成に使ったイメージ ID を Docker が見つけられなくても、作成時のイメージタグがローカルに残っていれば、そのタグで再利用の判定に必要な情報を取得する。タグの移動でイメージの既定ユーザーが変わった場合、コンテナ ID、reuse hash、ユーザーが保存済みの記録と一致すれば、元の既定ユーザーとホームディレクトリを使う。
 - decune host daemon、port forwarding、Git HTTPS の `host-helper`、GitHub CLI の認証は `up` のプロセスが生きている間だけ動作する。SSH agent の転送はホストのソケットの bind mount なので、`up` のプロセスの終了後もコンテナの中から使える。
 
 主なオプション:
@@ -177,6 +178,10 @@ automatic published port relocation のポリシーは、後続の Compose autom
 - `--rebuild`、`--pull`、`--no-cache` の指定がない。CLI で `--port` や automatic published port relocation の有効化・無効化を指定していない。
 - このワークスペースで decune が管理する primary container が一つに定まり、Docker の状態が `running` である。Compose モードでは対象のプロジェクトとサービスが一致し、ネットワークの再作成を必要としない。
 - 状態ファイルのワークスペース、コンテナ ID、起動モード、Compose プロジェクト名、reuse hash が実行中の環境と一致する。作成時の lifecycle が完了し、同じコンテナの実行の文脈(3.10 節)がある。
+
+image/Dockerfile モードで Feature を使う場合、7.2 節の優先順位に従って `remoteUser` または `containerUser` から実効リモートユーザーの名前が変わったと判断できれば、既存のイメージに新しいユーザーが存在するかを調べる前に、上記の条件で再利用を判定する。
+
+image モードでは、作成時のイメージ ID とタグが両方とも失われていても、ローカルのベースイメージから設定変更を判定できれば、同じ条件で実行中のコンテナを使う。
 
 この場合、`up --detach` はそのまま成功する。attached の `up` は記録した実行の文脈でシェルに接続し、その終了コードを返す。前回の `shell` の指定が記録にあればそれを使い、なければ記録したログインシェルを先頭候補にする。
 
